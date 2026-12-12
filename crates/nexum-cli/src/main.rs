@@ -454,10 +454,14 @@ fn list_dead_weight() -> Vec<String> {
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let Ok(content) = std::fs::read_to_string(e.path()) else {
-                return None;
+                // Fichier illisible dans l'archive = poids mort.
+                return Some(name);
             };
-            // Un rapport A/B sans gain mesuré = poids mort.
-            (!content.to_lowercase().contains("gain")).then_some(name)
+            // Un rapport A/B sans gain mesuré = poids mort (règle 5).
+            let has_gain = serde_json::from_str::<nexum_verify::AbReport>(&content)
+                .map(|r| r.has_gain())
+                .unwrap_or(false);
+            (!has_gain).then_some(name)
         })
         .collect()
 }

@@ -6,13 +6,14 @@
 //! n'est détenue qu'à l'intérieur de `spawn_blocking`, donc jamais au
 //! travers d'un `await`.
 //!
-//! [`redact`] expose le filtre de redaction partagé (spec §10.3, règle 6).
+//! [`redact`] expose le filtre de redaction partagé (spec §10.3, règle 6) ;
+//! [`CATALOG_VERSION`] et [`family_names`] rendent le catalogue traçable.
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 
 mod redact;
 mod schema;
 
-pub use redact::redact;
+pub use redact::{CATALOG_VERSION, family_names, redact};
 
 use std::path::Path;
 use std::sync::Arc;

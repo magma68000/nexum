@@ -1,7 +1,7 @@
 # Rapport TCK — Nexum ACP (NX-018)
 
 > Généré automatiquement par `cargo run -p xtask -- tck` — ne pas éditer à la main.
-> Version : 1797037275 · ACP v1 (`agent-client-protocol` 5.8.0) · nexum 0.1.0
+> Version : 1797075874 · ACP v1 (`agent-client-protocol` 5.8.0) · nexum 0.1.0
 
 **Gate** : 22 pass / 0 fail / 1 écarts connus → **VERT**
 
