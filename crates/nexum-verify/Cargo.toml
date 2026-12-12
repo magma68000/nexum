@@ -9,3 +9,7 @@ description = "Critères de complétion, vérification unique (M5)"
 [lints]
 workspace = true
 
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+

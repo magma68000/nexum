@@ -145,6 +145,7 @@ fn cfg(tmp: &std::path::Path) -> TurnConfig {
         budgets: Budgets::default(),
         user_message: Some("lis a.txt".into()),
         compact_pct: 0.85,
+        completion: None,
     }
 }
 

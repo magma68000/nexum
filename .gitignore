@@ -27,3 +27,6 @@ rustc-ice-*.txt
 *.db
 *.db-wal
 *.db-shm
+
+# Répertoire de données du workspace (store, archive A/B régénérable via `xtask ab`)
+.nexum/

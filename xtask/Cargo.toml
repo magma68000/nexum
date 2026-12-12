@@ -16,5 +16,7 @@ nexum-acp.workspace = true
 nexum-core.workspace = true
 nexum-eval.workspace = true
 nexum-model.workspace = true
+nexum-verify.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true

@@ -447,6 +447,7 @@ async fn run_once<E: Eval + ?Sized>(eval: &E) -> Result<Vec<String>, String> {
         budgets: eval.budgets(),
         user_message: Some(eval.prompt().to_owned()),
         compact_pct: 0.85,
+        completion: None,
     };
     let turn = engine.run_turn(&cfg, &cancel, tx);
 

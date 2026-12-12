@@ -344,6 +344,7 @@ impl NexumAgent {
                             budgets: Budgets::default(),
                             user_message: Some(user_message),
                             compact_pct: 0.85,
+                            completion: None,
                         };
 
                         // Un seul canal d'événements : la pompe lit, le tour écrit.

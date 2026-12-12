@@ -55,6 +55,7 @@ fn cfg(session: &str, turn: &str, dir: &std::path::Path, user: &str) -> TurnConf
         budgets: Budgets::default(),
         user_message: Some(user.to_owned()),
         compact_pct: 0.85,
+        completion: None,
     }
 }
 

@@ -118,6 +118,7 @@ async fn repl_loop(
                     budgets,
                     user_message: Some(other.to_owned()),
                     compact_pct: 0.85,
+                    completion: None,
                 };
                 let mut turn = Box::pin(engine.run_turn(&cfg, &cancel, tx));
                 let mut exit_after = false;

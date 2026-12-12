@@ -1099,6 +1099,7 @@ dependencies = [
  "nexum-acp",
  "nexum-core",
  "nexum-swarm",
+ "nexum-verify",
  "serde_json",
  "tokio",
  "tokio-util",
@@ -1197,6 +1198,10 @@ dependencies = [
 [[package]]
 name = "nexum-verify"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "nix"
@@ -2528,8 +2533,10 @@ dependencies = [
  "nexum-core",
  "nexum-eval",
  "nexum-model",
+ "nexum-verify",
  "serde_json",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

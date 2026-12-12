@@ -6,6 +6,7 @@
 //! `unwrap`/`expect` y sont autorisés (règle NX-003).
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+mod ab;
 mod bench;
 mod eval;
 mod graph;
@@ -15,8 +16,9 @@ mod tck;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let Some(cmd) = std::env::args().nth(1) else {
-        eprintln!("usage : xtask <bench|tck|eval|lint-prompt>");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(cmd) = args.first() else {
+        eprintln!("usage : xtask <bench|tck|eval|lint-prompt|ab>");
         return ExitCode::FAILURE;
     };
     match cmd.as_str() {
@@ -24,9 +26,16 @@ fn main() -> ExitCode {
         "tck" => tck::run(),
         "eval" => eval::run(),
         "lint-prompt" => lint_prompt::run(),
+        "ab" => {
+            let Some(structure) = args.get(1) else {
+                eprintln!("usage : xtask ab <structure> (connue : guard)");
+                return ExitCode::FAILURE;
+            };
+            ab::run(structure)
+        }
         other => {
             eprintln!("commande inconnue : {other:?}");
-            eprintln!("usage : xtask <bench|tck|eval|lint-prompt>");
+            eprintln!("usage : xtask <bench|tck|eval|lint-prompt|ab>");
             ExitCode::FAILURE
         }
     }

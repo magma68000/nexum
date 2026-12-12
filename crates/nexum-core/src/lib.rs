@@ -13,6 +13,7 @@
 //! Règle 6 : toute sortie d'outil est redactée avant retour au modèle.
 
 pub mod codec;
+pub mod verification;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -44,6 +45,7 @@ pub use nexum_tools::{
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
+pub use verification::{CompletionCriteria, Verdict};
 
 use codec::history_to_chat;
 
@@ -89,6 +91,9 @@ pub struct TurnConfig {
     /// Proportion de la fenêtre avant compaction auto (spec §7.3, Q1) ;
     /// clampée à [0, 1]. Défaut [`nexum_compact::DEFAULT_PCT`].
     pub compact_pct: f32,
+    /// Critères de complétion (M5, §8.2) : si présents, la fin de tour passe
+    /// par le vérificateur unique (pass → `verified`, fail → mode objectif).
+    pub completion: Option<CompletionCriteria>,
 }
 
 /// Raison d'arrêt d'un tour (colonne `turns.stop_reason`).
@@ -413,6 +418,8 @@ impl TurnEngine {
         // l'estimation) et drapeau « warn déjà signalé ce tour ».
         let mut measured_input: Option<u32> = None;
         let mut warned = false;
+        // Mode objectif (M5, §8.2.1) : compte de reprises après un verdict fail.
+        let mut objective_retries: u32 = 0;
 
         for _ in 0..cfg.budgets.max_turns {
             if cancel.is_cancelled() {
@@ -509,7 +516,45 @@ impl TurnEngine {
             messages.push(assistant);
 
             if tool_calls.is_empty() {
-                return Ok(StopReason::EndTurn);
+                // Sans critères : fin de tour simple.
+                let Some(criteria) = &cfg.completion else {
+                    return Ok(StopReason::EndTurn);
+                };
+                // Vérification unique (M5, §8.2 / NX-065) : vérificateur dédié
+                // sur trace bornée ; le contrôle d'évidence déterministe prime.
+                let verdict = self.run_verifier(cfg, cancel, messages, criteria).await;
+                if verdict.pass {
+                    // Walkthrough (NX-064) : résumé de la vérification au client.
+                    let _ = events.send(EngineEvent::TextDelta(format!(
+                        "[vérification : pass — {}]",
+                        criteria.outcome
+                    )));
+                    return Ok(StopReason::Verified);
+                }
+                // Fail → mode objectif (NX-103) : ≤ 3 reprises, puis `budget`.
+                objective_retries += 1;
+                if objective_retries > verification::MAX_OBJECTIVE_RETRIES {
+                    return Ok(StopReason::Budget);
+                }
+                let reminder = verification::build_objective_reminder(
+                    &verdict,
+                    objective_retries,
+                    started.elapsed().as_millis(),
+                );
+                let seq = self.store.next_seq(&cfg.session_id).await?;
+                self.store
+                    .append_message(
+                        &format!("m-{seq}"),
+                        &cfg.session_id,
+                        &cfg.turn_id,
+                        seq,
+                        "user",
+                        &reminder,
+                        None,
+                    )
+                    .await?;
+                messages.push(ChatMessage::text(MessageRole::User, reminder));
+                continue;
             }
 
             // Exécution des appels d'outils (NX-008).
@@ -541,6 +586,68 @@ impl TurnEngine {
             }
         }
         Ok(StopReason::Budget)
+    }
+
+    /// Vérification unique de fin de tour (M5, §8.2) : le vérificateur (call
+    /// dédié) reçoit la trace bornée et rend un verdict ; le contrôle
+    /// d'évidence déterministe prime (« pas d'évidence ⇒ pas fini »).
+    ///
+    /// Le verdict renvoyé est celui du contrôle d'évidence (source de vérité
+    /// du moteur). En cas d'indisponibilité du vérificateur, le verdict est un
+    /// échec explicite (on ne déclare pas `verified` sans preuve).
+    async fn run_verifier(
+        &self,
+        cfg: &TurnConfig,
+        cancel: &CancellationToken,
+        messages: &[ChatMessage],
+        criteria: &CompletionCriteria,
+    ) -> Verdict {
+        let entries = trace_entries(messages);
+        let trace = verification::bound_trace(&entries);
+        let prompt = verification::build_verifier_prompt(criteria, &trace);
+        let verifier_msgs: Vec<ChatMessage> = vec![ChatMessage::text(MessageRole::User, prompt)];
+        let request = ModelRequest {
+            messages: &verifier_msgs,
+            tools: &[],
+            max_output_tokens: 1_024,
+            cancel: cancel.clone(),
+        };
+        let mut text = String::new();
+        match self.provider.complete(request).await {
+            Ok(mut stream) => {
+                while let Some(item) = stream.next().await {
+                    match item {
+                        Ok(ModelEvent::TextDelta(d)) => text.push_str(&d),
+                        Ok(ModelEvent::Final { content, .. }) => {
+                            if text.is_empty() {
+                                text = content;
+                            }
+                        }
+                        Err(_) => return Verdict::fail_all(criteria),
+                    }
+                }
+            }
+            Err(_) => return Verdict::fail_all(criteria),
+        }
+        let parsed = match verification::parse_verdict(&text) {
+            Ok(v) => v,
+            Err(_) => return Verdict::fail_all(criteria),
+        };
+        // Tool-calls réels de la session (pour le contrôle d'évidence).
+        let calls = self
+            .store
+            .load_tool_calls(&cfg.session_id)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| verification::VerifiableCall {
+                id: c.id,
+                kind: c.kind,
+                status: c.status,
+                result: c.result,
+            })
+            .collect::<Vec<_>>();
+        verification::check_evidence(&parsed, criteria, &calls)
     }
 
     /// Déclenchement warn/auto/hard (M3, spec §7.3), avant chaque appel modèle.
@@ -1066,6 +1173,51 @@ fn stored_role(role: &str) -> Role {
     }
 }
 
+/// Représentation texte d'un message pour la trace du vérificateur : les ids
+/// d'appels d'outils et leurs résultats y figurent (base de l'évidence).
+fn trace_entries(messages: &[ChatMessage]) -> Vec<String> {
+    messages
+        .iter()
+        .map(|m| match m.role {
+            MessageRole::Tool => {
+                let id = m.tool_call_id.as_deref().unwrap_or("?");
+                format!("tool {id}: {}", truncate_for_trace(&m.content))
+            }
+            MessageRole::Assistant if !m.tool_calls.is_empty() => {
+                let calls = m
+                    .tool_calls
+                    .iter()
+                    .map(|c| format!("{} ({})", c.id, c.name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "assistant: {} -> [{}]",
+                    truncate_for_trace(&m.content),
+                    calls
+                )
+            }
+            MessageRole::Assistant => format!("assistant: {}", truncate_for_trace(&m.content)),
+            MessageRole::User => format!("user: {}", truncate_for_trace(&m.content)),
+            MessageRole::System => String::new(),
+        })
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Tronque une sortie pour la trace (le bornage global 256 Ko est fait ensuite).
+fn truncate_for_trace(s: &str) -> String {
+    const MAX: usize = 2_000;
+    if s.len() <= MAX {
+        s.to_owned()
+    } else {
+        let mut end = MAX;
+        while end > 0 && !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}…", &s[..end])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1117,6 +1269,7 @@ mod tests {
             budgets: Budgets::default(),
             user_message: Some("allez".into()),
             compact_pct: nexum_compact::DEFAULT_PCT,
+            completion: None,
         }
     }
 
@@ -1208,6 +1361,120 @@ mod tests {
         cancel.cancel();
         let reason = eng.run_turn(&cfg(&tmp), &cancel, tx).await.unwrap();
         assert_eq!(reason, StopReason::Cancelled);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    async fn engine_with_provider(
+        tmp: &std::path::Path,
+        provider: Arc<MockProvider>,
+    ) -> TurnEngine {
+        let store_path = tmp.join(format!("core-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&store_path);
+        let store = Store::open(&store_path).await.unwrap();
+        store
+            .create_session("s1", tmp.to_str().unwrap(), "mock")
+            .await
+            .unwrap();
+        let registry = Arc::new(
+            Registry::new()
+                .register(FsTool::tool())
+                .register(ShellTool::tool()),
+        );
+        let gate = Arc::new(PermissionGate::new(store.clone()));
+        TurnEngine::new(provider, registry, gate, store, Arc::new(AllowAllAsk))
+    }
+
+    /// « Fausse complétion » rejetée (M5, gate) : le modèle affirme la fin
+    /// sans preuve ; le vérificateur (mock) prétend `pass` mais cite un
+    /// tool-call inexistant → le contrôle d'évidence impose `fail` → mode
+    /// objectif → `budget` après 3 reprises. Jamais de `verified`.
+    #[tokio::test]
+    async fn false_completion_rejected() {
+        let tmp = std::env::temp_dir().join(format!("nexum-core-fc-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let verdict_fail = serde_json::json!({
+            "pass": true,
+            "evidence": [{ "criterion": "les tests passent", "tool_call_id": "call-mock-999" }],
+            "missing": []
+        })
+        .to_string();
+        let mut script = Vec::new();
+        for i in 0..4usize {
+            script.push(nexum_model::mock::ScriptStep::Text(if i == 0 {
+                "C'est fait, les tests passent.".to_owned()
+            } else {
+                "OK.".to_owned()
+            }));
+            script.push(nexum_model::mock::ScriptStep::Text(verdict_fail.clone()));
+        }
+        let provider = Arc::new(MockProvider::new(script));
+        let eng = engine_with_provider(&tmp, provider.clone()).await;
+        let mut cfg = cfg(&tmp);
+        cfg.completion = Some(
+            CompletionCriteria::from_json(&serde_json::json!({
+                "outcome": "tests OK",
+                "done_when": ["les tests passent"]
+            }))
+            .unwrap(),
+        );
+        let cancel = CancellationToken::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let reason = eng.run_turn(&cfg, &cancel, tx).await.unwrap();
+        assert_eq!(
+            reason,
+            StopReason::Budget,
+            "fausse complétion : le tour ne doit pas finir `verified`"
+        );
+        assert_eq!(
+            provider.remaining_steps(),
+            0,
+            "1 vérification par fin de tour (4 fins = 4 appels vérificateur)"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// NX-065 : sur un tour multi-outils, **un seul** appel vérificateur (pas de
+    /// vérification par tool-call) ; pass → `verified`.
+    #[tokio::test]
+    async fn one_verifier_call_for_many_tools() {
+        let tmp = std::env::temp_dir().join(format!("nexum-core-1v-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        std::fs::write(tmp.join("a.txt"), "contenu").unwrap();
+        let reads: Vec<(String, serde_json::Value)> = (0..10)
+            .map(|_| {
+                (
+                    "fs".to_owned(),
+                    serde_json::json!({ "op": "read", "path": "a.txt" }),
+                )
+            })
+            .collect();
+        let verdict_pass = serde_json::json!({
+            "pass": true,
+            "evidence": [{ "criterion": "les tests passent", "tool_call_id": "call-mock-1" }],
+            "missing": []
+        })
+        .to_string();
+        let provider = Arc::new(MockProvider::new(vec![
+            nexum_model::mock::ScriptStep::ToolCalls(reads),
+            nexum_model::mock::ScriptStep::Text("Terminé.".to_owned()),
+            nexum_model::mock::ScriptStep::Text(verdict_pass),
+        ]));
+        let eng = engine_with_provider(&tmp, provider.clone()).await;
+        let mut cfg = cfg(&tmp);
+        cfg.completion = Some(
+            CompletionCriteria::from_json(&serde_json::json!({
+                "outcome": "tests OK",
+                "done_when": ["les tests passent"]
+            }))
+            .unwrap(),
+        );
+        let cancel = CancellationToken::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let reason = eng.run_turn(&cfg, &cancel, tx).await.unwrap();
+        assert_eq!(reason, StopReason::Verified, "pass prouvé → `verified`");
+        // 3 appels modèle au total (2 principaux + 1 vérificateur) : pas de
+        // vérification par tool-call (10 outils ≠ 10 vérifications).
+        assert_eq!(provider.remaining_steps(), 0);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

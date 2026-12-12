@@ -126,8 +126,8 @@ tools  context                (→ store)
   core  (→ store, model, tools, context, compact)
    ↑  ↑  ↑
 swarm verify eval acp          (→ core)
-   ↑      ↑
-   cli   (→ acp, core, swarm, eval)
+    ↑      ↑
+    cli   (→ acp, core, swarm, verify, eval)
 xtask → tout (dev uniquement)
 ```
 

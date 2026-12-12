@@ -118,6 +118,29 @@ pub struct ToolCallRow {
     pub result: Option<String>,
 }
 
+/// Compteurs bruts de KPI (M5, spec §11 / `NX-075`) — alimente `nexum audit`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KpiCounts {
+    /// Nombre total de tours.
+    pub total_turns: u64,
+    /// Tours `verified`.
+    pub verified: u64,
+    /// Tours `end_turn`.
+    pub end_turn: u64,
+    /// Tours `budget`.
+    pub budget: u64,
+    /// Tours `cancelled`.
+    pub cancelled: u64,
+    /// Tours `error`.
+    pub error: u64,
+    /// Tours en cours (`ended_at IS NULL`).
+    pub in_progress: u64,
+    /// Tokens consommés (somme `budgets.spent_tokens`).
+    pub total_tokens: u64,
+    /// Nombre de compactions.
+    pub total_compactions: u64,
+}
+
 /// Membre du swarm (spec §7.4) : session ACP enfant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberRow {
@@ -876,6 +899,39 @@ impl Store {
                 rows.push(serde_json::Value::Object(obj));
             }
             Ok(serde_json::Value::Array(rows))
+        })
+        .await
+    }
+
+    /// Compteurs bruts de KPI (M5, spec §11 / `NX-075`) : tours par
+    /// `stop_reason`, tokens (budgets), compactions.
+    pub async fn kpi_counts(&self) -> Result<KpiCounts> {
+        self.with_conn(|conn| {
+            let count = |q: &str| -> Result<i64> { Ok(conn.query_row(q, [], |r| r.get(0))?) };
+            let by_reason = |reason: &str| -> Result<i64> {
+                Ok(conn.query_row(
+                    "SELECT COUNT(*) FROM turns WHERE stop_reason = ?1",
+                    params![reason],
+                    |r| r.get(0),
+                )?)
+            };
+            Ok(KpiCounts {
+                total_turns: count("SELECT COUNT(*) FROM turns")? as u64,
+                verified: by_reason("verified")? as u64,
+                end_turn: by_reason("end_turn")? as u64,
+                budget: by_reason("budget")? as u64,
+                cancelled: by_reason("cancelled")? as u64,
+                error: by_reason("error")? as u64,
+                in_progress: count("SELECT COUNT(*) FROM turns WHERE ended_at IS NULL")? as u64,
+                total_tokens: conn
+                    .query_row(
+                        "SELECT COALESCE(SUM(spent_tokens),0) FROM budgets",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0) as u64,
+                total_compactions: count("SELECT COUNT(*) FROM compactions")? as u64,
+            })
         })
         .await
     }

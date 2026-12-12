@@ -29,7 +29,13 @@ mod tests {
         ("nexum-acp", &["nexum-core"]),
         (
             "nexum-cli",
-            &["nexum-acp", "nexum-core", "nexum-swarm", "nexum-eval"],
+            &[
+                "nexum-acp",
+                "nexum-core",
+                "nexum-swarm",
+                "nexum-verify",
+                "nexum-eval",
+            ],
         ),
         (
             "xtask",

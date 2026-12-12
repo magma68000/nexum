@@ -40,8 +40,9 @@ fn usage() -> ExitCode {
     eprintln!(
         "usage : nexum repl [options]\n\
          nexum --acp [options]\n\
-         nexum run <prompt> [options]\n\
-         nexum doctor --session <id> [options]\n\n\
+          nexum run <prompt> [options]\n\
+          nexum doctor --session <id> [options]\n\
+          nexum audit [options] [--fast]\n\n\
          options : --model <nom> --mock <fichier> --allow --cwd <chemin> --store <chemin> \
          --session <id>"
     );
@@ -287,6 +288,7 @@ async fn run_main(args: &[String]) -> ExitCode {
         budgets: Budgets::default(),
         user_message: Some(prompt.clone()),
         compact_pct: 0.85,
+        completion: None,
     };
     let reason = match engine.run_turn(&cfg, &cancel, tx).await {
         Ok(r) => r,
@@ -361,6 +363,105 @@ async fn doctor_main(args: &[String]) -> ExitCode {
     }
 }
 
+/// Mode `nexum audit` (M5, `NX-078`) : KPI + TCK + bench + poids mort en un
+/// appel. `exit 0` si tout est vert. `--fast` saute les vérifs xtask (TCK/bench).
+async fn audit_main(args: &[String]) -> ExitCode {
+    let fast = args.iter().any(|a| a == "--fast");
+    let filtered: Vec<String> = args.iter().filter(|a| *a != "--fast").cloned().collect();
+    let opts = match parse_opts(&filtered) {
+        Ok(o) => o,
+        Err(e) => return fail(e),
+    };
+    let path = store_path(&opts);
+    let Ok(store) = Store::open(&path).await else {
+        return fail("ouverture de la base store impossible".to_owned());
+    };
+    let counts = match store.kpi_counts().await {
+        Ok(c) => c,
+        Err(e) => return fail(format!("audit : {e}")),
+    };
+    let raw = nexum_verify::KpiRaw {
+        total_turns: counts.total_turns,
+        verified: counts.verified,
+        end_turn: counts.end_turn,
+        budget: counts.budget,
+        cancelled: counts.cancelled,
+        error: counts.error,
+        in_progress: counts.in_progress,
+        total_tokens: counts.total_tokens,
+        total_compactions: counts.total_compactions,
+    };
+    let kpi = nexum_verify::compute_kpi(&raw);
+
+    // TCK (conformité ACP) + bench (non-régression) — `None` si `--fast`.
+    let tck = (!fast).then(|| run_xtask("tck")).flatten();
+    let bench = (!fast).then(|| run_xtask("bench")).flatten();
+    let dead_weight = list_dead_weight();
+
+    let kpi_green = kpi.is_green();
+    let green = kpi_green && tck.unwrap_or(true) && bench.unwrap_or(true) && dead_weight.is_empty();
+
+    println!(
+        "{}",
+        json!({
+            "kpi": {
+                "totalTurns": kpi.total_turns,
+                "successRate": kpi.success_rate,
+                "verifierPassRate": kpi.verifier_pass_rate,
+                "costPerTurn": kpi.cost_per_turn,
+                "compactions": kpi.total_compactions,
+                "cancelRate": kpi.cancel_rate,
+                "inProgress": kpi.in_progress,
+            },
+            "kpiGreen": kpi_green,
+            "tck": tck,
+            "bench": bench,
+            "deadWeight": dead_weight,
+            "green": green,
+        })
+    );
+    if green {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
+/// Lance `cargo run -p xtask -- <sub>` et renvoie le succès (best-effort).
+fn run_xtask(sub: &str) -> Option<bool> {
+    let out = std::process::Command::new("cargo")
+        .args(["run", "-p", "xtask", "--", sub])
+        .output()
+        .ok()?;
+    Some(out.status.success())
+}
+
+/// Poids mort : structures sans gain mesuré (A/B, `NX-076`). Lit l'archive
+/// `.nexum/ab/` ; une structure sans rapport « gain » y figure.
+fn list_dead_weight() -> Vec<String> {
+    let dir = std::env::current_dir().ok().and_then(|d| {
+        let p = d.join(".nexum").join("ab");
+        p.is_dir().then_some(p)
+    });
+    let Some(dir) = dir else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Ok(content) = std::fs::read_to_string(e.path()) else {
+                return None;
+            };
+            // Un rapport A/B sans gain mesuré = poids mort.
+            (!content.to_lowercase().contains("gain")).then_some(name)
+        })
+        .collect()
+}
+
 /// Erreur headless machine-readable (sortie JSON sur stdout).
 fn fail(msg: String) -> ExitCode {
     println!("{}", json!({ "error": msg }));
@@ -384,6 +485,7 @@ async fn main() -> ExitCode {
         Some("--acp") => acp_main(&args[1..]).await,
         Some("run") => run_main(&args[1..]).await,
         Some("doctor") => doctor_main(&args[1..]).await,
+        Some("audit") => audit_main(&args[1..]).await,
         _ => usage(),
     }
 }
