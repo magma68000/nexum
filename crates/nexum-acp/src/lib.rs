@@ -35,8 +35,8 @@ use agent_client_protocol::{
 };
 use nexum_core::{
     Budgets, Elicit, EngineEvent, FsTool, ModelProvider, PermissionAsk, PermissionDecision,
-    PermissionGate, Registry, ShellTool, StopReason as CoreStop, Store, StoredMessage, ToolCall,
-    ToolKind, ToolStatus, TurnConfig, TurnEngine,
+    PermissionGate, Registry, ShellTool, SqlTool, StopReason as CoreStop, Store, StoredMessage,
+    ToolCall, ToolKind, ToolStatus, TurnConfig, TurnEngine,
 };
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -132,7 +132,8 @@ impl NexumAgent {
         let tools = Arc::new(
             Registry::new()
                 .register(FsTool::tool())
-                .register(ShellTool::tool()),
+                .register(ShellTool::tool())
+                .register(SqlTool::tool(Arc::new(store.clone()))),
         );
         Self {
             state: Arc::new(NexumState {

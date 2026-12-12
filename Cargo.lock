@@ -1163,6 +1163,7 @@ version = "0.1.0"
 dependencies = [
  "regex",
  "rusqlite",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -1190,6 +1191,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

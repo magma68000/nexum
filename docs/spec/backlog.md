@@ -444,6 +444,15 @@ Sources : `docs/spec/prior-art.md` (Antigravity, Qwen Code).
 - **Dép** : NX-114, NX-075
 - **Fait quand** : `nexum audit`/KPI rapportent « compactions évitées » et « tokens effacés » en plus des métriques existantes (NX-075) ; une structure sans gain mesuré (score ≥ baseline et coût réduit) est retirée du plan d'implémentation (règle 5).
 
+### NX-116 · S · Intégration ACP profonde du swarm — sessions enfants + board écrit par le moteur
+- **Dép** : NX-051, NX-052, NX-054, NX-055, NX-058, NX-104
+- **Source** : spec §7.1, §7.4, §8.1.
+- **Statut** : **reporté** — contradiction spec/SDK à trancher avant implémentation (voir « Écart »).
+- **Écart spec/SDK (à trancher)** : la spec §7.1 indique que `session/new` porte `_meta.parent_id` pour les sessions enfants, mais le SDK ACP `NewSessionRequest` (`agent-client-protocol` 5.8.0) n'a **pas** de champ `_meta`. Trancher entre (a) documenter le véhicule réel du `parent_id` (convention Nexum ou champ dédié) et (b) tenir le rattachement parent dans le store via le coordinateur (absent du wire ACP). Décision requise — ne pas modifier la spec silencieusement (AGENTS.md).
+- **Périmètre reporté** : membres = sessions ACP enfants visibles par le client (NX-054) ; écriture du board par le **moteur** (API interne, spec §8.1) → `TurnEngine` swarm-aware (progress membre, quota/sleep, monitor, briefs coordinateur) ; coordinateur délégation proposée (NX-058). Le moteur swarm-aware est une **structure** → **eval A/B requis (règle 5 / NX-100)** avant activation.
+- **Fait quand** : le véhicule du `parent_id` est tranché (spec ou store) ; 8 membres = 8 sessions ACP enfants visibles ; le moteur (pas le modèle) écrit les posts du board (progress/question/brief) via l'API interne ; l'eval A/B du moteur swarm-aware est archivé (score + coût).
+- **Note** : la **gate de sortie M4 est atteinte** au niveau store/swarm (8 membres 0 corruption, kill-9 → démarrage propre, monitor stall, quota pause — testés) et le tool `sql` (lecture seule) rend le board interrogeable. Cette issue tracke le « Fait quand » restant de NX-054/NX-058/NX-104, **pas** la gate M4.
+
 ---
 
 ## Matrices
@@ -457,7 +466,7 @@ Sources : `docs/spec/prior-art.md` (Antigravity, Qwen Code).
 | FR-4 Permissions | NX-032, NX-015, NX-033, NX-034, NX-035 |
 | FR-5 Compaction | NX-045→NX-050 |
 | FR-6 Contexte | NX-040→NX-044, NX-024 |
-| FR-7 Swarm | NX-051→NX-058, NX-104 |
+| FR-7 Swarm | NX-051→NX-058, NX-104, NX-116 (intégration ACP reportée) |
 | FR-8 Vérification | NX-102, NX-103, NX-062→NX-066, NX-071, NX-105, NX-106 |
 
 ### UC → issues

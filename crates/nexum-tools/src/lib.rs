@@ -11,6 +11,7 @@ pub mod fs_tool;
 pub mod permission;
 pub mod registry;
 pub mod shell_tool;
+pub mod sql_tool;
 pub mod truncation;
 
 pub use fs_tool::FsTool;
@@ -19,6 +20,7 @@ pub use registry::{
     Registry, SideEffect, Tool, ToolCall, ToolError, ToolHandler, ToolKind, ToolResult, ToolSpec,
 };
 pub use shell_tool::ShellTool;
+pub use sql_tool::SqlTool;
 pub use truncation::TruncationPolicy;
 
 use std::path::PathBuf;

@@ -36,6 +36,9 @@ pub enum Error {
     /// Ressource introuvable.
     #[error("ressource introuvable : {0}")]
     NotFound(String),
+    /// Requête refusée (le tool `sql` est en lecture seule, spec §10.2).
+    #[error("requête refusée : {0}")]
+    InvalidQuery(String),
 }
 
 /// Type de résultat du store.
@@ -47,6 +50,23 @@ pub fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// Convertit une valeur SQLite en JSON (pour le tool `sql`).
+fn value_to_json(v: rusqlite::types::ValueRef<'_>) -> Result<serde_json::Value> {
+    Ok(match v {
+        rusqlite::types::ValueRef::Null => serde_json::Value::Null,
+        rusqlite::types::ValueRef::Integer(i) => serde_json::Value::Number(i.into()),
+        rusqlite::types::ValueRef::Real(f) => serde_json::Number::from_f64(f)
+            .map(serde_json::Value::Number)
+            .unwrap_or(serde_json::Value::Null),
+        rusqlite::types::ValueRef::Text(t) => {
+            serde_json::Value::String(String::from_utf8_lossy(t).to_string())
+        }
+        rusqlite::types::ValueRef::Blob(b) => {
+            serde_json::Value::String(format!("<blob {} octets>", b.len()))
+        }
+    })
 }
 
 /// Message stocké (vue de lecture du moteur).
@@ -820,6 +840,42 @@ impl Store {
                 params![session_id, failures as i64, last_failure_at],
             )?;
             Ok(())
+        })
+        .await
+    }
+
+    /// Exécute une requête de **lecture** (SELECT / WITH) sur la base de session
+    /// et retourne les lignes en JSON (tableau d'objets colonnes→valeurs).
+    ///
+    /// Les écritures des tables d'état passent par l'API interne, jamais par ce
+    /// chemin (spec §10.2). Toute autre instruction est refusée.
+    pub async fn query(&self, sql: &str) -> Result<serde_json::Value> {
+        let sql = sql.to_owned();
+        self.with_conn(move |conn| {
+            let trimmed = sql.trim();
+            let head = trimmed
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !matches!(head.as_str(), "select" | "with") {
+                return Err(Error::InvalidQuery(
+                    "seules les requêtes de lecture (SELECT / WITH) sont autorisées".to_owned(),
+                ));
+            }
+            let mut stmt = conn.prepare(trimmed)?;
+            let columns: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+            let mut rows = Vec::new();
+            let mut iter = stmt.query([])?;
+            while let Some(row) = iter.next()? {
+                let mut obj = serde_json::Map::new();
+                for (i, name) in columns.iter().enumerate() {
+                    let v = value_to_json(row.get_ref(i)?)?;
+                    obj.insert(name.clone(), v);
+                }
+                rows.push(serde_json::Value::Object(obj));
+            }
+            Ok(serde_json::Value::Array(rows))
         })
         .await
     }

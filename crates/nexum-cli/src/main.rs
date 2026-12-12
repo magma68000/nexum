@@ -26,8 +26,8 @@ use std::sync::Arc;
 use nexum_acp::NexumAgent;
 use nexum_core::{
     Budgets, EngineEvent, FsTool, MockProvider, ModelProvider, OpenAiProvider, PermissionAsk,
-    PermissionDecision, PermissionGate, Registry, ScriptStep, ShellTool, StopReason, Store,
-    ToolCall, TurnConfig, TurnEngine,
+    PermissionDecision, PermissionGate, Registry, ScriptStep, ShellTool, SqlTool, StopReason,
+    Store, ToolCall, TurnConfig, TurnEngine,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -261,7 +261,8 @@ async fn run_main(args: &[String]) -> ExitCode {
     let registry = Arc::new(
         Registry::new()
             .register(FsTool::tool())
-            .register(ShellTool::tool()),
+            .register(ShellTool::tool())
+            .register(SqlTool::tool(Arc::new(store.clone()))),
     );
     let ask = if opts.allow {
         Arc::new(StaticAsk(PermissionDecision::AllowOnce))

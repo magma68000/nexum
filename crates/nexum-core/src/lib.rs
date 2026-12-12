@@ -38,8 +38,8 @@ pub use nexum_model::openai::OpenAiProvider;
 pub use nexum_store::{BudgetRow, Store, StoredMessage, ToolCallRow};
 pub use nexum_tools::fs_tool::resolve_in_roots;
 pub use nexum_tools::{
-    FsTool, PermissionDecision, PermissionGate, Registry, ShellTool, SideEffect, Tool, ToolCall,
-    ToolCtx, ToolError, ToolHandler, ToolKind, ToolResult,
+    FsTool, PermissionDecision, PermissionGate, Registry, ShellTool, SideEffect, SqlTool, Tool,
+    ToolCall, ToolCtx, ToolError, ToolHandler, ToolKind, ToolResult,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
