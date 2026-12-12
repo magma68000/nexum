@@ -1,0 +1,16 @@
+﻿[package]
+name = "nexum-context"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Carte AGENTS.md, mémoire, skills, repo map (M3)"
+
+[lints]
+workspace = true
+
+[dependencies]
+nexum-store.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }

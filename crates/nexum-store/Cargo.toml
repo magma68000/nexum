@@ -1,0 +1,17 @@
+[package]
+name = "nexum-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "SQLite (WAL), migrations, facade async, redaction — source unique de l'état (M0)"
+
+[lints]
+workspace = true
+
+[dependencies]
+rusqlite.workspace = true
+tokio.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+regex = "1"
