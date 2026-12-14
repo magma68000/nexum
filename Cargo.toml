@@ -1,0 +1,66 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/nexum-core",
+    "crates/nexum-acp",
+    "crates/nexum-model",
+    "crates/nexum-tools",
+    "crates/nexum-context",
+    "crates/nexum-compact",
+    "crates/nexum-swarm",
+    "crates/nexum-verify",
+    "crates/nexum-store",
+    "crates/nexum-eval",
+    "crates/nexum-cli",
+    "crates/nexum-tui",
+    "xtask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.92"
+
+[workspace.dependencies]
+# Crates internes (version canonique unique)
+nexum-core = { path = "crates/nexum-core", version = "0.1.0" }
+nexum-acp = { path = "crates/nexum-acp", version = "0.1.0" }
+nexum-model = { path = "crates/nexum-model", version = "0.1.0" }
+nexum-tools = { path = "crates/nexum-tools", version = "0.1.0" }
+nexum-context = { path = "crates/nexum-context", version = "0.1.0" }
+nexum-compact = { path = "crates/nexum-compact", version = "0.1.0" }
+nexum-swarm = { path = "crates/nexum-swarm", version = "0.1.0" }
+nexum-verify = { path = "crates/nexum-verify", version = "0.1.0" }
+nexum-store = { path = "crates/nexum-store", version = "0.1.0" }
+nexum-eval = { path = "crates/nexum-eval", version = "0.1.0" }
+nexum-tui = { path = "crates/nexum-tui", version = "0.1.0" }
+
+# Dépendances externes (features au minimum, `default-features = false` si pertinent)
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+async-trait = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+futures = "0.3"
+uuid = { version = "1", features = ["v4", "serde"] }
+tokio-util = "0.7"
+portable-pty = "0.8"
+agent-client-protocol = { version = "=5.8.0", features = ["stdio"] }
+ratatui = "0.30"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_crate_dependencies = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+
+[profile.release]
+lto = "thin"

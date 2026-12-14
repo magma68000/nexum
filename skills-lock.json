@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "skills": {
+    "rust-skills": {
+      "source": "leonardomso/rust-skills",
+      "sourceType": "github",
+      "skillPath": "SKILL.md",
+      "computedHash": "55e147441d0a19941fb8c62f0ecfb3e24a8bc6433d3b56627d951bb6a8089bf0"
+    }
+  }
+}

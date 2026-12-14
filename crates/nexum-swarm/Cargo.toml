@@ -1,0 +1,18 @@
+﻿[package]
+name = "nexum-swarm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Board SQL, membres, worktrees, sleep/wake (M4)"
+
+[dependencies]
+nexum-store = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+
+[lints]
+workspace = true

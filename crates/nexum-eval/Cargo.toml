@@ -1,0 +1,15 @@
+﻿[package]
+name = "nexum-eval"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Evals + assertions sur la trace (M2)"
+
+[lints]
+workspace = true
+
+[dependencies]
+nexum-core.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "time", "sync"] }
+tokio-util.workspace = true

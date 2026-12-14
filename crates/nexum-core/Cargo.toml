@@ -1,0 +1,26 @@
+﻿[package]
+name = "nexum-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "TurnEngine : boucle modèle→outils, budgets, sérialisation (M1)"
+
+[lints]
+workspace = true
+
+[dependencies]
+nexum-model.workspace = true
+nexum-tools.workspace = true
+nexum-store.workspace = true
+nexum-compact.workspace = true
+nexum-context.workspace = true
+futures.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "test-util", "net"] }
