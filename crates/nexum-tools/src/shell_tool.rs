@@ -528,7 +528,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
                 assert!(
-                    pid_str != Some(true),
+                    !pid_str,
                     "l'enfant du groupe a survécu au kill (PID encore vivant)"
                 );
                 let _ = std::fs::remove_file(cleanup_file);
