@@ -11,8 +11,9 @@ use std::io::Write;
 use std::sync::Arc;
 
 use nexum_core::{
-    Budgets, EngineEvent, FsTool, PermissionDecision, PermissionGate, Registry, ShellTool,
-    StopReason, Store, TurnConfig, TurnEngine,
+    Budgets, EngineEvent, FsTool, LEASE_HEARTBEAT_MS, LeaseAcquisition, OrphanRecovery,
+    PermissionDecision, PermissionGate, Registry, ShellTool, StopReason, Store, TurnConfig,
+    TurnEngine, lease_heartbeat, lease_ttl_ms, now_ms, process_owner,
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
@@ -64,6 +65,7 @@ async fn repl_loop(
     model: &str,
     cwd: &std::path::Path,
     budgets: Budgets,
+    lease_owner: &str,
 ) -> bool {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut pending: VecDeque<String> = VecDeque::new();
@@ -119,6 +121,7 @@ async fn repl_loop(
                     user_message: Some(other.to_owned()),
                     compact_pct: 0.85,
                     completion: None,
+                    lease_owner: Some(lease_owner.to_owned()),
                 };
                 let mut turn = Box::pin(engine.run_turn(&cfg, &cancel, tx));
                 let mut exit_after = false;
@@ -166,6 +169,22 @@ pub async fn run(opts: &Opts) -> std::process::ExitCode {
         eprintln!("ouverture de la base store impossible");
         return std::process::ExitCode::from(1);
     };
+    // NX-FU-01 : reprise au démarrage ; le processus détient la session sous
+    // lease (heartbeat pendant le REPL, libération à la sortie).
+    let owner = process_owner();
+    let report = match store.recover_orphans(&owner, now_ms()).await {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("reprise : {e}");
+            OrphanRecovery::default()
+        }
+    };
+    if report != OrphanRecovery::default() {
+        eprintln!(
+            "reprise : {} tour(s) fermé(s), {} tool call(s) marqué(s)",
+            report.turns_closed, report.tool_calls_failed
+        );
+    }
     let (provider, model) = match crate::provider(opts) {
         Ok(p) => p,
         Err(e) => {
@@ -181,6 +200,33 @@ pub async fn run(opts: &Opts) -> std::process::ExitCode {
         eprintln!("création de session : {e}");
         return std::process::ExitCode::from(1);
     }
+    let ttl = lease_ttl_ms();
+    match store.acquire_lease(&session, &owner, ttl, now_ms()).await {
+        Ok(LeaseAcquisition::Acquired) => {}
+        Ok(LeaseAcquisition::HeldByOther) => {
+            eprintln!("session détenue par un autre processus actif");
+            return std::process::ExitCode::from(1);
+        }
+        Err(e) => {
+            eprintln!("acquisition du lease : {e}");
+            return std::process::ExitCode::from(1);
+        }
+    }
+    let hb = {
+        let hb_session = session.clone();
+        let collect = Arc::new(move || vec![hb_session.clone()]);
+        let interval = std::cmp::min(LEASE_HEARTBEAT_MS, ttl / 3);
+        lease_heartbeat(
+            store.clone(),
+            owner.clone(),
+            collect,
+            interval,
+            ttl,
+            Arc::new(now_ms as fn() -> i64),
+        )
+        .await
+    };
+    let store_release = store.clone();
     let registry = Arc::new(
         Registry::new()
             .register(FsTool::tool())
@@ -205,7 +251,12 @@ pub async fn run(opts: &Opts) -> std::process::ExitCode {
         &model,
         &opts.cwd,
         Budgets::default(),
+        &owner,
     )
     .await;
+    // NX-FU-01 : sortie (quel que soit le motif) → stop du heartbeat +
+    // libération du lease.
+    hb.abort();
+    let _ = store_release.release_lease(&session, &owner).await;
     std::process::ExitCode::SUCCESS
 }

@@ -12,6 +12,7 @@ members = [
     "crates/nexum-store",
     "crates/nexum-eval",
     "crates/nexum-cli",
+    "crates/nexum-tui",
     "xtask",
 ]
 
@@ -33,6 +34,7 @@ nexum-swarm = { path = "crates/nexum-swarm", version = "0.1.0" }
 nexum-verify = { path = "crates/nexum-verify", version = "0.1.0" }
 nexum-store = { path = "crates/nexum-store", version = "0.1.0" }
 nexum-eval = { path = "crates/nexum-eval", version = "0.1.0" }
+nexum-tui = { path = "crates/nexum-tui", version = "0.1.0" }
 
 # Dépendances externes (features au minimum, `default-features = false` si pertinent)
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
@@ -49,6 +51,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 tokio-util = "0.7"
 portable-pty = "0.8"
 agent-client-protocol = { version = "=5.8.0", features = ["stdio"] }
+ratatui = "0.30"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

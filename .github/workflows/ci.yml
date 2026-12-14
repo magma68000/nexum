@@ -23,3 +23,29 @@ jobs:
         run: cargo test --workspace
       - name: Bench baseline
         run: cargo run -p xtask -- bench
+      - name: TCK (mémoire + transport stdio réel, rapport target/tck/)
+        run: cargo run -p xtask -- tck
+      - name: Evals (macro + trace, provider mock)
+        run: cargo run -p xtask -- eval
+      - name: Lint des prompts (anti-patterns, 0 exigé)
+        run: cargo run -p xtask -- lint-prompt
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build
+        run: cargo build --workspace
+      # Responsabilités du job Windows : comportements NTFS/PTY spécifiques.
+      # Les gates clippy/fmt/bench restent arbitrées par le job ubuntu seul.
+      - name: Test nexum-tools (confinement NTFS, shell PTY)
+        run: cargo test -p nexum-tools
+      - name: Test confinement nexum-core (junctions fail-hard)
+        run: cargo test -p nexum-core --test confinement
+      - name: Test TUI (portable-pty direct)
+        run: cargo test -p nexum-cli --test tui
+      - name: Test e2e (harnais PTY partagé)
+        run: cargo test -p nexum-cli --test e2e
+      - name: TCK (transport stdio réel sous Windows)
+        run: cargo run -p xtask -- tck

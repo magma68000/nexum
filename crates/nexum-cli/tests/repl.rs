@@ -15,7 +15,7 @@ fn tmp(name: &str) -> PathBuf {
 }
 
 fn exe() -> &'static str {
-    env!("CARGO_BIN_EXE_nexum-cli")
+    env!("CARGO_BIN_EXE_nexum")
 }
 
 fn sleep_cmd() -> &'static str {

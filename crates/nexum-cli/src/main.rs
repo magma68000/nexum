@@ -1,6 +1,8 @@
-//! nexum-cli — binaire : REPL, headless, `--acp` (M1 : NX-079, NX-080, NX-081).
+//! nexum-cli — binaire `nexum` : TUI, REPL, headless, `--acp` (NX-117, NX-079,
+//! NX-080, NX-081).
 //!
 //! Usage :
+//! - `nexum [options]` : TUI plein écran (défaut, sans sous-commande).
 //! - `nexum repl [options]` : REPL interactif (`/context`, `/exit`).
 //! - `nexum --acp [options]` : serveur ACP v1 sur stdio.
 //! - `nexum run <prompt> [options]` : un tour headless, sortie JSON.
@@ -11,9 +13,14 @@
 //! - `--allow` : autorise automatiquement les permissions (evals/tests).
 //! - `--cwd <chemin>` : répertoire de travail (défaut : répertoire courant).
 //! - `--store <chemin>` : base SQLite (défaut : `.nexum/nexum.db`).
+//! - `--theme <nom>` : thème de la TUI (`dark`, `solarized-dark`,
+//!   `solarized-light`, `terminal` ; défaut `dark`).
 //!
 //! Codes de sortie (`run`) : `0` = `end_turn`/`verified`, `1` = erreur,
 //! `20` = `budget`, `130` = `cancelled`.
+
+// `portable-pty` ne sert qu'aux tests d'intégration de la TUI.
+#![cfg_attr(test, allow(unused_crate_dependencies))]
 
 mod repl;
 
@@ -25,10 +32,12 @@ use std::sync::Arc;
 
 use nexum_acp::NexumAgent;
 use nexum_core::{
-    Budgets, EngineEvent, FsTool, MockProvider, ModelProvider, OpenAiProvider, PermissionAsk,
-    PermissionDecision, PermissionGate, Registry, ScriptStep, ShellTool, SqlTool, StopReason,
-    Store, ToolCall, TurnConfig, TurnEngine,
+    Budgets, EngineEvent, FsTool, LEASE_HEARTBEAT_MS, LeaseAcquisition, MockProvider,
+    ModelProvider, OpenAiProvider, OrphanRecovery, PermissionAsk, PermissionDecision,
+    PermissionGate, Registry, ScriptStep, ShellTool, SqlTool, StopReason, Store, ToolCall,
+    TurnConfig, TurnEngine, instance_seed, lease_heartbeat, lease_ttl_ms, now_ms, process_owner,
 };
+use nexum_tui::{Theme, Tui};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -38,13 +47,14 @@ const DEFAULT_MODEL: &str = "gpt-4o-mini";
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage : nexum repl [options]\n\
+        "usage : nexum [options]              (TUI, par défaut)\n\
+         nexum repl [options]\n\
          nexum --acp [options]\n\
           nexum run <prompt> [options]\n\
           nexum doctor --session <id> [options]\n\
           nexum audit [options] [--fast]\n\n\
          options : --model <nom> --mock <fichier> --allow --cwd <chemin> --store <chemin> \
-         --session <id>"
+         --session <id> --theme <nom>"
     );
     ExitCode::FAILURE
 }
@@ -57,6 +67,7 @@ struct Opts {
     cwd: PathBuf,
     store: Option<PathBuf>,
     session: Option<String>,
+    theme: Option<String>,
 }
 
 fn parse_opts(args: &[String]) -> Result<Opts, String> {
@@ -67,6 +78,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         cwd: std::env::current_dir().map_err(|e| format!("répertoire courant : {e}"))?,
         store: None,
         session: None,
+        theme: None,
     };
     let mut i = 0;
     while i < args.len() {
@@ -108,6 +120,14 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
                 o.session = Some(
                     args.get(i)
                         .ok_or_else(|| "--session : valeur manquante".to_owned())?
+                        .clone(),
+                );
+            }
+            "--theme" => {
+                i += 1;
+                o.theme = Some(
+                    args.get(i)
+                        .ok_or_else(|| "--theme : valeur manquante".to_owned())?
                         .clone(),
                 );
             }
@@ -169,8 +189,14 @@ fn provider(opts: &Opts) -> Result<(Arc<dyn ModelProvider>, String), String> {
                 .map_err(|e| format!("mock : lecture de {} : {e}", path.display()))?;
             let v: Value =
                 serde_json::from_str(&raw).map_err(|e| format!("mock : JSON invalide : {e}"))?;
+            // P0-A : les identifiants d'appels sont seedés par instance, sinon
+            // deux processus partageant le même store collisionnent sur la clé
+            // primaire `call-mock-{n}` (le second tour échoue en erreur).
             Ok((
-                Arc::new(MockProvider::new(parse_steps(&v)?)),
+                Arc::new(MockProvider::with_call_id_seed(
+                    parse_steps(&v)?,
+                    instance_seed(),
+                )),
                 "mock".to_owned(),
             ))
         }
@@ -199,6 +225,72 @@ fn store_path(opts: &Opts) -> PathBuf {
     opts.store
         .clone()
         .unwrap_or_else(|| opts.cwd.join(".nexum").join("nexum.db"))
+}
+
+/// Mode TUI (NX-117) : interface plein écran, par défaut sans sous-commande.
+async fn tui_main(args: &[String]) -> ExitCode {
+    let opts = match parse_opts(args) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(1);
+        }
+    };
+    let theme = match opts.theme.as_deref() {
+        None => Theme::Dark,
+        Some(name) => match Theme::parse(name) {
+            Some(theme) => theme,
+            None => {
+                eprintln!("thème inconnu : {name}");
+                return ExitCode::from(1);
+            }
+        },
+    };
+    let path = store_path(&opts);
+    let Ok(store) = Store::open(&path).await else {
+        eprintln!("ouverture de la base store impossible");
+        return ExitCode::from(1);
+    };
+    // NX-FU-01 : reprise au démarrage (avant la TUI, terminal pas encore en
+    // raw) ; le processus détient les sessions sous lease.
+    let owner = process_owner();
+    let report = match store.recover_orphans(&owner, now_ms()).await {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("reprise : {e}");
+            OrphanRecovery::default()
+        }
+    };
+    if report != OrphanRecovery::default() {
+        eprintln!(
+            "reprise : {} tour(s) fermé(s), {} tool call(s) marqué(s)",
+            report.turns_closed, report.tool_calls_failed
+        );
+    }
+    let (provider, model) = match provider(&opts) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("provider : {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let registry = Arc::new(
+        Registry::new()
+            .register(FsTool::tool())
+            .register(ShellTool::tool())
+            .register(SqlTool::tool(Arc::new(store.clone()))),
+    );
+    let tui = Tui::new(store, provider, registry, model, opts.cwd)
+        .with_theme(theme)
+        .with_allow(opts.allow)
+        .with_owner(owner);
+    match tui.run().await {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("tui : {e}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 /// Mode `--acp` (NX-081) : serveur ACP v1 sur stdio.
@@ -246,6 +338,22 @@ async fn run_main(args: &[String]) -> ExitCode {
     let Ok(store) = Store::open(&path).await else {
         return fail("ouverture de la base store impossible".to_owned());
     };
+    // NX-FU-01 : reprise au démarrage (stdout est réservé au JSON headless —
+    // la reprise va sur stderr).
+    let owner = process_owner();
+    let report = match store.recover_orphans(&owner, now_ms()).await {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("reprise : {e}");
+            OrphanRecovery::default()
+        }
+    };
+    if report != OrphanRecovery::default() {
+        eprintln!(
+            "reprise : {} tour(s) fermé(s), {} tool call(s) marqué(s)",
+            report.turns_closed, report.tool_calls_failed
+        );
+    }
     let (provider, model) = match provider(&opts) {
         Ok(p) => p,
         Err(e) => return fail(e),
@@ -258,6 +366,33 @@ async fn run_main(args: &[String]) -> ExitCode {
     {
         return fail(format!("création de session : {e}"));
     }
+    // NX-FU-01 : la session est détenue sous lease ; le heartbeat est spawné
+    // avant le tour, le lease est libéré sur TOUS les retours post-acquisition
+    // (chemin normal ci-dessous et `fail` sur erreur moteur).
+    let ttl = lease_ttl_ms();
+    let hb = match store.acquire_lease(&sid, &owner, ttl, now_ms()).await {
+        Ok(LeaseAcquisition::Acquired) => {
+            let hb_sid = sid.clone();
+            let collect = Arc::new(move || vec![hb_sid.clone()]);
+            let interval = std::cmp::min(LEASE_HEARTBEAT_MS, ttl / 3);
+            Some(
+                lease_heartbeat(
+                    store.clone(),
+                    owner.clone(),
+                    collect,
+                    interval,
+                    ttl,
+                    Arc::new(now_ms as fn() -> i64),
+                )
+                .await,
+            )
+        }
+        Ok(LeaseAcquisition::HeldByOther) => {
+            return fail("session : conflit de lease inattendu".to_owned());
+        }
+        Err(e) => return fail(format!("acquisition du lease : {e}")),
+    };
+    let store_release = store.clone();
 
     let registry = Arc::new(
         Registry::new()
@@ -289,8 +424,16 @@ async fn run_main(args: &[String]) -> ExitCode {
         user_message: Some(prompt.clone()),
         compact_pct: 0.85,
         completion: None,
+        lease_owner: Some(owner.clone()),
     };
-    let reason = match engine.run_turn(&cfg, &cancel, tx).await {
+    let result = engine.run_turn(&cfg, &cancel, tx).await;
+    // NX-FU-01 : stop du heartbeat + libération du lease (avant le drain et
+    // l'impression du JSON), sur tous les retours post-acquisition.
+    if let Some(hb) = hb {
+        hb.abort();
+    }
+    let _ = store_release.release_lease(&sid, &owner).await;
+    let reason = match result {
         Ok(r) => r,
         Err(e) => return fail(format!("moteur : {e}")),
     };
@@ -476,6 +619,9 @@ fn fail(msg: String) -> ExitCode {
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        // Sans sous-commande (ou avec une simple option) : la TUI.
+        None => tui_main(&args).await,
+        Some(first) if first.starts_with("--") && first != "--acp" => tui_main(&args).await,
         Some("repl") => {
             let opts = match parse_opts(&args[1..]) {
                 Ok(o) => o,

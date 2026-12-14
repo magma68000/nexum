@@ -12,6 +12,7 @@ mod eval;
 mod graph;
 mod lint_prompt;
 mod tck;
+mod tck_stdio;
 
 use std::process::ExitCode;
 

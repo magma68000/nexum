@@ -7,6 +7,7 @@
 //! Règle 6 : toute sortie d'outil est redactée avant retour au modèle
 //! (le moteur applique [`nexum_store::redact`]).
 
+pub mod confinement;
 pub mod fs_tool;
 pub mod permission;
 pub mod registry;

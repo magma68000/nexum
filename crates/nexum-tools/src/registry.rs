@@ -57,13 +57,14 @@ pub enum SideEffect {
 }
 
 impl SideEffect {
-    /// Nom court pour le store.
+    /// Nom court pour le store — vocabulaire canonique spec §9, aligné sur
+    /// les constantes `nexum_swarm::side_effect`.
     #[must_use]
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::None => "none",
-            Self::File => "file",
-            Self::Command => "command",
+            Self::File => "fs",
+            Self::Command => "shell",
         }
     }
 }
@@ -309,5 +310,67 @@ impl Registry {
             return Err(ToolError::UnknownTool(call.name.clone()));
         };
         tool.run(&call.arguments, ctx).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SideEffect;
+
+    /// P0-C : le vocabulaire `side_effect` persisté est canonique (spec §9,
+    /// aligné sur `nexum_swarm::side_effect`).
+    #[test]
+    fn side_effect_as_str_canonical_vocabulary() {
+        assert_eq!(SideEffect::None.as_str(), "none");
+        assert_eq!(SideEffect::File.as_str(), "fs");
+        assert_eq!(SideEffect::Command.as_str(), "shell");
+    }
+
+    /// NX-FU-02 (partie réalisable, post P0-D) : les `side_effect` déclarés
+    /// par outil/op sont exactement conformes au vocabulaire canonique —
+    /// `fs` : read/list → `none`, write/edit → `fs` ; `shell` → `shell` ;
+    /// `sql` → `none` (P0-D : `Store::query` n'exécute que des requêtes
+    /// readonly garanties, `stmt.readonly()` — l'outil ne mute rien).
+    #[tokio::test]
+    async fn side_effect_per_tool_matches_contract() {
+        let path = std::env::temp_dir().join(format!("nexum-tools-se-{}-0", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = std::sync::Arc::new(nexum_store::Store::open(&path).await.unwrap());
+        let reg = super::Registry::new()
+            .register(crate::FsTool::tool())
+            .register(crate::ShellTool::tool())
+            .register(crate::SqlTool::tool(store));
+        let side_effect = |name: &str, args: serde_json::Value| {
+            let (_, _, _, side) = reg.describe(name, &args).expect("outil enregistré");
+            side.as_str().to_owned()
+        };
+        // fs : lecture/liste sans effet, écriture/édition = effet fichier.
+        assert_eq!(
+            side_effect("fs", serde_json::json!({"op": "read", "path": "a"})),
+            "none"
+        );
+        assert_eq!(
+            side_effect("fs", serde_json::json!({"op": "list", "path": "a"})),
+            "none"
+        );
+        assert_eq!(
+            side_effect("fs", serde_json::json!({"op": "write", "path": "a"})),
+            "fs"
+        );
+        assert_eq!(
+            side_effect("fs", serde_json::json!({"op": "edit", "path": "a"})),
+            "fs"
+        );
+        // shell : exécution de commande.
+        assert_eq!(
+            side_effect("shell", serde_json::json!({"command": "echo x"})),
+            "shell"
+        );
+        // sql : readonly garantie (P0-D).
+        assert_eq!(
+            side_effect("sql", serde_json::json!({"sql": "SELECT 1"})),
+            "none"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 }

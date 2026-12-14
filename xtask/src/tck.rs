@@ -1,12 +1,16 @@
 //! TCK ACP (NX-018) — kit de conformité.
 //!
-//! Pilote l'agent Nexum (`nexum-acp`) comme un client ACP sur une connexion
-//! en mémoire et assert les propriétés §7.1 / §7.5 de la spec. Produit :
-//! - un rapport versionné `docs/spec/tck-report.md` (listant les écarts
-//!   connus — le TCK officiel est expérimental) ;
+//! Pilote l'agent Nexum (`nexum-acp`) comme un client ACP et assert les
+//! propriétés §7.1 / §7.5 de la spec : d'abord sur une connexion **en
+//! mémoire** (22 scénarios), puis en **transport stdio réel** (`nexum --acp`
+//! spawné — voir `tck_stdio`). Produit :
+//! - un rapport MD `target/tck/tck-report.md` (surcharge par la variable
+//!   d'environnement `NEXUM_TCK_REPORT_DIR` ; liste les écarts connus — le
+//!   TCK officiel est expérimental) ;
 //! - un rapport JSON `target/tck/report.json` ;
-//! - un code de sortie `0` seulement s'il n'y a **aucun échec** (les écarts
-//!   connus, référencés par issue, sont listés mais n'échouent pas la gate).
+//! - un code de sortie `0` seulement s'il n'y a **aucun échec** ni **aucun
+//!   scénario non exécuté** (les écarts connus, référencés par issue, sont
+//!   listés mais n'échouent pas la gate).
 
 use std::future::Future;
 use std::io;
@@ -28,7 +32,7 @@ use tokio::time::timeout;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-type ScenResult = Result<(), String>;
+pub(crate) type ScenResult = Result<(), String>;
 type BoxFut = Pin<Box<dyn Future<Output = ScenResult> + Send>>;
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -38,10 +42,13 @@ static COUNTER: AtomicU32 = AtomicU32::new(0);
 // --------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Status {
+pub(crate) enum Status {
     Pass,
     Fail,
     Gap,
+    /// Non exécuté (ex. binaire absent pour le transport stdio) — jamais
+    /// compté comme un « pass ».
+    NotRun,
 }
 
 impl Status {
@@ -50,6 +57,7 @@ impl Status {
             Self::Pass => "pass",
             Self::Fail => "fail",
             Self::Gap => "écart",
+            Self::NotRun => "non exécuté",
         }
     }
 }
@@ -61,11 +69,17 @@ struct Scenario {
     gap: Option<&'static str>,
 }
 
-struct ScenarioResult {
-    id: &'static str,
-    description: &'static str,
-    status: Status,
-    detail: Option<String>,
+pub(crate) struct ScenarioResult {
+    pub(crate) id: &'static str,
+    pub(crate) description: &'static str,
+    pub(crate) status: Status,
+    pub(crate) detail: Option<String>,
+}
+
+/// Section du rapport (mémoire, transport stdio…).
+pub(crate) struct Section {
+    pub(crate) name: &'static str,
+    pub(crate) results: Vec<ScenarioResult>,
 }
 
 fn gap(id: &'static str, description: &'static str, issue: &'static str) -> Scenario {
@@ -80,16 +94,16 @@ fn gap(id: &'static str, description: &'static str, issue: &'static str) -> Scen
 // Harness (client ACP sur connexion en mémoire — même fil que les tests)
 // --------------------------------------------------------------------------
 
-fn check(cond: bool, msg: impl Into<String>) -> ScenResult {
+pub(crate) fn check(cond: bool, msg: impl Into<String>) -> ScenResult {
     if cond { Ok(()) } else { Err(msg.into()) }
 }
 
-fn fresh_path(kind: &str) -> PathBuf {
+pub(crate) fn fresh_path(kind: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     std::env::temp_dir().join(format!("nexum-tck-{kind}-{}-{n}", std::process::id()))
 }
 
-fn fresh_dir(kind: &str) -> PathBuf {
+pub(crate) fn fresh_dir(kind: &str) -> PathBuf {
     let dir = fresh_path(kind);
     std::fs::create_dir_all(&dir).expect("crée le répertoire de test");
     dir
@@ -101,7 +115,7 @@ async fn fresh_store(kind: &str) -> Store {
         .expect("store de test")
 }
 
-fn request(id: i64, method: &str, params: Value) -> Value {
+pub(crate) fn request(id: i64, method: &str, params: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
 }
 
@@ -1201,7 +1215,7 @@ fn load_replays_history_in_seq_order() -> BoxFut {
 /// (`-32768..-32000` et `-32899..-32800`).
 fn custom_codes_outside_reserved_ranges() -> BoxFut {
     Box::pin(async move {
-        for code in [-32901i64, -32902, -32903, -32904] {
+        for code in [-32901i64, -32902, -32903, -32904, -32905] {
             check(
                 !(-32768..=-32000).contains(&code) && !(-32899..=-32800).contains(&code),
                 format!("code {code} dans une plage réservée"),
@@ -1338,7 +1352,7 @@ fn runners() -> Vec<ScenRunner> {
         ),
         runner(
             "custom-codes-outside-reserved-ranges",
-            "codes custom -32901..-32904 hors des plages réservées (§7.5)",
+            "codes custom -32901..-32905 hors des plages réservées (§7.5)",
             custom_codes_outside_reserved_ranges,
         ),
     ]
@@ -1352,7 +1366,36 @@ fn known_gaps() -> Vec<Scenario> {
     )]
 }
 
-fn write_reports(results: &[ScenarioResult]) {
+/// Répertoire du rapport : `target/tck` sous la racine du workspace par
+/// défaut, surchargé par la variable d'environnement `NEXUM_TCK_REPORT_DIR`.
+fn report_dir_for(workspace: &Path, env: Option<&std::ffi::OsStr>) -> PathBuf {
+    match env {
+        Some(v) if !v.is_empty() => PathBuf::from(v),
+        _ => workspace.join("target").join("tck"),
+    }
+}
+
+fn report_dir(workspace: &Path) -> PathBuf {
+    report_dir_for(
+        workspace,
+        std::env::var_os("NEXUM_TCK_REPORT_DIR").as_deref(),
+    )
+}
+
+/// Totaux globaux sur toutes les sections.
+fn count_status(sections: &[Section], want: Status) -> usize {
+    sections
+        .iter()
+        .flat_map(|s| s.results.iter())
+        .filter(|r| r.status == want)
+        .count()
+}
+
+/// Écrit le rapport JSON (`report.json`) et le rapport MD (`tck-report.md`)
+/// sous le répertoire de rapport. Renvoie le chemin du MD ou une erreur
+/// propre — le verdict des scénarios est indépendant de la réussite
+/// d'écriture du rapport.
+fn write_reports(sections: &[Section]) -> Result<PathBuf, String> {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("racine du workspace");
@@ -1360,62 +1403,85 @@ fn write_reports(results: &[ScenarioResult]) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let n_pass = results.iter().filter(|r| r.status == Status::Pass).count();
-    let n_fail = results.iter().filter(|r| r.status == Status::Fail).count();
-    let n_gap = results.iter().filter(|r| r.status == Status::Gap).count();
+    let n_pass = count_status(sections, Status::Pass);
+    let n_fail = count_status(sections, Status::Fail);
+    let n_gap = count_status(sections, Status::Gap);
+    let n_notrun = count_status(sections, Status::NotRun);
+    let gate = n_fail == 0 && n_notrun == 0;
 
     // Rapport JSON (machine).
     let report = json!({
         "generated_at": generated,
         "protocol": "ACP v1 (agent-client-protocol 5.8.0)",
-        "summary": { "pass": n_pass, "fail": n_fail, "gaps": n_gap, "gate": n_fail == 0 },
-        "scenarios": results.iter().map(|r| json!({
-            "id": r.id,
-            "description": r.description,
-            "status": r.status.as_str(),
-            "detail": r.detail,
+        "summary": {
+            "pass": n_pass,
+            "fail": n_fail,
+            "gaps": n_gap,
+            "not_run": n_notrun,
+            "gate": gate,
+        },
+        "sections": sections.iter().map(|s| json!({
+            "name": s.name,
+            "summary": {
+                "pass": s.results.iter().filter(|r| r.status == Status::Pass).count(),
+                "fail": s.results.iter().filter(|r| r.status == Status::Fail).count(),
+                "gaps": s.results.iter().filter(|r| r.status == Status::Gap).count(),
+                "not_run": s.results.iter().filter(|r| r.status == Status::NotRun).count(),
+            },
+            "scenarios": s.results.iter().map(|r| json!({
+                "id": r.id,
+                "description": r.description,
+                "status": r.status.as_str(),
+                "detail": r.detail,
+            })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
     });
-    let tck_dir = workspace.join("target/tck");
-    std::fs::create_dir_all(&tck_dir).expect("crée target/tck");
+    let dir = report_dir(workspace);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("crée {} : {e}", dir.display()))?;
+    let json_path = dir.join("report.json");
     std::fs::write(
-        tck_dir.join("report.json"),
+        &json_path,
         serde_json::to_string_pretty(&report).expect("sérialise le rapport"),
     )
-    .expect("écrit le rapport JSON");
+    .map_err(|e| format!("écrit {} : {e}", json_path.display()))?;
 
-    // Rapport versionné (git).
+    // Rapport MD (sous target/tck par défaut — plus de dépendance à docs/spec/).
     let mut md = String::new();
     md.push_str("# Rapport TCK — Nexum ACP (NX-018)\n\n");
     md.push_str(
         "> Généré automatiquement par `cargo run -p xtask -- tck` — ne pas éditer à la main.\n",
     );
     md.push_str(&format!(
-        "> Version : {generated} · ACP v1 (`agent-client-protocol` 5.8.0) · nexum 0.1.0\n\n"
+        "> Version : {generated} · ACP v1 (`agent-client-protocol` 5.8.0) · nexum 0.1.0 · rapport : `{}` (surcharge : `NEXUM_TCK_REPORT_DIR`)\n\n",
+        dir.display()
     ));
-    let verdict = if n_fail == 0 { "VERT" } else { "ROUGE" };
+    let verdict = if gate { "VERT" } else { "ROUGE" };
     md.push_str(&format!(
-        "**Gate** : {n_pass} pass / {n_fail} fail / {n_gap} écarts connus → **{verdict}**\n\n"
+        "**Gate** : {n_pass} pass / {n_fail} fail / {n_gap} écarts connus / {n_notrun} non exécutés → **{verdict}**\n\n"
     ));
-    md.push_str("| Scénario | Propriété | Statut | Détail |\n");
-    md.push_str("|---|---|---|---|\n");
-    for r in results {
-        let detail = r.detail.clone().unwrap_or_else(|| "-".to_owned());
-        let detail = detail.replace('|', "\\|");
-        let detail = if detail.chars().count() > 80 {
-            format!("{}…", detail.chars().take(80).collect::<String>())
-        } else {
-            detail
-        };
-        md.push_str(&format!(
-            "| `{}` | {} | {} | {} |\n",
-            r.id,
-            r.description,
-            r.status.as_str(),
-            detail
-        ));
+    for s in sections {
+        md.push_str(&format!("## {}\n\n", s.name));
+        md.push_str("| Scénario | Propriété | Statut | Détail |\n");
+        md.push_str("|---|---|---|---|\n");
+        for r in &s.results {
+            let detail = r.detail.clone().unwrap_or_else(|| "-".to_owned());
+            let detail = detail.replace('|', "\\|");
+            let detail = if detail.chars().count() > 80 {
+                format!("{}…", detail.chars().take(80).collect::<String>())
+            } else {
+                detail
+            };
+            md.push_str(&format!(
+                "| `{}` | {} | {} | {} |\n",
+                r.id,
+                r.description,
+                r.status.as_str(),
+                detail
+            ));
+        }
+        md.push('\n');
     }
-    md.push_str("\n## Écarts connus (TCK expérimental)\n\n");
+    md.push_str("## Écarts connus (TCK expérimental)\n\n");
     for g in known_gaps() {
         md.push_str(&format!(
             "- `{}` : {} ({})\n",
@@ -1424,22 +1490,24 @@ fn write_reports(results: &[ScenarioResult]) {
             g.gap.expect("issue")
         ));
     }
-    let md_path = workspace.join("docs/spec/tck-report.md");
-    std::fs::write(&md_path, md).expect("écrit le rapport versionné");
+    let md_path = dir.join("tck-report.md");
+    std::fs::write(&md_path, md).map_err(|e| format!("écrit {} : {e}", md_path.display()))?;
+    Ok(md_path)
 }
 
-/// Lance le TCK (NX-018).
+/// Lance le TCK (NX-018) : les scénarios mémoire (gate 100 %) PUIS les
+/// scénarios de transport stdio sur le vrai binaire.
 pub fn run() -> std::process::ExitCode {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .expect("runtime tokio");
-    let mut results = Vec::new();
+    let mut memoire = Vec::new();
     for r in runners() {
         eprintln!("tck : {} …", r.id);
         let res = rt.block_on((r.run)());
         match res {
-            Ok(()) => results.push(ScenarioResult {
+            Ok(()) => memoire.push(ScenarioResult {
                 id: r.id,
                 description: r.description,
                 status: Status::Pass,
@@ -1447,7 +1515,7 @@ pub fn run() -> std::process::ExitCode {
             }),
             Err(detail) => {
                 eprintln!("    ÉCHEC : {detail}");
-                results.push(ScenarioResult {
+                memoire.push(ScenarioResult {
                     id: r.id,
                     description: r.description,
                     status: Status::Fail,
@@ -1458,22 +1526,71 @@ pub fn run() -> std::process::ExitCode {
     }
     // Les écarts connus sont listés (TCK officiel expérimental).
     for g in known_gaps() {
-        results.push(ScenarioResult {
+        memoire.push(ScenarioResult {
             id: g.id,
             description: g.description,
             status: Status::Gap,
             detail: g.gap.map(str::to_owned),
         });
     }
-    let n_fail = results.iter().filter(|r| r.status == Status::Fail).count();
-    let n_pass = results.iter().filter(|r| r.status == Status::Pass).count();
-    let n_gap = results.iter().filter(|r| r.status == Status::Gap).count();
-    write_reports(&results);
-    eprintln!("tck : {n_pass} pass / {n_fail} fail / {n_gap} écarts connus");
-    eprintln!("tck : rapport versionné : docs/spec/tck-report.md");
-    if n_fail == 0 {
+
+    // Transport stdio : le vrai binaire (spawn par scénario, jamais par message).
+    let (transport, action_requise) = crate::tck_stdio::run_transport_scenarios();
+    let sections = vec![
+        Section {
+            name: "mémoire (agent in-process)",
+            results: memoire,
+        },
+        Section {
+            name: "transport stdio (binaire réel `nexum --acp`)",
+            results: transport,
+        },
+    ];
+    let n_pass = count_status(&sections, Status::Pass);
+    let n_fail = count_status(&sections, Status::Fail);
+    let n_gap = count_status(&sections, Status::Gap);
+    let n_notrun = count_status(&sections, Status::NotRun);
+    eprintln!(
+        "tck : {n_pass} pass / {n_fail} fail / {n_gap} écarts connus / {n_notrun} non exécutés"
+    );
+
+    // Le verdict des scénarios est imprimé AVANT toute écriture de rapport :
+    // un échec d'écriture ne masque jamais le verdict (résumé console + JSON).
+    let report = write_reports(&sections);
+    match &report {
+        Ok(path) => eprintln!("tck : rapport : {}", path.display()),
+        Err(e) => eprintln!("tck : écriture du rapport impossible : {e}"),
+    }
+    if let Some(msg) = action_requise {
+        eprintln!("tck : ACTION REQUISE : {msg}");
+    }
+    if n_fail == 0 && n_notrun == 0 && report.is_ok() {
         std::process::ExitCode::SUCCESS
     } else {
         std::process::ExitCode::FAILURE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// La résolution du répertoire de rapport suit la surcharge
+    /// `NEXUM_TCK_REPORT_DIR` (variable absente ou vide → défaut `target/tck`).
+    #[test]
+    fn report_dir_suit_la_surcharge_env() {
+        let ws = Path::new("racine-fictive");
+        assert_eq!(
+            report_dir_for(ws, None),
+            PathBuf::from("racine-fictive").join("target").join("tck")
+        );
+        assert_eq!(
+            report_dir_for(ws, Some("rapports-tck".as_ref())),
+            PathBuf::from("rapports-tck")
+        );
+        assert_eq!(
+            report_dir_for(ws, Some("".as_ref())),
+            PathBuf::from("racine-fictive").join("target").join("tck")
+        );
     }
 }

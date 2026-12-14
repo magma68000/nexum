@@ -2,7 +2,8 @@
 //!
 //! Compatible OpenAI et tout endpoint `/v1/chat/completions` conforme
 //! (llama.cpp, vLLM, LM Studio, ...). Configuration par variables
-//! d'environnement : `NEXUM_OPENAI_BASE_URL`, `OPENAI_API_KEY`.
+//! d'environnement : `NEXUM_OPENAI_BASE_URL`, `NEXUM_OPENAI_API_KEY` (à
+//! défaut `OPENAI_API_KEY`).
 //!
 //! Règle 6 : les erreurs ne portent ni clé API ni corps de réponse.
 
@@ -22,7 +23,9 @@ type ByteStream = Pin<Box<dyn Stream<Item = Result<bytes::Bytes, reqwest::Error>
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 
 /// Provider compatible OpenAI.
-#[derive(Debug)]
+///
+/// Le [`std::fmt::Debug`] est écrit à la main (règle 6 : jamais de clé API en
+/// Debug — le derive l'aurait exposée en clair) ; `client` est omis.
 pub struct OpenAiProvider {
     client: reqwest::Client,
     /// Racine de l'API (ex. `https://api.openai.com/v1`).
@@ -32,6 +35,17 @@ pub struct OpenAiProvider {
     /// Nom du modèle servi.
     model: String,
     info: ModelInfo,
+}
+
+impl std::fmt::Debug for OpenAiProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenAiProvider")
+            .field("base_url", &self.base_url)
+            .field("api_key", &"[redacted]")
+            .field("model", &self.model)
+            .field("info", &self.info)
+            .finish_non_exhaustive()
+    }
 }
 
 impl OpenAiProvider {
@@ -55,16 +69,19 @@ impl OpenAiProvider {
     /// Construit le provider depuis l'environnement.
     ///
     /// - `NEXUM_OPENAI_BASE_URL` (défaut : `https://api.openai.com/v1`)
-    /// - `OPENAI_API_KEY` ou `NEXUM_OPENAI_API_KEY` (requis)
+    /// - `NEXUM_OPENAI_API_KEY`, à défaut `OPENAI_API_KEY` (requis) : la
+    ///   variable propre à Nexum l'emporte, pour ne pas hériter de la clé
+    ///   d'un autre endpoint configurée pour d'autres outils.
     pub fn from_env(model: impl Into<String>) -> Result<Self, ModelError> {
         let model = model.into();
         let base_url =
             std::env::var("NEXUM_OPENAI_BASE_URL").unwrap_or_else(|_| DEFAULT_BASE_URL.to_owned());
-        let api_key = std::env::var("OPENAI_API_KEY")
-            .or_else(|_| std::env::var("NEXUM_OPENAI_API_KEY"))
+        let api_key = std::env::var("NEXUM_OPENAI_API_KEY")
+            .or_else(|_| std::env::var("OPENAI_API_KEY"))
             .map_err(|_| {
                 ModelError::Connect(
-                    "aucune clé API (OPENAI_API_KEY) dans l'environnement".to_owned(),
+                    "aucune clé API (NEXUM_OPENAI_API_KEY ou OPENAI_API_KEY) dans l'environnement"
+                        .to_owned(),
                 )
             })?;
         Ok(Self::new(base_url, api_key, model))
@@ -178,9 +195,14 @@ impl SseParser {
     }
 
     /// Événement final (fin de flux ou `finish_reason`).
+    ///
+    /// Le contenu est cloné, non consommé : selon le provider, le chunk
+    /// d'usage arrive après le chunk `finish_reason` ; le moteur retient le
+    /// dernier `Final`, qui doit donc porter le contenu complet et l'usage
+    /// définitif.
     fn final_event(&mut self) -> ModelEvent {
         ModelEvent::Final {
-            content: std::mem::take(&mut self.content),
+            content: self.content.clone(),
             tool_calls: self.acc.calls(),
             usage: self.usage,
             finish_reason: self.finish_reason,
@@ -509,6 +531,43 @@ mod tests {
         }
     }
 
+    /// Le chunk d'usage peut arriver après le chunk `finish_reason`
+    /// (Mammouth, certaines conversions OpenAI-compatibles). Le moteur retient
+    /// le dernier `Final` : il doit porter le contenu complet et l'usage
+    /// définitif, pas un contenu vidé par un `Final` antérieur.
+    #[test]
+    fn sse_late_usage_keeps_content_in_last_final() {
+        let mut parser = SseParser::new();
+        let mut events = Vec::new();
+        events.extend(feed(
+            &mut parser,
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n",
+        ));
+        events.extend(feed(
+            &mut parser,
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n",
+        ));
+        events.extend(feed(
+            &mut parser,
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":18,\"completion_tokens\":4}}\n",
+        ));
+        events.extend(feed(&mut parser, "data: [DONE]\n"));
+        match events.last().expect("un événement final") {
+            Ok(ModelEvent::Final {
+                content,
+                usage,
+                finish_reason,
+                ..
+            }) => {
+                assert_eq!(content, "ok");
+                assert_eq!(usage.input_tokens, 18);
+                assert_eq!(usage.output_tokens, 4);
+                assert_eq!(*finish_reason, FinishReason::Stop);
+            }
+            other => panic!("attendu Final, obtenu {other:?}"),
+        }
+    }
+
     #[test]
     fn sse_handles_lines_split_across_chunks() {
         // Une ligne SSE coupée en deux chunks (sans saut de ligne au milieu)
@@ -579,5 +638,24 @@ mod tests {
         assert_eq!(wire[2]["tool_calls"][0]["id"], "c1");
         assert_eq!(wire[3]["role"], "tool");
         assert_eq!(wire[3]["tool_call_id"], "c1");
+    }
+
+    /// Règle 6 : le Debug du provider n'expose jamais la clé API (marqueur
+    /// synthétique absent, `[redacted]` présent).
+    #[test]
+    fn debug_never_exposes_api_key() {
+        let provider = OpenAiProvider::new(
+            "https://api.example.com/v1",
+            "sk-testSYNTHETIQUEkey1234567890",
+            "gpt-test",
+        );
+        let dbg = format!("{provider:?}");
+        assert!(
+            !dbg.contains("sk-testSYNTHETIQUEkey1234567890"),
+            "clé exposée en Debug : {dbg}"
+        );
+        assert!(dbg.contains("[redacted]"), "Debug : {dbg}");
+        assert!(dbg.contains("base_url"), "Debug : {dbg}");
+        assert!(dbg.contains("model"), "Debug : {dbg}");
     }
 }

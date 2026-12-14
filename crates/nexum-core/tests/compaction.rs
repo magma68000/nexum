@@ -56,6 +56,7 @@ fn cfg(session: &str, turn: &str, dir: &std::path::Path, user: &str) -> TurnConf
         user_message: Some(user.to_owned()),
         compact_pct: 0.85,
         completion: None,
+        lease_owner: None,
     }
 }
 

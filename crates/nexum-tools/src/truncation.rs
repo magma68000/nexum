@@ -4,6 +4,22 @@
 //! explicite ; la version complète est conservée dans
 //! `.nexum/artifacts/<session>/` (jamais perdue, jamais renvoyée telle
 //! quelle au modèle).
+//!
+//! # Artefacts : effets internes privilégiés (NX-FU-04)
+//!
+//! Les artefacts sont des effets **internes privilégiés** du harness —
+//! jamais déclenchés par un appel modèle direct : pas de gate de
+//! permission. En contrepartie, l'appelant (le moteur, `run_tool`) valide
+//! le chemin **avant** écriture via le composant de confinement
+//! ([`crate::confinement`] : canonicalisation + sous-root,
+//! `deny_nexum = false`) et assainit le nom de fichier
+//! (`confinement::sanitize_filename`). Un chemin refusé → pas d'artefact
+//! (`artifact_path = None`) : le marqueur signale une sortie tronquée sans
+//! version complète, sans faire échouer l'opération d'outil.
+//!
+//! Limite TOCTOU : canonicaliser avant le syscall n'élimine pas une
+//! substitution de lien entre les deux — résiduel assumé, hors sandbox
+//! complète (doc de module `confinement`).
 
 use std::path::Path;
 
@@ -57,6 +73,15 @@ impl TruncationPolicy {
     }
 }
 
+/// Écrit un artefact (NX-FU-04) : effet **interne privilégié** du harness
+/// (jamais déclenché par un appel modèle direct) — pas de gate de
+/// permission, mais l'appelant valide le chemin via le composant de
+/// confinement ([`crate::confinement`], canonicalisation + sous-root,
+/// `deny_nexum = false`) et assainit le nom de fichier avant cet appel.
+///
+/// Limite TOCTOU : canonicaliser avant le syscall n'élimine pas une
+/// substitution de lien entre les deux — résiduel assumé, hors sandbox
+/// complète.
 fn write_artifact(path: &Path, content: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;

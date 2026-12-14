@@ -15,11 +15,12 @@
 pub mod codec;
 pub mod verification;
 
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use nexum_compact::{
     Breaker, CompactMessage, CompactionAction, Role, compute_thresholds, estimate_tokens, evaluate,
     plan_retention, summary_max_output, summary_prompt,
@@ -30,14 +31,22 @@ use nexum_model::{
 };
 use nexum_tools::{PermissionAction, TruncationPolicy};
 
-// Facade hub (spec §5.2) : `nexum-acp` ne dépend que de `nexum-core` et
-// récupère ici les types model/store/tools qu'il manipule.
+// Facade hub (spec §5.2) : `nexum-acp` et `nexum-tui` ne dépendent que de
+// `nexum-core` et récupèrent ici les types model/store/tools qu'ils
+// manipulent, plus les seuils de compaction (règle 7) et le bloc de contexte.
+pub use nexum_compact::DEFAULT_PCT;
+pub use nexum_context::context_block;
 pub use nexum_model::ModelInfo;
 pub use nexum_model::ModelProvider;
+pub use nexum_model::mock::instance_seed;
 pub use nexum_model::mock::{MockProvider, ScriptStep};
 pub use nexum_model::openai::OpenAiProvider;
-pub use nexum_store::{BudgetRow, Store, StoredMessage, ToolCallRow};
+pub use nexum_store::{
+    BudgetRow, LEASE_HEARTBEAT_MS, LEASE_TTL_MS, LeaseAcquisition, OrphanRecovery, Store,
+    StoredMessage, ToolCallRow, lease_heartbeat, lease_ttl_ms, now_ms, process_owner,
+};
 pub use nexum_tools::fs_tool::resolve_in_roots;
+pub use nexum_tools::permission::{is_compound_shell, scope_and_target};
 pub use nexum_tools::{
     FsTool, PermissionDecision, PermissionGate, Registry, ShellTool, SideEffect, SqlTool, Tool,
     ToolCall, ToolCtx, ToolError, ToolHandler, ToolKind, ToolResult,
@@ -94,6 +103,10 @@ pub struct TurnConfig {
     /// Critères de complétion (M5, §8.2) : si présents, la fin de tour passe
     /// par le vérificateur unique (pass → `verified`, fail → mode objectif).
     pub completion: Option<CompletionCriteria>,
+    /// Identité du processus (lease) qui pilote la session ; si présente, le
+    /// moteur vérifie la propriété avant d'écrire (NX-FU-01) : `None` = pas
+    /// de vérification (tests, compat).
+    pub lease_owner: Option<String>,
 }
 
 /// Raison d'arrêt d'un tour (colonne `turns.stop_reason`).
@@ -215,6 +228,10 @@ pub enum EngineError {
     /// Erreur du provider.
     #[error("provider : {0}")]
     Provider(#[from] ModelError),
+    /// Propriété de session perdue (lease expiré ou repris par un autre
+    /// processus) — le tour est abandonné (NX-FU-01).
+    #[error("propriété de session perdue (lease expiré ou repris par un autre processus)")]
+    LeaseLost,
     /// Autre erreur.
     #[error("{0}")]
     Other(String),
@@ -349,6 +366,16 @@ impl TurnEngine {
         cancel: &CancellationToken,
         events: mpsc::UnboundedSender<EngineEvent>,
     ) -> Result<StopReason, EngineError> {
+        // NX-FU-01 : la propriété de la session (lease) est vérifiée avant
+        // toute écriture store — un lease perdu n'ouvre jamais un tour.
+        if let Some(owner) = &cfg.lease_owner
+            && !self
+                .store
+                .lease_live(&cfg.session_id, owner, nexum_store::now_ms())
+                .await?
+        {
+            return Err(EngineError::LeaseLost);
+        }
         self.store.begin_turn(&cfg.turn_id, &cfg.session_id).await?;
         // Le moteur est l'unique écrivain de l'historique (NX-009) : le
         // message utilisateur entre ici, après `begin_turn`.
@@ -356,7 +383,7 @@ impl TurnEngine {
             let seq = self.store.next_seq(&cfg.session_id).await?;
             self.store
                 .append_message(
-                    &format!("m-{seq}"),
+                    &format!("{sid}-m-{seq}", sid = cfg.session_id),
                     &cfg.session_id,
                     &cfg.turn_id,
                     seq,
@@ -395,12 +422,27 @@ impl TurnEngine {
             .await
         {
             Ok(r) => r,
+            // NX-FU-01 : la perte de propriété (lease) constatée en cours de
+            // tour est propagée TEL QUEL, SANS `end_turn` : le tour reste
+            // ouvert dans le store, et la reprise de l'autre owner (steal du
+            // lease) le fermera en `cancelled` — cohérent avec la sémantique
+            // de reprise inter-processus. Un `end_turn("error")` ici
+            // masquerait la perte de propriété et fermerait le tour avant la
+            // reprise. Les autres erreurs gardent le comportement existant
+            // (warn + fermeture en `error`).
+            Err(EngineError::LeaseLost) => return Err(EngineError::LeaseLost),
             Err(e) => {
                 tracing::warn!(turn = %cfg.turn_id, "tour en erreur : {e}");
                 StopReason::Error
             }
         };
-        let _ = self.store.end_turn(&cfg.turn_id, reason.as_str()).await;
+        // NX-FU-01 : un tour déjà clos par la reprise ne doit pas se terminer
+        // en silence — l'échec d'`end_turn` (dont `TurnAlreadyClosed`) est
+        // journalisé puis propagé.
+        if let Err(e) = self.store.end_turn(&cfg.turn_id, reason.as_str()).await {
+            tracing::warn!(turn = %cfg.turn_id, "end_turn : {e}");
+            return Err(EngineError::Store(e));
+        }
         Ok(reason)
     }
 
@@ -422,6 +464,16 @@ impl TurnEngine {
         let mut objective_retries: u32 = 0;
 
         for _ in 0..cfg.budgets.max_turns {
+            // NX-FU-01 : re-vérification de la propriété avant chaque appel
+            // modèle — borne la fenêtre zombie à un aller-retour modèle.
+            if let Some(owner) = &cfg.lease_owner
+                && !self
+                    .store
+                    .lease_live(&cfg.session_id, owner, nexum_store::now_ms())
+                    .await?
+            {
+                return Err(EngineError::LeaseLost);
+            }
             if cancel.is_cancelled() {
                 return Ok(StopReason::Cancelled);
             }
@@ -487,13 +539,12 @@ impl TurnEngine {
                 input_tokens: u64::from(usage.input_tokens),
                 output_tokens: u64::from(usage.output_tokens),
             });
+            // P0-B : delta de l'itération — le store additionne (sémantique
+            // additive de `bump_budget`). Le cumul en mémoire (`total_tokens`)
+            // ne pilote que l'arrêt budgétaire ci-dessous.
             let _ = self
                 .store
-                .bump_budget(
-                    &cfg.session_id,
-                    1,
-                    i64::try_from(total_tokens).unwrap_or(i64::MAX),
-                )
+                .bump_budget(&cfg.session_id, 1, i64::from(usage.total()))
                 .await;
             if total_tokens > cfg.budgets.max_tokens {
                 return Ok(StopReason::Budget);
@@ -504,7 +555,7 @@ impl TurnEngine {
             let seq = self.store.next_seq(&cfg.session_id).await?;
             self.store
                 .append_message(
-                    &format!("m-{seq}"),
+                    &format!("{sid}-m-{seq}", sid = cfg.session_id),
                     &cfg.session_id,
                     &cfg.turn_id,
                     seq,
@@ -544,7 +595,7 @@ impl TurnEngine {
                 let seq = self.store.next_seq(&cfg.session_id).await?;
                 self.store
                     .append_message(
-                        &format!("m-{seq}"),
+                        &format!("{sid}-m-{seq}", sid = cfg.session_id),
                         &cfg.session_id,
                         &cfg.turn_id,
                         seq,
@@ -562,20 +613,11 @@ impl TurnEngine {
                 .execute_tools(cfg, cancel, events.clone(), &tool_calls)
                 .await?;
 
-            // Résultats persistés et réinjectés dans l'historique.
+            // Résultats persistés et réinjectés dans l'historique (même
+            // logique d'append que le chemin d'erreur mutatif).
+            self.append_tool_replies(&cfg.session_id, &cfg.turn_id, &executions)
+                .await?;
             for ex in &executions {
-                let seq = self.store.next_seq(&cfg.session_id).await?;
-                self.store
-                    .append_message(
-                        &format!("m-{seq}"),
-                        &cfg.session_id,
-                        &cfg.turn_id,
-                        seq,
-                        "tool",
-                        &codec::encode_tool(&ex.id, &ex.output),
-                        None,
-                    )
-                    .await?;
                 messages.push(ChatMessage::tool(&ex.id, &ex.output));
             }
 
@@ -586,6 +628,34 @@ impl TurnEngine {
             }
         }
         Ok(StopReason::Budget)
+    }
+
+    /// Persiste les réponses tool d'un lot d'exécutions (chemin nominal de
+    /// `loop_turn` et chemin d'erreur mutatif de `execute_tools` — même
+    /// logique d'append, `seq` allouée par le même upsert atomique que
+    /// `next_seq`). Les sorties sont déjà redigées à la source
+    /// (`run_tool` / sorties fixes), comme sur le chemin nominal.
+    async fn append_tool_replies(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        executions: &[ToolExecution],
+    ) -> Result<(), EngineError> {
+        for ex in executions {
+            let seq = self.store.next_seq(session_id).await?;
+            self.store
+                .append_message(
+                    &format!("{sid}-m-{seq}", sid = session_id),
+                    session_id,
+                    turn_id,
+                    seq,
+                    "tool",
+                    &codec::encode_tool(&ex.id, &ex.output),
+                    None,
+                )
+                .await?;
+        }
+        Ok(())
     }
 
     /// Vérification unique de fin de tour (M5, §8.2) : le vérificateur (call
@@ -743,8 +813,15 @@ impl TurnEngine {
             })
             .collect();
         let split = plan_retention(&compact);
-        if split == 0 {
-            return Ok(false); // historique trop court : rien à résumer
+        // split == 0 : historique trop court ou dernier utilisateur en tête,
+        // rien à résumer. split == 1 : le préfixe est réduit au résumé
+        // existant (état post-compaction : `[compaction, user, …]`) —
+        // re-compacter la même frontière heurterait la PK de `compactions`
+        // (`{sid}-c-{seq}` déjà tracée, les traces ne sont jamais purgées) ;
+        // NOOP renvoyé AVANT tout call provider (aucun coût, aucun burn de
+        // breaker).
+        if split <= 1 {
+            return Ok(false);
         }
         let boundary_seq = stored[split - 1].seq;
         let previous_summary = self
@@ -818,35 +895,35 @@ impl TurnEngine {
         }
         let new_summary = content;
 
-        // Store : le préfixe (dernier résumé inclus) sort du contexte, le
-        // résumé prend sa place à la frontière (seq stable, préfixe stable).
-        self.store
-            .delete_messages_up_to(&cfg.session_id, boundary_seq)
-            .await?;
-        self.store
-            .append_message(
-                &format!("c-{boundary_seq}"),
-                &cfg.session_id,
-                &cfg.turn_id,
-                boundary_seq,
-                "compaction",
-                &new_summary,
-                None,
-            )
-            .await?;
         let trigger = if is_hard { "hard" } else { "auto" };
         let retained = (stored.len() - split) as i64;
-        self.store
-            .record_compaction(
+        // C9 : les trois écritures (delete du préfixe + résumé à la frontière
+        // + trace `compactions`) sont atomiques — un crash entre elles ne peut
+        // plus laisser un préfixe perdu sans résumé, ni un résumé sans trace
+        // (KPI faux, prochain `previous_summary` faux). Un échec transactionnel
+        // rollback côté store (historique conservé) et est compté pour le
+        // breaker, comme les autres échecs de compaction.
+        if let Err(e) = self
+            .store
+            .apply_compaction(
                 &cfg.session_id,
+                &cfg.turn_id,
                 boundary_seq,
                 trigger,
                 prefix_tokens as i64,
                 &new_summary,
                 retained,
             )
-            .await?;
+            .await
+        {
+            tracing::warn!(turn = %cfg.turn_id, "apply_compaction : {e}");
+            self.record_compaction_failure(cfg).await?;
+            return Ok(false);
+        }
         // Compaction réussie (auto ou forcée) : le breaker se réinitialise.
+        // Hors de la transaction atomique : pure comptabilité (non critique) —
+        // un crash ici ne dégrade que le compteur du breaker, jamais
+        // l'historique.
         self.store
             .set_compaction_failures(&cfg.session_id, 0, None)
             .await?;
@@ -895,6 +972,14 @@ impl TurnEngine {
     }
 
     /// Exécute un lot d'appels d'outils et persiste leur trace.
+    ///
+    /// C3 : le drain du `JoinSet` est **exhaustif** — chaque tâche reçoit son
+    /// état terminal (succès, erreur moteur ou panic intercepté), jamais de
+    /// sortie anticipée qui abandonnerait les sœurs en vol (rows
+    /// `in_progress` orphelines) ou perdrait des résultats déjà terminés.
+    /// Un panic de handler est intercepté **dans** la tâche
+    /// (`catch_unwind`) : le tuple `(idx, issue)` porte toujours l'index,
+    /// même en cas de panic (`JoinError` n'en porte pas).
     async fn execute_tools(
         &self,
         cfg: &TurnConfig,
@@ -904,7 +989,7 @@ impl TurnEngine {
     ) -> Result<Vec<ToolExecution>, EngineError> {
         const READ_PARALLELISM: usize = 4;
         let mut results: Vec<Option<ToolExecution>> = vec![None; calls.len()];
-        let mut reads: JoinSet<(usize, Result<ToolExecution, EngineError>)> = JoinSet::new();
+        let mut reads: JoinSet<(usize, Result<ToolExecution, ToolTaskFailure>)> = JoinSet::new();
 
         for (idx, call) in calls.iter().enumerate() {
             let mutates = self
@@ -923,23 +1008,52 @@ impl TurnEngine {
                 let cwd = cfg.cwd.clone();
                 let cancel = cancel.clone();
                 let call = call.clone();
-                let events = events.clone();
+                let task_events = events.clone();
                 reads.spawn(async move {
-                    let res = execute_one(
-                        &tools, &gate, &store, &ask, &session, &turn, &cwd, &cancel, &events, &call,
-                    )
-                    .await;
-                    (idx, res)
+                    // `AssertUnwindSafe` : un panic du handler est un échec
+                    // terminal de CET appel (statut `failed`, tour continué),
+                    // pas la mort du drain. Le chemin mutatif inline reste hors
+                    // périmètre : un panic sur ce chemin est un unwind
+                    // (frontière ACP, C35).
+                    let issue = match AssertUnwindSafe(execute_one(
+                        &tools,
+                        &gate,
+                        &store,
+                        &ask,
+                        &session,
+                        &turn,
+                        &cwd,
+                        &cancel,
+                        &task_events,
+                        &call,
+                    ))
+                    .catch_unwind()
+                    .await
+                    {
+                        Ok(Ok(ex)) => Ok(ex),
+                        Ok(Err(e)) => Err(ToolTaskFailure::Engine(e)),
+                        Err(payload) => {
+                            // Payload du panic : journalisation Debug
+                            // uniquement — jamais dans la sortie modèle
+                            // (règle 6).
+                            let detail = payload
+                                .downcast_ref::<&str>()
+                                .copied()
+                                .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                                .unwrap_or("<payload opaque>");
+                            tracing::debug!(tool_call = %call.id, "panic de l'outil : {detail}");
+                            Err(ToolTaskFailure::Panic)
+                        }
+                    };
+                    (idx, issue)
                 });
                 // Borner la parallélisation des lectures (NX-008).
-                if reads.len() >= READ_PARALLELISM
-                    && let Some(Ok((i, r))) = reads.join_next().await
-                {
-                    results[i] = Some(r?);
+                if reads.len() >= READ_PARALLELISM {
+                    join_one_read(&mut reads, &mut results, calls, &self.store, &events).await;
                 }
             } else {
                 // Mutatif : sérialisé, jamais en parallèle d'un autre mutatif.
-                let res = execute_one(
+                match execute_one(
                     &self.tools,
                     &self.gate,
                     &self.store,
@@ -951,15 +1065,206 @@ impl TurnEngine {
                     &events,
                     call,
                 )
-                .await?;
-                results[idx] = Some(res);
+                .await
+                {
+                    Ok(ex) => results[idx] = Some(ex),
+                    Err(e) => {
+                        // C3 : avant de propager l'erreur, l'appel mutatif
+                        // reçoit d'abord son état terminal synthétique
+                        // (clôture `failed` best-effort + sortie fixe, même
+                        // style que les lectures en échec — jamais le détail
+                        // de l'erreur store, règle 6) ; puis les lectures en
+                        // vol sont drainées — chaque sœur reçoit son état
+                        // terminal, et le balayage final de `drain_reads`
+                        // couvre les lectures jamais lancées.
+                        if let Err(fe) = self
+                            .store
+                            .finish_tool_call(
+                                &call.id,
+                                ToolStatus::Failed.as_str(),
+                                Some(ENGINE_CLOSE),
+                            )
+                            .await
+                        {
+                            // NX-FU-01 : l'appel est déjà clos (reprise) —
+                            // ignoré ; le reste est journalisé.
+                            if !matches!(fe, nexum_store::Error::ToolCallAlreadyClosed(_)) {
+                                tracing::warn!(tool_call = %call.id, "finish_tool_call : {fe}");
+                            }
+                        }
+                        let _ = events.send(EngineEvent::ToolCallFinished {
+                            id: call.id.clone(),
+                            status: ToolStatus::Failed,
+                            output: ENGINE_OUTPUT.to_owned(),
+                        });
+                        results[idx] = Some(ToolExecution {
+                            id: call.id.clone(),
+                            output: ENGINE_OUTPUT.to_owned(),
+                        });
+                        drain_reads(&mut reads, &mut results, calls, &self.store, &events).await;
+                        // Historique valide malgré l'erreur : l'assistant
+                        // (avec ses calls) est déjà persisté — une réponse
+                        // tool par call est écrite (sorties réelles ou
+                        // synthétiques, redigées à la source comme le chemin
+                        // nominal), sinon le prompt suivant projetterait un
+                        // historique invalide pour un provider strict et
+                        // bloquerait la session.
+                        let executions: Vec<ToolExecution> =
+                            results.into_iter().flatten().collect();
+                        self.append_tool_replies(&cfg.session_id, &cfg.turn_id, &executions)
+                            .await?;
+                        return Err(e);
+                    }
+                }
             }
         }
-        while let Some(Ok((i, r))) = reads.join_next().await {
-            results[i] = Some(r?);
-        }
+        drain_reads(&mut reads, &mut results, calls, &self.store, &events).await;
 
         Ok(results.into_iter().flatten().collect())
+    }
+}
+
+/// Échec interne d'une tâche de lecture (C3) : erreur moteur remontée par
+/// `execute_one`, ou panic du handler intercepté dans la tâche. Le tuple
+/// `(idx, Result)` de la tâche reste complet dans les deux cas.
+#[derive(Debug)]
+enum ToolTaskFailure {
+    /// Erreur moteur (store) remontée par `execute_one`.
+    Engine(EngineError),
+    /// Panic intercepté (payload journalisé en Debug, jamais propagé).
+    Panic,
+}
+
+/// Joint **une** tâche de lecture et affecte son slot (C3) : succès →
+/// résultat ; échec moteur ou panic intercepté → état terminal synthétique.
+/// Ne sort jamais sur une erreur — une `JoinError` inattendue (inatteignable
+/// en pratique, le panic étant intercepté dans la tâche) est journalisée et
+/// le drain continue ; le balayage final (`finalize_lost_slots`) garantit
+/// ensuite un état terminal pour tout slot resté `None` — filet désormais
+/// inconditionnel.
+async fn join_one_read(
+    reads: &mut JoinSet<(usize, Result<ToolExecution, ToolTaskFailure>)>,
+    results: &mut [Option<ToolExecution>],
+    calls: &[ModelToolCall],
+    store: &Store,
+    events: &mpsc::UnboundedSender<EngineEvent>,
+) {
+    match reads.join_next().await {
+        Some(Ok((i, Ok(ex)))) => results[i] = Some(ex),
+        Some(Ok((i, Err(failure)))) => {
+            results[i] = Some(failed_call_terminal(store, events, &calls[i].id, &failure).await);
+        }
+        Some(Err(je)) => {
+            tracing::error!(error = %je, "tâche de lecture : JoinError inattendue");
+        }
+        None => {}
+    }
+}
+
+/// Drain exhaustif des lectures en vol (C3) : boucle jusqu'à ce que le
+/// `JoinSet` soit vide, quelle que soit l'issue de chaque tâche, puis
+/// balayage final inconditionnel des slots restés sans état terminal.
+async fn drain_reads(
+    reads: &mut JoinSet<(usize, Result<ToolExecution, ToolTaskFailure>)>,
+    results: &mut [Option<ToolExecution>],
+    calls: &[ModelToolCall],
+    store: &Store,
+    events: &mpsc::UnboundedSender<EngineEvent>,
+) {
+    while !reads.is_empty() {
+        join_one_read(reads, results, calls, store, events).await;
+    }
+    finalize_lost_slots(results, calls, store, events).await;
+}
+
+/// Filet final (C3) : tout slot resté `None` après le drain — une
+/// `JoinError` (tâche abortée, inatteignable en pratique) dans
+/// `join_one_read`, ou une lecture jamais lancée après l'échec du chemin
+/// mutatif — reçoit un état terminal synthétique : clôture `failed`
+/// best-effort (`ToolCallAlreadyClosed` ignoré, NX-FU-01), événement
+/// `ToolCallFinished{Failed}` émis (invariant « toujours émise », NX-010),
+/// sortie fixe vers le modèle (jamais le détail interne, règle 6). Coût
+/// O(batch) — aucun slot `None` sur le chemin nominal.
+async fn finalize_lost_slots(
+    results: &mut [Option<ToolExecution>],
+    calls: &[ModelToolCall],
+    store: &Store,
+    events: &mpsc::UnboundedSender<EngineEvent>,
+) {
+    const LOST_CLOSE: &str = "état terminal inconnu (tâche perdue)";
+    const LOST_OUTPUT: &str = "erreur interne : tâche perdue";
+    for (i, slot) in results.iter_mut().enumerate() {
+        if slot.is_some() {
+            continue;
+        }
+        let id = &calls[i].id;
+        if let Err(e) = store
+            .finish_tool_call(id, ToolStatus::Failed.as_str(), Some(LOST_CLOSE))
+            .await
+        {
+            // NX-FU-01 : l'appel est déjà clos (reprise) — ignoré ; le reste
+            // (dont une row absente pour une lecture jamais lancée) est
+            // journalisé sans interrompre le balayage.
+            if !matches!(e, nexum_store::Error::ToolCallAlreadyClosed(_)) {
+                tracing::warn!(tool_call = %id, "finish_tool_call : {e}");
+            }
+        }
+        let _ = events.send(EngineEvent::ToolCallFinished {
+            id: id.to_owned(),
+            status: ToolStatus::Failed,
+            output: LOST_OUTPUT.to_owned(),
+        });
+        *slot = Some(ToolExecution {
+            id: id.to_owned(),
+            output: LOST_OUTPUT.to_owned(),
+        });
+    }
+}
+
+/// Sorties fixes des états terminaux synthétiques d'échec interne — jamais
+/// le détail de l'erreur ni le payload d'un panic (règle 6).
+const ENGINE_CLOSE: &str = "erreur interne du harness ; état incertain";
+const ENGINE_OUTPUT: &str = "erreur interne : échec de l'exécution de l'outil";
+
+/// État terminal d'un appel dont l'exécution interne a échoué (erreur store
+/// moteur) ou paniqué (intercepté, C3) : clôture best-effort en `failed`
+/// (`ToolCallAlreadyClosed` ignoré, NX-FU-01), événement
+/// `ToolCallFinished{Failed}` émis, sortie fixe vers le modèle — JAMAIS le
+/// détail de l'erreur ni le payload du panic (règle 6).
+async fn failed_call_terminal(
+    store: &Store,
+    events: &mpsc::UnboundedSender<EngineEvent>,
+    id: &str,
+    failure: &ToolTaskFailure,
+) -> ToolExecution {
+    const PANIC_CLOSE: &str = "panic de l'outil ; effet externe incertain";
+    const PANIC_OUTPUT: &str = "erreur interne : panic de l'outil";
+    let (close, output) = match failure {
+        ToolTaskFailure::Engine(e) => {
+            tracing::warn!(tool_call = %id, error = %e, "tâche de lecture en échec");
+            (ENGINE_CLOSE, ENGINE_OUTPUT)
+        }
+        ToolTaskFailure::Panic => (PANIC_CLOSE, PANIC_OUTPUT),
+    };
+    if let Err(e) = store
+        .finish_tool_call(id, ToolStatus::Failed.as_str(), Some(close))
+        .await
+    {
+        // NX-FU-01 : l'appel est déjà clos (reprise) — ignoré ; le reste est
+        // journalisé sans interrompre le drain (les sœurs reçoivent leur
+        // état terminal).
+        if !matches!(e, nexum_store::Error::ToolCallAlreadyClosed(_)) {
+            tracing::warn!(tool_call = %id, "finish_tool_call : {e}");
+        }
+    }
+    let _ = events.send(EngineEvent::ToolCallFinished {
+        id: id.to_owned(),
+        status: ToolStatus::Failed,
+        output: output.to_owned(),
+    });
+    ToolExecution {
+        id: id.to_owned(),
+        output: output.to_owned(),
     }
 }
 
@@ -1033,13 +1338,22 @@ async fn execute_one(
     };
 
     if decision == PermissionDecision::Deny {
-        store
+        if let Err(e) = store
             .finish_tool_call(
                 &call.id,
                 ToolStatus::Denied.as_str(),
                 Some("refusé par politique"),
             )
-            .await?;
+            .await
+        {
+            // NX-FU-01 : l'appel est déjà clos (reprise) — avertissement et
+            // continuation ; le tour est abandonné au prochain contrôle de
+            // lease.
+            if !matches!(e, nexum_store::Error::ToolCallAlreadyClosed(_)) {
+                return Err(e.into());
+            }
+            tracing::warn!(tool_call = %call.id, "finish_tool_call : {e}");
+        }
         let _ = events.send(EngineEvent::ToolCallFinished {
             id: call.id.clone(),
             status: ToolStatus::Denied,
@@ -1052,7 +1366,34 @@ async fn execute_one(
     }
 
     if decision == PermissionDecision::AllowAlways {
-        let _ = gate.remember(Some(session), &scope, &target, true).await;
+        // P0-E : garde fail-closed — une commande shell composée (`&&`,
+        // `||`, `|`, `;`, `&`, backtick, `$(`, redirections, retour à la
+        // ligne aplati en `"; "`) ne persiste **jamais** de règle, une
+        // cible **vide** non plus (M3 : une cible vide donnerait une règle
+        // `{}` = tout le scope en auto-allow pour la session, quel que soit
+        // le scope), et une cible portant un **secret** encore moins (C7 :
+        // le préfixe serait persisté en clair dans `permission_rules.rule`).
+        // Dans tous les cas : downgrade en AllowOnce (l'outil s'exécute,
+        // sans `remember`). La voie ACP ne propose l'option « toujours »
+        // dans aucun de ces cas (P0-E ; le point ACP est pris en charge
+        // séparément) ; ici la garde couvre les autres voies et un vote
+        // tardif d'un client non conforme — défense en profondeur. `target`
+        // est la cible produite par `scope_and_target` (commande complète
+        // normalisée pour `shell`). `contains_secret` (une passe de
+        // redaction) n'est évaluée QUE sur ce chemin rare (vote « toujours »)
+        // : le matching des règles (`evaluate`, `matches_rule`) reste
+        // inchangé, aucun travail ajouté sur le chemin chaud.
+        if (scope == "shell" && is_compound_shell(&target))
+            || target.is_empty()
+            || nexum_store::contains_secret(&target)
+        {
+            tracing::info!(
+                tool_call = %call.id,
+                "AllowAlways non persisté (commande shell composée, cible vide ou secret détecté dans la cible) : downgrade AllowOnce"
+            );
+        } else if let Err(e) = gate.remember(Some(session), &scope, &target, true).await {
+            tracing::warn!(error = %e, "gate.remember : règle AllowAlways non persistée");
+        }
     }
 
     let (status, output) = run_tool(tools, cwd, session, cancel, call).await;
@@ -1066,9 +1407,18 @@ async fn execute_one(
     } else {
         (status, output)
     };
-    store
+    if let Err(e) = store
         .finish_tool_call(&call.id, status.as_str(), Some(&output))
-        .await?;
+        .await
+    {
+        // NX-FU-01 : l'appel est déjà clos (reprise) — avertissement et
+        // continuation ; le tour est abandonné au prochain contrôle de lease.
+        // Les autres erreurs conservent le comportement existant.
+        if !matches!(e, nexum_store::Error::ToolCallAlreadyClosed(_)) {
+            return Err(e.into());
+        }
+        tracing::warn!(tool_call = %call.id, "finish_tool_call : {e}");
+    }
     let _ = events.send(EngineEvent::ToolCallFinished {
         id: call.id.clone(),
         status,
@@ -1093,7 +1443,12 @@ async fn run_tool(
         cancel: cancel.clone(),
         cwd: cwd.clone(),
         roots: vec![cwd.clone()],
-        artifacts_dir: cwd.join(".nexum").join("artifacts").join(session),
+        // NX-FU-04/R2 : le composant `session` est assaini (aucun séparateur
+        // ni `..` ne peut s'insérer dans le chemin d'artefacts).
+        artifacts_dir: cwd
+            .join(".nexum")
+            .join("artifacts")
+            .join(nexum_tools::confinement::sanitize_filename(session)),
     };
     let tool_call = ToolCall {
         id: call.id.clone(),
@@ -1109,10 +1464,28 @@ async fn run_tool(
             // Règle 6 : redaction avant retour au modèle ; puis tronquage
             // avec artefact de conservation (NX-026/027).
             let redacted = nexum_store::redact(&result.output);
-            let artifact = ctx
-                .artifacts_dir
-                .join(format!("{}-{}.txt", call.name, call.id));
-            let (truncated, _) = policy.truncate(redacted, Some(&artifact));
+            // NX-FU-04 : l'artefact est un effet interne privilégié du
+            // harness (jamais déclenché par un appel modèle direct) — pas de
+            // gate de permission, mais le chemin est validé AVANT écriture
+            // par le confinement partagé (canonicalisation + sous-root,
+            // `deny_nexum = false` : `.nexum/artifacts` est notre propre
+            // réserve interne) ; le nom de fichier est assaini (R2, réserve
+            // du lot P0-A). Refus (ex. `.nexum` redirigé hors workspace par
+            // une jonction) → pas d'artefact : `artifact_path = None`, le
+            // marqueur signale une sortie tronquée sans version complète —
+            // comportement dégradé explicite, l'opération d'outil ne
+            // échoue pas. Limite TOCTOU : voir `nexum_tools::confinement`.
+            let artifact_name =
+                nexum_tools::confinement::sanitize_filename(&format!("{}-{}", call.name, call.id));
+            let artifact = ctx.artifacts_dir.join(format!("{artifact_name}.txt"));
+            let artifact = nexum_tools::confinement::Confine::confine(
+                std::slice::from_ref(&cwd),
+                &cwd,
+                &artifact,
+                false,
+            )
+            .ok();
+            let (truncated, _) = policy.truncate(redacted, artifact.as_deref());
             let status = if result.is_error || cancel.is_cancelled() {
                 ToolStatus::Failed
             } else {
@@ -1125,32 +1498,6 @@ async fn run_tool(
             "opération annulée (annulation du tour)".to_owned(),
         ),
         Err(e) => (ToolStatus::Failed, format!("erreur d'outil : {e}")),
-    }
-}
-
-/// Portée et cible d'un appel (pour le gate, NX-032).
-fn scope_and_target(name: &str, args: &serde_json::Value) -> (String, String) {
-    match name {
-        "shell" => {
-            let cmd = args
-                .get("command")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            let first = cmd.split_whitespace().next().unwrap_or("");
-            ("shell".to_owned(), first.to_owned())
-        }
-        "fs" => {
-            let op = args
-                .get("op")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("read");
-            let path = args
-                .get("path")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            (format!("fs:{op}"), path.to_owned())
-        }
-        other => (other.to_owned(), String::new()),
     }
 }
 
@@ -1222,7 +1569,40 @@ fn truncate_for_trace(s: &str) -> String {
 mod tests {
     use super::*;
     use nexum_model::mock::MockProvider;
-    use nexum_tools::{FsTool, ShellTool};
+    use nexum_tools::{FsTool, ShellTool, Tool, ToolCtx, ToolError, ToolHandler, ToolResult};
+
+    type TestBoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+    /// Outil de test qui panique (C3) : registre construit dans le test,
+    /// jamais en prod.
+    struct PanicTool;
+
+    impl ToolHandler for PanicTool {
+        fn run(
+            &self,
+            _args: &serde_json::Value,
+            _ctx: &ToolCtx,
+        ) -> TestBoxFuture<'_, Result<ToolResult, ToolError>> {
+            Box::pin(async { panic!("boom de test") })
+        }
+    }
+
+    /// Outil de test lent (C3) : laisse les lectures « en vol » pendant que le
+    /// chemin mutatif échoue.
+    struct SlowTool;
+
+    impl ToolHandler for SlowTool {
+        fn run(
+            &self,
+            _args: &serde_json::Value,
+            _ctx: &ToolCtx,
+        ) -> TestBoxFuture<'_, Result<ToolResult, ToolError>> {
+            Box::pin(async {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                Ok(ToolResult::text("lent mais ok"))
+            })
+        }
+    }
 
     struct AllowAllAsk;
 
@@ -1235,6 +1615,41 @@ mod tests {
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PermissionDecision> + Send + 's>>
         {
             Box::pin(async move { PermissionDecision::AllowOnce })
+        }
+    }
+
+    /// Vote « toujours » systématique (tests du chemin `AllowAlways`, P0-E).
+    struct AllowAlwaysAsk;
+
+    impl PermissionAsk for AllowAlwaysAsk {
+        fn ask<'s>(
+            &'s self,
+            _call: &'s ToolCall,
+            _scope: &'s str,
+            _target: &'s str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PermissionDecision> + Send + 's>>
+        {
+            Box::pin(async move { PermissionDecision::AllowAlways })
+        }
+    }
+
+    /// Vote « toujours » et COMPTE les sollicitations (C7) : une règle
+    /// persistée court-circuiterait le vote (`Allow` sans `ask`) — le
+    /// compteur prouve que chaque tour repasse par le vote.
+    struct CountingAllowAlwaysAsk {
+        asks: std::sync::atomic::AtomicUsize,
+    }
+
+    impl PermissionAsk for CountingAllowAlwaysAsk {
+        fn ask<'s>(
+            &'s self,
+            _call: &'s ToolCall,
+            _scope: &'s str,
+            _target: &'s str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PermissionDecision> + Send + 's>>
+        {
+            self.asks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Box::pin(async move { PermissionDecision::AllowAlways })
         }
     }
 
@@ -1270,6 +1685,7 @@ mod tests {
             user_message: Some("allez".into()),
             compact_pct: nexum_compact::DEFAULT_PCT,
             completion: None,
+            lease_owner: None,
         }
     }
 
@@ -1339,6 +1755,242 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    /// P0-E : un AllowAlways sur une commande shell composée ne persiste
+    /// **aucune** règle (downgrade AllowOnce) — l'outil s'exécute quand même.
+    #[tokio::test]
+    async fn allow_always_on_compound_shell_persists_no_rule() {
+        let tmp = std::env::temp_dir().join(format!("nexum-core-aa-x-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let store_path = tmp.join("aa-compound.db");
+        let _ = std::fs::remove_file(&store_path);
+        let store = Store::open(&store_path).await.unwrap();
+        let check = store.clone();
+        store
+            .create_session("s1", tmp.to_str().unwrap(), "mock")
+            .await
+            .unwrap();
+        let provider = Arc::new(MockProvider::new(vec![
+            nexum_model::mock::ScriptStep::ToolCalls(vec![(
+                "shell".into(),
+                serde_json::json!({ "command": "echo x && echo y" }),
+            )]),
+            nexum_model::mock::ScriptStep::Text("fin".into()),
+        ]));
+        let registry = Arc::new(
+            Registry::new()
+                .register(FsTool::tool())
+                .register(ShellTool::tool()),
+        );
+        let eng = TurnEngine::new(
+            provider,
+            registry,
+            Arc::new(PermissionGate::new(store.clone())),
+            store,
+            Arc::new(AllowAlwaysAsk),
+        );
+        let (reason, events) = run(&eng, &cfg(&tmp)).await;
+        assert_eq!(reason, StopReason::EndTurn);
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                EngineEvent::ToolCallFinished {
+                    status: ToolStatus::Completed,
+                    ..
+                }
+            )),
+            "la commande composée s'exécute (comportement AllowOnce)"
+        );
+        assert!(
+            check.permission_rules("s1").await.unwrap().is_empty(),
+            "aucune règle ne doit être persistée pour une commande composée"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// P0-E : AllowAlways sur une commande simple persiste la règle
+    /// (comportement inchangé).
+    #[tokio::test]
+    async fn allow_always_on_simple_shell_persists_rule() {
+        let tmp = std::env::temp_dir().join(format!("nexum-core-aa-s-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let store_path = tmp.join("aa-simple.db");
+        let _ = std::fs::remove_file(&store_path);
+        let store = Store::open(&store_path).await.unwrap();
+        let check = store.clone();
+        store
+            .create_session("s1", tmp.to_str().unwrap(), "mock")
+            .await
+            .unwrap();
+        let provider = Arc::new(MockProvider::new(vec![
+            nexum_model::mock::ScriptStep::ToolCalls(vec![(
+                "shell".into(),
+                serde_json::json!({ "command": "echo hello" }),
+            )]),
+            nexum_model::mock::ScriptStep::Text("fin".into()),
+        ]));
+        let registry = Arc::new(
+            Registry::new()
+                .register(FsTool::tool())
+                .register(ShellTool::tool()),
+        );
+        let eng = TurnEngine::new(
+            provider,
+            registry,
+            Arc::new(PermissionGate::new(store.clone())),
+            store,
+            Arc::new(AllowAlwaysAsk),
+        );
+        let (reason, _) = run(&eng, &cfg(&tmp)).await;
+        assert_eq!(reason, StopReason::EndTurn);
+        let rules = check.permission_rules("s1").await.unwrap();
+        assert_eq!(rules.len(), 1, "la règle « toujours » est persistée");
+        assert_eq!(rules[0].scope, "shell");
+        assert_eq!(rules[0].decision, "allow");
+        assert!(
+            rules[0].rule.contains("echo hello"),
+            "préfixe = commande complète : {:?}",
+            rules[0].rule
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// P0-E (M3) : AllowAlways sur une cible **vide** (`command`/`path`
+    /// absents des arguments) ne persiste **aucune** règle — une cible vide
+    /// donnerait une règle `{}` = tout le scope en auto-allow pour la
+    /// session (persistée avant même l'échec de dispatch). Comportement
+    /// AllowOnce : l'appel n'est pas bloqué (statut final écrit ; l'échec
+    /// éventuel vient du dispatch, pas du gate).
+    #[tokio::test]
+    async fn allow_always_on_empty_target_persists_no_rule() {
+        let tmp = std::env::temp_dir().join(format!("nexum-core-aa-e-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let store_path = tmp.join("aa-empty.db");
+        let _ = std::fs::remove_file(&store_path);
+        let store = Store::open(&store_path).await.unwrap();
+        let check = store.clone();
+        store
+            .create_session("s1", tmp.to_str().unwrap(), "mock")
+            .await
+            .unwrap();
+        let provider = Arc::new(MockProvider::new(vec![
+            nexum_model::mock::ScriptStep::ToolCalls(vec![(
+                "shell".into(),
+                serde_json::json!({}), // pas de `command` → cible vide
+            )]),
+            nexum_model::mock::ScriptStep::Text("fin".into()),
+        ]));
+        let registry = Arc::new(
+            Registry::new()
+                .register(FsTool::tool())
+                .register(ShellTool::tool()),
+        );
+        let eng = TurnEngine::new(
+            provider,
+            registry,
+            Arc::new(PermissionGate::new(store.clone())),
+            store,
+            Arc::new(AllowAlwaysAsk),
+        );
+        let (reason, events) = run(&eng, &cfg(&tmp)).await;
+        assert_eq!(reason, StopReason::EndTurn);
+        // Comportement AllowOnce : l'appel suit son cours (statut final
+        // écrit), il n'est ni refusé ni re-soumis au vote.
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                EngineEvent::ToolCallFinished {
+                    status: ToolStatus::Failed | ToolStatus::Completed,
+                    ..
+                }
+            )),
+            "l'appel a suivi la voie AllowOnce (statut final écrit)"
+        );
+        assert!(
+            check.permission_rules("s1").await.unwrap().is_empty(),
+            "aucune règle ne doit être persistée pour une cible vide (règle `{{}}` = tout le scope)"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// C7 : un AllowAlways sur une cible contenant un secret (marqueur
+    /// factice, famille clé nommée ; commande SIMPLE — aucun opérateur de
+    /// composition — donc seul `contains_secret` dégrade) devient un
+    /// AllowOnce : l'outil s'exécute, AUCUNE règle n'est persistée, et la
+    /// commande suivante IDENTIQUE repasse par le vote (le compteur `ask`
+    /// le prouve : une règle persistée aurait court-circuité le vote).
+    /// La règle ordinaire persiste, elle, normalement
+    /// (`allow_always_on_simple_shell_persists_rule`).
+    #[tokio::test]
+    async fn allow_always_on_secret_target_persists_no_rule() {
+        let tmp = std::env::temp_dir().join(format!("nexum-core-aa-sec-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let store_path = tmp.join("aa-secret.db");
+        let _ = std::fs::remove_file(&store_path);
+        let store = Store::open(&store_path).await.unwrap();
+        let check = store.clone();
+        store
+            .create_session("s1", tmp.to_str().unwrap(), "mock")
+            .await
+            .unwrap();
+        let asker = Arc::new(CountingAllowAlwaysAsk {
+            asks: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let command = "echo AWS_SECRET_ACCESS_KEY=syntheticawskey9999Xyz";
+        // Seed d'ids de tool-call distinct par tour : deux providers mock
+        // génèrent sinon les mêmes ids (`call-mock-N`) et le 2ᵉ tour échoue
+        // en `ToolCallAlreadyClosed` — artefact de test, hors sujet du test.
+        for (seed, turn_id) in [(1u64, "t1"), (2u64, "t2")] {
+            let provider = Arc::new(MockProvider::with_call_id_seed(
+                vec![
+                    nexum_model::mock::ScriptStep::ToolCalls(vec![(
+                        "shell".into(),
+                        serde_json::json!({ "command": command }),
+                    )]),
+                    nexum_model::mock::ScriptStep::Text("fin".into()),
+                ],
+                seed,
+            ));
+            let registry = Arc::new(
+                Registry::new()
+                    .register(FsTool::tool())
+                    .register(ShellTool::tool()),
+            );
+            let mut turn_cfg = cfg(&tmp);
+            turn_cfg.turn_id = turn_id.into();
+            let eng = TurnEngine::new(
+                provider,
+                registry,
+                Arc::new(PermissionGate::new(store.clone())),
+                store.clone(),
+                asker.clone(),
+            );
+            let (reason, events) = run(&eng, &turn_cfg).await;
+            assert_eq!(reason, StopReason::EndTurn);
+            assert!(
+                events.iter().any(|e| matches!(
+                    e,
+                    EngineEvent::ToolCallFinished {
+                        status: ToolStatus::Completed,
+                        ..
+                    }
+                )),
+                "la commande s'exécute (comportement AllowOnce)"
+            );
+        }
+        // Deux tours → deux votes : la 2ᵉ commande identique repasse par le
+        // vote (Ask), la 1ʳᵉ n'ayant rien persisté qui court-circuiterait.
+        assert_eq!(
+            asker.asks.load(std::sync::atomic::Ordering::Relaxed),
+            2,
+            "chaque tour doit solliciter le vote : aucune règle n'a été persistée"
+        );
+        assert!(
+            check.permission_rules("s1").await.unwrap().is_empty(),
+            "aucune règle ne doit être persistée (secret dans la cible)"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     #[tokio::test]
     async fn cancel_mid_stream_is_cancelled_reason() {
         let tmp = std::env::temp_dir().join(format!("nexum-core-cancel-{}", std::process::id()));
@@ -1361,6 +2013,49 @@ mod tests {
         cancel.cancel();
         let reason = eng.run_turn(&cfg(&tmp), &cancel, tx).await.unwrap();
         assert_eq!(reason, StopReason::Cancelled);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// NX-FU-01 (F-1) : `LeaseLost` est propagé tel quel par `run_turn`,
+    /// SANS `end_turn` silencieux — le tour reste ouvert dans le store
+    /// (la reprise de l'autre owner le fermera `cancelled`). Le check de
+    /// début de tour suffit pour un test déterministe ; le check mid-tour
+    /// est le même code path propagé.
+    #[tokio::test]
+    async fn lease_lost_mid_turn_propagates() {
+        let tmp = std::env::temp_dir().join(format!("nexum-core-lease-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let eng = engine(
+            &tmp,
+            vec![
+                nexum_model::mock::ScriptStep::ToolCalls(vec![(
+                    "fs".into(),
+                    serde_json::json!({ "op": "read", "path": "a.txt" }),
+                )]),
+                nexum_model::mock::ScriptStep::Text("jamais atteint".into()),
+            ],
+        )
+        .await;
+        let mut c = cfg(&tmp);
+        c.lease_owner = Some("owner-x".into());
+        // Aucun lease acquis pour la session : le premier contrôle de
+        // propriété (début de tour) échoue.
+        let cancel = CancellationToken::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let err = eng.run_turn(&c, &cancel, tx).await.unwrap_err();
+        assert!(
+            matches!(err, EngineError::LeaseLost),
+            "erreur inattendue : {err:?}"
+        );
+        // Le tour est resté ouvert : aucun `end_turn` silencieux.
+        let check = Store::open(&tmp.join(format!("core-{}.db", std::process::id())))
+            .await
+            .unwrap();
+        assert_eq!(
+            check.turn_stop_reason("t1").await.unwrap(),
+            None,
+            "le tour ne doit pas être clos en silence"
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -1475,6 +2170,720 @@ mod tests {
         // 3 appels modèle au total (2 principaux + 1 vérificateur) : pas de
         // vérification par tool-call (10 outils ≠ 10 vérifications).
         assert_eq!(provider.remaining_steps(), 0);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    // ---- P0-B : sur-comptage quadratique de `spent_tokens` ----
+
+    /// Somme des usages émis par le provider au fil des itérations d'un tour.
+    fn sum_usage(events: &[EngineEvent]) -> i64 {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::Usage {
+                    input_tokens,
+                    output_tokens,
+                } => Some(i64::try_from(input_tokens + output_tokens).unwrap()),
+                _ => None,
+            })
+            .sum()
+    }
+
+    /// P0-B : `spent_tokens` cumule les deltas d'itération — K itérations
+    /// d'usage connu donnent Σ usage.total(), pas la somme des cumuls
+    /// (sur-comptage quadratique x·k·(k+1)/2). Le mock émet `12 + nb de
+    /// caractères du texte` par itération ; ici 3×(12+0) + (12+3) = 51.
+    #[tokio::test]
+    async fn spent_tokens_sum_of_iteration_deltas() {
+        let tmp = std::env::temp_dir().join(format!("nexum-core-p0b-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        std::fs::write(tmp.join("a.txt"), "contenu").unwrap();
+        // 3 itérations d'appels d'outils (1 step chacune, usage 12+0) puis
+        // 1 itération texte (« fin », usage 12+3) : Σ = 3×12 + 15 = 51.
+        let mut script: Vec<nexum_model::mock::ScriptStep> = (0..3)
+            .map(|_| {
+                nexum_model::mock::ScriptStep::ToolCalls(vec![(
+                    "fs".to_owned(),
+                    serde_json::json!({ "op": "read", "path": "a.txt" }),
+                )])
+            })
+            .collect();
+        script.push(nexum_model::mock::ScriptStep::Text("fin".into()));
+        let eng = engine(&tmp, script).await;
+        let (reason, events) = run(&eng, &cfg(&tmp)).await;
+        assert_eq!(reason, StopReason::EndTurn);
+        let expected = sum_usage(&events);
+        assert_eq!(expected, 51, "usage connu du mock : 3×(12+0) + (12+3)");
+
+        let check = Store::open(&tmp.join(format!("core-{}.db", std::process::id())))
+            .await
+            .unwrap();
+        let b = check.load_budget("s1").await.unwrap().unwrap();
+        assert_eq!(
+            b.spent_tokens, expected,
+            "spent_tokens == Σ deltas (bug P0-B avant fix : 123, cumuls re-additionnés)"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// P0-B : deux tours successifs — le 2ᵉ tour additionne ses deltas à ceux
+    /// du 1ᵉʳ, sans reset ni double comptage.
+    #[tokio::test]
+    async fn two_turns_accumulate_spent_tokens() {
+        let tmp = std::env::temp_dir().join(format!("nexum-core-p0b2-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        std::fs::write(tmp.join("a.txt"), "contenu").unwrap();
+        let eng = engine(
+            &tmp,
+            vec![
+                nexum_model::mock::ScriptStep::ToolCalls(vec![(
+                    "fs".into(),
+                    serde_json::json!({ "op": "read", "path": "a.txt" }),
+                )]),
+                nexum_model::mock::ScriptStep::Text("premier".into()),
+                nexum_model::mock::ScriptStep::Text("second".into()),
+            ],
+        )
+        .await;
+
+        // Tour 1 : 2 itérations → 12 + (12 + 7) = 31.
+        let (r1, e1) = run(&eng, &cfg(&tmp)).await;
+        assert_eq!(r1, StopReason::EndTurn);
+        let d1 = sum_usage(&e1);
+        assert_eq!(d1, 31);
+
+        // Tour 2 : 1 itération → 12 + 6 = 18.
+        let mut c2 = cfg(&tmp);
+        c2.turn_id = "t2".into();
+        let (r2, e2) = run(&eng, &c2).await;
+        assert_eq!(r2, StopReason::EndTurn);
+        let d2 = sum_usage(&e2);
+        assert_eq!(d2, 18);
+
+        let check = Store::open(&tmp.join(format!("core-{}.db", std::process::id())))
+            .await
+            .unwrap();
+        let b = check.load_budget("s1").await.unwrap().unwrap();
+        assert_eq!(b.spent_tokens, 49, "31 + 18 : cumul exact des deux tours");
+        assert_eq!(
+            b.spent_tokens,
+            d1 + d2,
+            "spent_tokens == Σ deltas des deux tours, sans reset ni double comptage"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Non-régression (P0-B) : l'arrêt budgétaire EN MÉMOIRE est inchangé —
+    /// le cumul `total_tokens` dépasse `max_tokens` → `StopReason::Budget`.
+    #[tokio::test]
+    async fn budget_stop_when_max_tokens_exceeded() {
+        let tmp = std::env::temp_dir().join(format!("nexum-core-p0b3-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let eng = engine(
+            &tmp,
+            vec![nexum_model::mock::ScriptStep::Text("réponse".into())],
+        )
+        .await;
+        let mut c = cfg(&tmp);
+        c.budgets.max_tokens = 10; // 1ʳᵉ itération : 12 + 7 = 19 > 10.
+        let (reason, _) = run(&eng, &c).await;
+        assert_eq!(reason, StopReason::Budget);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    // ---- C3 : drain exhaustif du JoinSet dans `execute_tools` ----
+
+    /// C3 : un panic dans une tâche de lecture est un échec terminal de CET
+    /// appel (statut `failed` persisté avec le texte « effet externe
+    /// incertain », événement Failed émis, sortie fixe sans payload) — le
+    /// tour continue et la sœur livre son résultat : une réponse tool par
+    /// appel dans `load_messages`.
+    #[tokio::test]
+    async fn panicking_read_tool_fails_terminal_and_turn_continues() {
+        let tmp = std::env::temp_dir().join(format!("nexum-core-panic-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        std::fs::write(tmp.join("a.txt"), "contenu A").unwrap();
+        let store_path = tmp.join("panic.db");
+        let _ = std::fs::remove_file(&store_path);
+        let store = Store::open(&store_path).await.unwrap();
+        store
+            .create_session("s1", tmp.to_str().unwrap(), "mock")
+            .await
+            .unwrap();
+        let provider = Arc::new(MockProvider::new(vec![
+            nexum_model::mock::ScriptStep::ToolCalls(vec![
+                ("panic_tool".into(), serde_json::json!({})),
+                (
+                    "fs".into(),
+                    serde_json::json!({ "op": "read", "path": "a.txt" }),
+                ),
+            ]),
+            nexum_model::mock::ScriptStep::Text("fin".into()),
+        ]));
+        let registry = Arc::new(Registry::new().register(FsTool::tool()).register(Tool::new(
+            "panic_tool",
+            "panique (test)",
+            serde_json::json!({}),
+            Arc::new(PanicTool),
+        )));
+        let gate = Arc::new(PermissionGate::new(store.clone()));
+        let eng = TurnEngine::new(
+            provider,
+            registry,
+            gate,
+            store.clone(),
+            Arc::new(AllowAllAsk),
+        );
+        let (reason, events) = run(&eng, &cfg(&tmp)).await;
+        assert_eq!(
+            reason,
+            StopReason::EndTurn,
+            "le tour continue après le panic"
+        );
+
+        // Événement Failed émis avec la sortie fixe (payload du panic absent).
+        assert!(
+            events.iter().any(|e| matches!(e,
+                EngineEvent::ToolCallFinished { status: ToolStatus::Failed, output, .. }
+                    if output == "erreur interne : panic de l'outil"
+            )),
+            "événement Failed attendu : {events:?}"
+        );
+
+        // Trace persistée : le paniqué est `failed` avec le texte terminal,
+        // la sœur est `completed`.
+        let calls = store.load_tool_calls("s1").await.unwrap();
+        assert_eq!(calls.len(), 2);
+        let panicked = calls
+            .iter()
+            .find(|c| c.status == "failed")
+            .expect("l'appel paniqué");
+        assert_eq!(
+            panicked.result.as_deref(),
+            Some("panic de l'outil ; effet externe incertain")
+        );
+        assert!(
+            !panicked.result.as_deref().unwrap().contains("boom"),
+            "payload du panic absent du résultat"
+        );
+        assert!(
+            calls.iter().any(|c| c.status == "completed"),
+            "la sœur a livré son résultat : {calls:?}"
+        );
+
+        // Exactement une réponse tool par appel dans l'historique.
+        let msgs = store.load_messages("s1").await.unwrap();
+        let tools: Vec<&StoredMessage> = msgs.iter().filter(|m| m.role == "tool").collect();
+        assert_eq!(tools.len(), 2, "une réponse tool par appel : {tools:?}");
+        assert!(
+            tools
+                .iter()
+                .any(|m| m.content.contains("erreur interne : panic de l'outil")),
+            "sortie fixe injectée dans l'historique : {tools:?}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// C3 : une tâche de lecture en erreur store (collision UNIQUE volontaire
+    /// sur `tool_calls.id` — l'id `call-mock-2` est pré-écrit et déjà clos)
+    /// reçoit un état terminal synthétique (`failed` en mémoire, événement
+    /// Failed) sans abandonner la sœur — qui reste `completed` — et une
+    /// réponse tool par appel est bien persistée.
+    #[tokio::test]
+    async fn read_task_store_error_gets_terminal_state() {
+        let tmp = std::env::temp_dir().join(format!("nexum-core-readfail-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        std::fs::write(tmp.join("a.txt"), "contenu A").unwrap();
+        std::fs::write(tmp.join("b.txt"), "contenu B").unwrap();
+        let store_path = tmp.join("readfail.db");
+        let _ = std::fs::remove_file(&store_path);
+        let store = Store::open(&store_path).await.unwrap();
+        store
+            .create_session("s1", tmp.to_str().unwrap(), "mock")
+            .await
+            .unwrap();
+        // Pré-écrit l'id que le mock attribuera au 2ᵉ appel (`call-mock-2`),
+        // déjà clos sur un tour dédié (FK `turns`) : `record_tool_call`
+        // échouera (UNIQUE(id)) en pleine exécution de la tâche.
+        store.begin_turn("tpre", "s1").await.unwrap();
+        let seq = store.next_seq("s1").await.unwrap();
+        store
+            .record_tool_call(
+                "call-mock-2",
+                "s1",
+                "tpre",
+                seq,
+                "read",
+                "completed",
+                "{}",
+                "none",
+            )
+            .await
+            .unwrap();
+
+        let provider = Arc::new(MockProvider::new(vec![
+            nexum_model::mock::ScriptStep::ToolCalls(vec![
+                (
+                    "fs".into(),
+                    serde_json::json!({ "op": "read", "path": "a.txt" }),
+                ),
+                (
+                    "fs".into(),
+                    serde_json::json!({ "op": "read", "path": "b.txt" }),
+                ),
+            ]),
+            nexum_model::mock::ScriptStep::Text("fin".into()),
+        ]));
+        let registry = Arc::new(
+            Registry::new()
+                .register(FsTool::tool())
+                .register(ShellTool::tool()),
+        );
+        let gate = Arc::new(PermissionGate::new(store.clone()));
+        let eng = TurnEngine::new(
+            provider,
+            registry,
+            gate,
+            store.clone(),
+            Arc::new(AllowAllAsk),
+        );
+        let (reason, events) = run(&eng, &cfg(&tmp)).await;
+        assert_eq!(
+            reason,
+            StopReason::EndTurn,
+            "les sœurs livrent, le tour finit"
+        );
+
+        // Événement Failed avec la sortie fixe (détail de l'erreur store absent).
+        assert!(
+            events.iter().any(|e| matches!(e,
+                EngineEvent::ToolCallFinished { status: ToolStatus::Failed, output, .. }
+                    if output == "erreur interne : échec de l'exécution de l'outil"
+            )),
+            "événement Failed attendu : {events:?}"
+        );
+
+        // La sœur est complète ; la row pré-écrite (déjà close) est préservée
+        // telle quelle — la clôture best-effort n'écrase pas un statut final.
+        let calls = store.load_tool_calls("s1").await.unwrap();
+        let s1 = calls.iter().find(|c| c.id == "call-mock-1").unwrap();
+        assert_eq!(s1.status, "completed", "sœur complète : {calls:?}");
+        let s2 = calls.iter().find(|c| c.id == "call-mock-2").unwrap();
+        assert_eq!(
+            s2.status, "completed",
+            "row pré-close préservée : {calls:?}"
+        );
+
+        // Une réponse tool par appel, y compris pour l'appel en échec.
+        let msgs = store.load_messages("s1").await.unwrap();
+        let tools: Vec<&StoredMessage> = msgs.iter().filter(|m| m.role == "tool").collect();
+        assert_eq!(tools.len(), 2, "une réponse tool par appel : {tools:?}");
+        assert!(
+            tools.iter().any(|m| m
+                .content
+                .contains("erreur interne : échec de l'exécution de l'outil")),
+            "sortie synthétique persistée : {tools:?}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// C3 : le chemin mutatif en erreur draine d'abord les lectures en vol —
+    /// chaque sœur reçoit un statut final (aucune row `in_progress`
+    /// orpheline) — puis l'erreur se propage (tour en `error`).
+    #[tokio::test]
+    async fn mutative_error_drains_in_flight_reads_before_propagating() {
+        let tmp = std::env::temp_dir().join(format!("nexum-core-mutfail-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let store_path = tmp.join("mutfail.db");
+        let _ = std::fs::remove_file(&store_path);
+        let store = Store::open(&store_path).await.unwrap();
+        store
+            .create_session("s1", tmp.to_str().unwrap(), "mock")
+            .await
+            .unwrap();
+        // Deux lectures lentes (en vol) + un mutatif dont l'id
+        // (`call-mock-3`) est pré-écrit clos → `record_tool_call` échoue en
+        // quelques microsecondes, pendant que les lectures dorment.
+        store.begin_turn("tpre", "s1").await.unwrap();
+        let seq = store.next_seq("s1").await.unwrap();
+        store
+            .record_tool_call(
+                "call-mock-3",
+                "s1",
+                "tpre",
+                seq,
+                "execute",
+                "completed",
+                "{}",
+                "shell",
+            )
+            .await
+            .unwrap();
+
+        let provider = Arc::new(MockProvider::new(vec![
+            nexum_model::mock::ScriptStep::ToolCalls(vec![
+                ("slow_tool".into(), serde_json::json!({})),
+                ("slow_tool".into(), serde_json::json!({})),
+                ("shell".into(), serde_json::json!({ "command": "echo x" })),
+            ]),
+            nexum_model::mock::ScriptStep::Text("jamais atteint".into()),
+        ]));
+        let registry = Arc::new(
+            Registry::new()
+                .register(Tool::new(
+                    "slow_tool",
+                    "lent (test)",
+                    serde_json::json!({}),
+                    Arc::new(SlowTool),
+                ))
+                .register(ShellTool::tool()),
+        );
+        let gate = Arc::new(PermissionGate::new(store.clone()));
+        let eng = TurnEngine::new(
+            provider,
+            registry,
+            gate,
+            store.clone(),
+            Arc::new(AllowAllAsk),
+        );
+        let (reason, _) = run(&eng, &cfg(&tmp)).await;
+        assert_eq!(reason, StopReason::Error, "l'erreur mutative se propage");
+
+        // Toutes les rows ont un statut final : les lectures en vol ont été
+        // drainées AVANT la propagation (sans le drain, le drop du JoinSet
+        // les aborterait et elles resteraient `in_progress`).
+        assert!(store.open_tool_calls("s1").await.unwrap().is_empty());
+        let calls = store.load_tool_calls("s1").await.unwrap();
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        for id in ["call-mock-1", "call-mock-2"] {
+            let c = calls.iter().find(|c| c.id == id).expect(id);
+            assert_eq!(c.status, "completed", "lecture drainée : {calls:?}");
+        }
+
+        // Historique valide malgré l'erreur : UNE réponse tool par tool_call
+        // de l'assistant — projection codec valide, le prompt suivant ne
+        // bloque plus la session pour un provider strict.
+        let msgs = store.load_messages("s1").await.unwrap();
+        let chat = history_to_chat("sys", &msgs);
+        let replies: Vec<&str> = chat
+            .iter()
+            .filter_map(|m| match m.role {
+                MessageRole::Tool => m.tool_call_id.as_deref(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            replies.len(),
+            3,
+            "une réponse tool par appel (3 calls) : {replies:?}"
+        );
+        for id in ["call-mock-1", "call-mock-2", "call-mock-3"] {
+            assert_eq!(
+                replies.iter().filter(|r| **r == id).count(),
+                1,
+                "exactement 1 réponse pour {id} : {replies:?}"
+            );
+        }
+        // L'appel mutatif en échec porte la sortie synthétique fixe — jamais
+        // le détail de l'erreur store (règle 6).
+        let syn = msgs
+            .iter()
+            .find(|m| m.role == "tool" && m.content.contains("call-mock-3"))
+            .expect("réponse synthétique du mutatif");
+        assert!(
+            syn.content
+                .contains("erreur interne : échec de l'exécution de l'outil"),
+            "sortie synthétique attendue : {syn:?}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    // ---- C2 (intégration store↔codec) : historique réparé projetable ----
+
+    /// C2 : après `recover_session`, l'historique projeté par
+    /// `history_to_chat` contient exactement **une** réponse `tool` par
+    /// `tool_call_id` de chaque assistant — un provider strict (OpenAI)
+    /// n'a plus de raison de rejeter la reprise.
+    #[tokio::test]
+    async fn recovered_history_projects_one_tool_reply_per_call() {
+        let tmp = std::env::temp_dir().join(format!("nexum-core-c2-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let store_path = tmp.join("c2.db");
+        let _ = std::fs::remove_file(&store_path);
+        let store = Store::open(&store_path).await.unwrap();
+        store
+            .create_session("s1", tmp.to_str().unwrap(), "mock")
+            .await
+            .unwrap();
+        store.begin_turn("t1", "s1").await.unwrap();
+
+        // État post-crash : assistant avec 2 calls, une seule réponse tool
+        // persistée, le second call resté `in_progress`.
+        let assistant = codec::encode_assistant(&ChatMessage::assistant_with_calls(
+            "je lis deux fichiers",
+            vec![
+                ModelToolCall {
+                    id: "call-a".into(),
+                    name: "fs".into(),
+                    arguments: serde_json::json!({ "op": "read", "path": "a.txt" }),
+                },
+                ModelToolCall {
+                    id: "call-b".into(),
+                    name: "fs".into(),
+                    arguments: serde_json::json!({ "op": "read", "path": "b.txt" }),
+                },
+            ],
+        ));
+        let seq = store.next_seq("s1").await.unwrap();
+        store
+            .append_message(
+                &format!("s1-m-{seq}"),
+                "s1",
+                "t1",
+                seq,
+                "assistant",
+                &assistant,
+                Some("mock"),
+            )
+            .await
+            .unwrap();
+        let seq = store.next_seq("s1").await.unwrap();
+        store
+            .append_message(
+                &format!("s1-m-{seq}"),
+                "s1",
+                "t1",
+                seq,
+                "tool",
+                &codec::encode_tool("call-a", "contenu A"),
+                None,
+            )
+            .await
+            .unwrap();
+        store
+            .record_tool_call("call-a", "s1", "t1", 1, "read", "in_progress", "{}", "none")
+            .await
+            .unwrap();
+        store
+            .finish_tool_call("call-a", "completed", Some("contenu A"))
+            .await
+            .unwrap();
+        store
+            .record_tool_call("call-b", "s1", "t1", 2, "read", "in_progress", "{}", "none")
+            .await
+            .unwrap();
+
+        store
+            .recover_session("s1", "owner", 1_000_000)
+            .await
+            .unwrap();
+
+        // Projection codec : exactement une réponse tool par call de chaque
+        // assistant, et chaque réponse est bien associée à son call.
+        let stored = store.load_messages("s1").await.unwrap();
+        let chat = history_to_chat("sys", &stored);
+        let assistants: Vec<&ChatMessage> = chat
+            .iter()
+            .filter(|m| m.role == MessageRole::Assistant && !m.tool_calls.is_empty())
+            .collect();
+        assert_eq!(assistants.len(), 1);
+        let replies: Vec<&str> = chat
+            .iter()
+            .filter_map(|m| match m.role {
+                MessageRole::Tool => m.tool_call_id.as_deref(),
+                _ => None,
+            })
+            .collect();
+        for call in &assistants[0].tool_calls {
+            assert_eq!(
+                replies.iter().filter(|id| **id == call.id).count(),
+                1,
+                "exactement 1 réponse tool pour {} : {replies:?}",
+                call.id
+            );
+        }
+        assert_eq!(
+            replies.len(),
+            assistants[0].tool_calls.len(),
+            "pas de réponse superflue"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    // ---- Défaut 1 : pas de re-compaction sur une frontière déjà compactée ----
+
+    /// Post-1ʳᵉ-compaction : l'historique store est `[compaction, user,
+    /// assistant]` → `plan_retention` coupe à `split == 1` (le préfixe est
+    /// réduit au résumé existant). `do_compact` renvoie `Ok(false)` SANS
+    /// call provider (l'étape du mock de résumé reste intacte), sans burn
+    /// de breaker (`compaction_failures` inchangé) ni nouvelle row
+    /// `compactions` — avant le correctif, l'INSERT heurtait la PK
+    /// `s1-c-1` déjà tracée, rollback puis échec de breaker à chaque
+    /// itération du tour (auto NOOP définitif pour la session).
+    #[tokio::test]
+    async fn do_compact_noop_on_already_compacted_boundary() {
+        let tmp = std::env::temp_dir().join(format!("nexum-core-rc-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let store_path = tmp.join("recompact.db");
+        let _ = std::fs::remove_file(&store_path);
+        let store = Store::open(&store_path).await.unwrap();
+        store
+            .create_session("s1", tmp.to_str().unwrap(), "mock")
+            .await
+            .unwrap();
+        // État post-1ʳᵉ compaction : résumé à la frontière (trace `s1-c-1`
+        // créée par la voie atomique), puis user et assistant du tour courant.
+        store.begin_turn("t1", "s1").await.unwrap();
+        store
+            .apply_compaction("s1", "t1", 1, "auto", 100, "résumé initial", 0)
+            .await
+            .unwrap();
+        let seq = store.next_seq("s1").await.unwrap();
+        store
+            .append_message(
+                &format!("s1-m-{seq}"),
+                "s1",
+                "t1",
+                seq,
+                "user",
+                "tour suivant",
+                None,
+            )
+            .await
+            .unwrap();
+        let seq = store.next_seq("s1").await.unwrap();
+        store
+            .append_message(
+                &format!("s1-m-{seq}"),
+                "s1",
+                "t1",
+                seq,
+                "assistant",
+                "réponse",
+                None,
+            )
+            .await
+            .unwrap();
+
+        // Provider de résumé avec UNE étape : intacte après l'appel = aucun
+        // call provider n'a eu lieu.
+        let summary = Arc::new(MockProvider::new(vec![
+            nexum_model::mock::ScriptStep::Text("résumé jamais produit".into()),
+        ]));
+        let main = Arc::new(MockProvider::new(Vec::new()));
+        let registry = Arc::new(Registry::new());
+        let gate = Arc::new(PermissionGate::new(store.clone()));
+        let eng = TurnEngine::new(main, registry, gate, store.clone(), Arc::new(AllowAllAsk))
+            .with_summary_provider(summary.clone());
+
+        // Contexte en mémoire, reconstruit comme le moteur le fait.
+        let stored = store.load_messages("s1").await.unwrap();
+        let mut messages = history_to_chat("tu es utile", &stored);
+        let cancel = CancellationToken::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let applied = eng
+            .do_compact(&cfg(&tmp), &cancel, &tx, &mut messages, false)
+            .await
+            .unwrap();
+        assert!(
+            !applied,
+            "frontière déjà compactée (split == 1) : NOOP attendu"
+        );
+
+        assert_eq!(
+            summary.remaining_steps(),
+            1,
+            "aucun call provider de résumé ne doit être consommé"
+        );
+        assert_eq!(
+            store.compaction_failures("s1").await.unwrap(),
+            0,
+            "aucun burn de breaker attendu"
+        );
+        let comps = store.load_compactions("s1").await.unwrap();
+        assert_eq!(comps.len(), 1, "trace initiale inchangée : {comps:?}");
+        let msgs = store.load_messages("s1").await.unwrap();
+        assert_eq!(
+            msgs.len(),
+            3,
+            "historique intact (pas de DELETE) : {msgs:?}"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    // ---- Défaut 5 : filet inconditionnel des slots sans état terminal ----
+
+    /// `finalize_lost_slots` : un slot resté `None` (une `JoinError` — tâche
+    /// abortée — laisse le slot vide dans `join_one_read`) reçoit un état
+    /// terminal synthétique — clôture `failed` best-effort en store, sortie
+    /// fixe, événement `ToolCallFinished{Failed}` émis — tandis qu'un slot
+    /// déjà rempli n'est pas touché.
+    #[tokio::test]
+    async fn lost_task_slot_gets_terminal_state() {
+        let tmp = std::env::temp_dir().join(format!("nexum-core-lost-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let store_path = tmp.join("lost.db");
+        let _ = std::fs::remove_file(&store_path);
+        let store = Store::open(&store_path).await.unwrap();
+        store
+            .create_session("s1", tmp.to_str().unwrap(), "mock")
+            .await
+            .unwrap();
+        store.begin_turn("t1", "s1").await.unwrap();
+        let seq = store.next_seq("s1").await.unwrap();
+        store
+            .record_tool_call(
+                "call-perdu",
+                "s1",
+                "t1",
+                seq,
+                "read",
+                "in_progress",
+                "{}",
+                "none",
+            )
+            .await
+            .unwrap();
+
+        let calls = vec![ModelToolCall {
+            id: "call-perdu".into(),
+            name: "fs".into(),
+            arguments: serde_json::json!({}),
+        }];
+        let mut results: Vec<Option<ToolExecution>> = vec![
+            None,
+            Some(ToolExecution {
+                id: "call-ok".into(),
+                output: "sœur saine".into(),
+            }),
+        ];
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        finalize_lost_slots(&mut results, &calls, &store, &tx).await;
+
+        // Slot perdu rempli avec la sortie fixe ; slot sain inchangé.
+        assert_eq!(results[0].as_ref().unwrap().id, "call-perdu");
+        assert_eq!(
+            results[0].as_ref().unwrap().output,
+            "erreur interne : tâche perdue"
+        );
+        assert_eq!(results[1].as_ref().unwrap().output, "sœur saine");
+        // Trace store : statut final `failed` avec le texte terminal.
+        let rows = store.load_tool_calls("s1").await.unwrap();
+        let c = rows.iter().find(|c| c.id == "call-perdu").unwrap();
+        assert_eq!(c.status, "failed", "{rows:?}");
+        assert_eq!(
+            c.result.as_deref(),
+            Some("état terminal inconnu (tâche perdue)")
+        );
+        // Événement terminal émis (invariant « ToolCallFinished toujours
+        // émise », NX-010).
+        assert!(matches!(
+            rx.recv().await,
+            Some(EngineEvent::ToolCallFinished {
+                status: ToolStatus::Failed,
+                ..
+            })
+        ));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

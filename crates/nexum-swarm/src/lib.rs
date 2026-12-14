@@ -407,23 +407,33 @@ impl Swarm {
 
     // ---- Reprise (NX-059, NX-060) ----------------------------------------
 
-    /// Démarrage propre après crash (spec §9) :
-    /// - tout tour `ended_at IS NULL` → `cancelled` ;
-    /// - les locks périmés sont libérés ;
-    /// - les tool-calls non idempotents ouverts → `failed` « état incertain ».
+    /// Démarrage propre après crash (spec §9, NX-FU-01) : délègue à
+    /// [`Store::recover_orphans`] — reprise **par propriétaire** (les
+    /// sessions dont un autre owner tient un lease valide sont laissées
+    /// telles quelles) — puis libère les locks périmés :
+    /// - tours ouverts des sessions reprises → `cancelled` ;
+    /// - tool-calls ouverts des sessions reprises → `failed` ;
+    /// - locks périmés → libérés.
     ///
     /// Les worktrees orphelines sont **listés** (via [`Self::doctor`]), jamais
     /// supprimés automatiquement.
-    pub async fn recover_on_startup(&self) -> Result<RecoveryReport> {
-        let turns_closed = self.store.close_open_turns().await?;
+    pub async fn recover_on_startup(&self, owner: &str) -> Result<RecoveryReport> {
+        let report = self
+            .store
+            .recover_orphans(owner, nexum_store::now_ms())
+            .await?;
         let locks_released = self.store.release_expired_locks().await?;
-        let tool_calls_failed = self.store.mark_indecisive_tool_calls_failed().await?;
-        tracing::info!(
-            tours_fermés = turns_closed,
-            locks_libérés = locks_released,
-            tool_calls_clos = tool_calls_failed,
-            "reprise au démarrage"
-        );
+        let turns_closed = report.turns_closed as u64;
+        let tool_calls_failed = report.tool_calls_failed as u64;
+        if turns_closed > 0 || locks_released > 0 || tool_calls_failed > 0 {
+            tracing::info!(
+                sessions = report.sessions,
+                tours_fermés = turns_closed,
+                locks_libérés = locks_released,
+                tool_calls_clos = tool_calls_failed,
+                "reprise au démarrage"
+            );
+        }
         Ok(RecoveryReport {
             turns_closed,
             locks_released,
@@ -652,7 +662,8 @@ mod tests {
             .await
             .unwrap();
 
-        let report = swarm.recover_on_startup().await.unwrap();
+        // La session du test n'a pas de lease (cas canonique crash).
+        let report = swarm.recover_on_startup("owner-a").await.unwrap();
         assert_eq!(report.turns_closed, 1);
         assert_eq!(report.tool_calls_failed, 1);
 
@@ -663,6 +674,32 @@ mod tests {
         );
         let calls = store.open_tool_calls(sid).await.unwrap();
         assert!(calls.is_empty(), "0 tool-call pending après reprise");
+    }
+
+    /// Reprise : une session dont un autre owner tient un lease valide n'est
+    /// jamais touchée (NX-FU-01).
+    #[tokio::test]
+    async fn recover_on_startup_skips_lease_held_by_other_owner() {
+        let store = temp_store().await;
+        let swarm = Swarm::new(store.clone());
+        let sid = "swarm-root";
+        store.create_session(sid, "/tmp", "mock").await.unwrap();
+        store.begin_turn("t1", sid).await.unwrap();
+
+        // « b » tient un lease valide sur la session.
+        store
+            .acquire_lease(sid, "b", nexum_store::LEASE_TTL_MS, nexum_store::now_ms())
+            .await
+            .unwrap();
+
+        let report = swarm.recover_on_startup("owner-a").await.unwrap();
+        assert_eq!(report, RecoveryReport::default(), "rapport : {report:?}");
+
+        // Le tour reste ouvert : la session de « b » n'est pas reprise.
+        assert_eq!(
+            store.in_progress_turns(sid).await.unwrap(),
+            vec!["t1".to_string()]
+        );
     }
 
     /// Monitor : se réveille uniquement en cas de stall (gate M4).

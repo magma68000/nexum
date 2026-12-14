@@ -1,14 +1,18 @@
 //! Tool `fs` : read, write, edit, list — borné au root set (backlog NX-029).
 //!
-//! Règle d'accès : tout chemin est résolu lexicalement puis vérifié comme
-//! contenu dans le root set ; un chemin hors root → `OutsideRoot`
-//! (le gate de permissions décide ensuite `deny`/`ask`, NX-032).
+//! Règle d'accès : tout chemin passe par le confinement partagé
+//! ([`crate::confinement`], lot P0-F) — normalisation lexicale, deny
+//! `.nexum` (lexical + canonique), canonicalisation best-effort du plus
+//! long préfixe existant, vérification sous-root — un chemin hors root ou
+//! dans `.nexum` → `OutsideRoot` (le gate de permissions décide ensuite
+//! `deny`/`ask`, NX-032). Limite TOCTOU : voir la doc du module
+//! `confinement` — best-effort, pas une sandbox complète.
 //!
 //! `edit` = remplacement exact et unique : zéro ou plusieurs occurrences
 //! → échec explicite (jamais de remplacement approximatif).
 
 use serde_json::{Value, json};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::ToolCtx;
@@ -25,43 +29,20 @@ fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
 }
 
-/// Résout `rel` dans `base` sans toucher le disque, en refusant toute
-/// évasion hors du root set. Publique : la délégation client (NX-016)
-/// applique la même frontière avant toute requête `fs/*`.
+/// Résout `rel` dans le root set : normalisation lexicale, deny `.nexum`
+/// (lexical + canonique), canonicalisation best-effort du plus long préfixe
+/// existant et vérification sous-root — délégation au composant partagé
+/// [`crate::confinement`] (P0-F/NX-FU-04, implémentation unique). Publique :
+/// la délégation client (NX-016) applique la même frontière avant toute
+/// requête `fs/*`.
+///
+/// # Limite TOCTOU (documentée, assumée)
+///
+/// Canonicaliser avant le syscall d'usage n'élimine pas une substitution de
+/// lien entre la vérification et l'usage : le confinement est best-effort,
+/// **pas une sandbox complète** (doc de module `confinement`).
 pub fn resolve_in_roots(roots: &[PathBuf], cwd: &Path, rel: &str) -> Result<PathBuf, ToolError> {
-    let path = Path::new(rel);
-    let base = if path.is_absolute() {
-        // Un chemin absolu doit être donné tel quel (et rester dans un root).
-        path.to_path_buf()
-    } else {
-        cwd.join(path)
-    };
-
-    // Normalisation lexicale (.., .) sans canonicalize (fichier absent OK).
-    let mut out = PathBuf::new();
-    for comp in base.components() {
-        match comp {
-            Component::Prefix(p) => out.push(p.as_os_str()),
-            Component::RootDir => out.push("/"),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    return Err(ToolError::InvalidArgs(format!(
-                        "chemin au-dessus de la racine : {rel}"
-                    )));
-                }
-            }
-            Component::Normal(c) => out.push(c),
-        }
-    }
-
-    let inside = roots.iter().any(|root| out.starts_with(root.as_path()));
-    if !inside {
-        return Err(ToolError::OutsideRoot {
-            path: out.display().to_string(),
-        });
-    }
-    Ok(out)
+    crate::confinement::Confine::confine(roots, cwd, Path::new(rel), true)
 }
 
 impl ToolHandler for FsTool {

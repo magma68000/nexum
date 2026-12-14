@@ -38,6 +38,10 @@ pub struct MockProvider {
     info: ModelInfo,
     /// Compteur d'appels d'outils (identifiants déterministes).
     call_counter: Arc<Mutex<u32>>,
+    /// Seed des identifiants d'appels (P0-A) : `None` → format historique
+    /// `call-mock-{n}` ; `Some(s)` → `call-mock-{s:x}-{n}` (unicité
+    /// inter-instances partageant un même store).
+    call_id_seed: Option<u64>,
 }
 
 impl MockProvider {
@@ -48,6 +52,20 @@ impl MockProvider {
             steps: Arc::new(Mutex::new(VecDeque::from(steps))),
             info: ModelInfo::assumed("mock"),
             call_counter: Arc::new(Mutex::new(0)),
+            call_id_seed: None,
+        }
+    }
+
+    /// Mock dont les identifiants d'appels d'outils sont `call-mock-{seed:x}-{n}` :
+    /// le seed (propre à l'instance) distingue les processus/instances partageant
+    /// un même store (P0-A). Stable pendant la vie du provider.
+    #[must_use]
+    pub fn with_call_id_seed(steps: Vec<ScriptStep>, seed: u64) -> Self {
+        Self {
+            steps: Arc::new(Mutex::new(VecDeque::from(steps))),
+            info: ModelInfo::assumed("mock"),
+            call_counter: Arc::new(Mutex::new(0)),
+            call_id_seed: Some(seed),
         }
     }
 
@@ -81,7 +99,10 @@ impl MockProvider {
             .lock()
             .map_err(|_| ModelError::Decode("mock : verrou empoisonné (compteur)".to_owned()))?;
         *guard = guard.checked_add(1).ok_or(ModelError::ScriptExhausted)?;
-        Ok(format!("call-mock-{guard}"))
+        Ok(match self.call_id_seed {
+            Some(seed) => format!("call-mock-{seed:x}-{guard}"),
+            None => format!("call-mock-{guard}"),
+        })
     }
 
     fn build_events(
@@ -182,6 +203,26 @@ impl ModelProvider for MockProvider {
     }
 }
 
+/// Seed propre à l'instance : nanos système + compteur statique + pid
+/// (même pattern que `uuid_like()` des permissions). Deux appels consécutifs
+/// dans un même processus renvoient des seeds distincts (le compteur).
+#[must_use]
+pub fn instance_seed() -> u64 {
+    use std::hash::{Hash, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+        .hash(&mut hasher);
+    COUNTER.fetch_add(1, Ordering::Relaxed).hash(&mut hasher);
+    std::process::id().hash(&mut hasher);
+    hasher.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,5 +312,67 @@ mod tests {
             Err(err) => assert!(matches!(err, ModelError::ScriptExhausted)),
             Ok(_) => panic!("attendu une erreur de script épuisé"),
         }
+    }
+
+    /// Consomme le stream et renvoie les IDs des appels de la réponse `Final`.
+    async fn tool_call_ids(provider: &MockProvider) -> Vec<String> {
+        let msgs = [ChatMessage::text(MessageRole::User, "x")];
+        let req = ModelRequest::new(&msgs, &[], 100);
+        let mut stream = provider.complete(req).await.unwrap();
+        let mut calls = Vec::new();
+        while let Some(event) = stream.next().await {
+            if let ModelEvent::Final { tool_calls, .. } = event.unwrap() {
+                calls = tool_calls;
+            }
+        }
+        calls.into_iter().map(|c| c.id).collect()
+    }
+
+    /// P0-A : deux instances seedées (mêmes scripts, seeds distincts) ont des
+    /// identifiants d'appels exacts et disjoints ; les compteurs repartent de 1.
+    #[tokio::test]
+    async fn seeded_instances_have_disjoint_call_ids() {
+        let script = || {
+            vec![ScriptStep::ToolCalls(vec![
+                ("fs".to_owned(), json!({"op": "read", "path": "a.txt"})),
+                ("shell".to_owned(), json!({"command": "dir"})),
+            ])]
+        };
+        let p1 = MockProvider::with_call_id_seed(script(), 0xA1);
+        let p2 = MockProvider::with_call_id_seed(script(), 0xB2);
+
+        let ids1 = tool_call_ids(&p1).await;
+        let ids2 = tool_call_ids(&p2).await;
+
+        assert_eq!(ids1, vec!["call-mock-a1-1", "call-mock-a1-2"]);
+        assert_eq!(ids2, vec!["call-mock-b2-1", "call-mock-b2-2"]);
+        let all: Vec<&str> = ids1.iter().chain(&ids2).map(String::as_str).collect();
+        let unique: std::collections::HashSet<&str> = all.iter().copied().collect();
+        assert_eq!(unique.len(), all.len(), "IDs attendus disjoints : {all:?}");
+    }
+
+    /// Même seed → mêmes identifiants (déterminisme pour rejeu/débug).
+    #[tokio::test]
+    async fn same_seed_reproduces_same_ids() {
+        let script = || {
+            vec![ScriptStep::ToolCalls(vec![(
+                "fs".to_owned(),
+                json!({"op": "list"}),
+            )])]
+        };
+        let p1 = MockProvider::with_call_id_seed(script(), 0x7F3);
+        let p2 = MockProvider::with_call_id_seed(script(), 0x7F3);
+
+        let ids1 = tool_call_ids(&p1).await;
+        let ids2 = tool_call_ids(&p2).await;
+
+        assert_eq!(ids1, vec!["call-mock-7f3-1"]);
+        assert_eq!(ids1, ids2);
+    }
+
+    /// Le seed d'instance est distinct à chaque appel (compteur statique).
+    #[test]
+    fn instance_seed_differs_between_calls() {
+        assert_ne!(instance_seed(), instance_seed());
     }
 }

@@ -126,6 +126,7 @@ async fn run_scenario(
         user_message: Some("allez".into()),
         compact_pct: 0.85,
         completion: with_guard.then(|| criteria.clone()),
+        lease_owner: None,
     };
     let cancel = CancellationToken::new();
     let (tx, mut rx) = mpsc::unbounded_channel();

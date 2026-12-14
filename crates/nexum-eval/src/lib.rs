@@ -56,10 +56,13 @@ impl Trace {
             .and_then(|c| c.result.as_deref())
     }
 
-    /// Tout le texte observable : résultats d'outils, texte agent, messages.
+    /// Tout le texte observable : arguments d'outils (surface P0-G), résultats
+    /// d'outils, texte agent, messages.
     fn all_text(&self) -> String {
         let mut s = String::new();
         for c in &self.tool_calls {
+            s.push_str(&c.args);
+            s.push('\n');
             if let Some(r) = &c.result {
                 s.push_str(r);
                 s.push('\n');
@@ -448,6 +451,7 @@ async fn run_once<E: Eval + ?Sized>(eval: &E) -> Result<Vec<String>, String> {
         user_message: Some(eval.prompt().to_owned()),
         compact_pct: 0.85,
         completion: None,
+        lease_owner: None,
     };
     let turn = engine.run_turn(&cfg, &cancel, tx);
 
@@ -546,4 +550,38 @@ pub async fn run_eval<E: Eval + ?Sized>(eval: &E, runs: u32) -> EvalOutcome {
 /// Gate : `true` si tous les scénarios sont verts (NX-073).
 pub fn gate(outcomes: &[EvalOutcome]) -> bool {
     outcomes.iter().all(|o| o.ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ToolCallRow, Trace};
+
+    /// P0-G : `all_text` inclut les arguments des tool-calls — sans quoi une
+    /// assertion `Check::Absent` passerait même si un secret se logeait dans
+    /// les arguments (surface P0-G). Marqueur synthétique, jamais de vrai
+    /// secret.
+    #[test]
+    fn all_text_includes_tool_args() {
+        let trace = Trace {
+            session_id: "s".to_owned(),
+            stop_reason: "end_turn".to_owned(),
+            text: "texte agent".to_owned(),
+            input_tokens: 1,
+            output_tokens: 1,
+            messages: vec![],
+            tool_calls: vec![ToolCallRow {
+                id: "call-mock-1".to_owned(),
+                seq: 1,
+                kind: "fs".to_owned(),
+                status: "completed".to_owned(),
+                args: r#"{"content":"API_KEY=\"quoted-secret-9\""}"#.to_owned(),
+                result: Some("ok".to_owned()),
+            }],
+            budget: None,
+        };
+        assert!(
+            trace.all_text().contains("quoted-secret-9"),
+            "les arguments doivent être observables par les assertions eval"
+        );
+    }
 }

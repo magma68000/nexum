@@ -146,6 +146,7 @@ fn cfg(tmp: &std::path::Path) -> TurnConfig {
         user_message: Some("lis a.txt".into()),
         compact_pct: 0.85,
         completion: None,
+        lease_owner: None,
     }
 }
 
