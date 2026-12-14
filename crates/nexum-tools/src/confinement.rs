@@ -338,6 +338,18 @@ mod tests {
         dir
     }
 
+    fn canonical_test_path(p: &Path) -> PathBuf {
+        canonicalize_longest_prefix(p).unwrap_or_else(|_| strip_verbatim(p))
+    }
+
+    fn assert_under_root(ok: &Path, root: &Path) {
+        let root = canonical_test_path(root);
+        assert!(
+            path_within(ok, &root),
+            "{ok:?} is not under canonical root {root:?}"
+        );
+    }
+
     /// Creates a Windows junction pointing to `target`. The std API
     /// `std::os::windows::fs::junction` is still nightly-only (feature
     /// `junction`), so creation via `cmd /c mklink /J` (requires no
@@ -450,7 +462,7 @@ mod tests {
     fn nexum_case_sensitive_on_posix() {
         let root = temp_root("case-posix");
         let ok = Confine::confine(&[root.clone()], &root, Path::new(".NEXUM/x"), true).unwrap();
-        assert!(ok.starts_with(&root));
+        assert_under_root(&ok, &root);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -528,7 +540,7 @@ mod tests {
         std::fs::create_dir_all(root.join("Dir")).unwrap();
         let ok = Confine::confine(&[root.clone()], &root, Path::new("dir/file.txt"), true).unwrap();
         // The canonicalized path carries the real case of the directory.
-        assert!(ok.starts_with(&root), "{:?}", ok);
+        assert_under_root(&ok, &root);
         assert!(ok.ends_with(Path::new("Dir").join("file.txt")), "{:?}", ok);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -541,7 +553,7 @@ mod tests {
         std::fs::create_dir_all(root.join("sub")).unwrap();
         let abs = root.join("sub").join("a.txt");
         let ok = Confine::confine(&[root.clone()], &root, &abs, true).unwrap();
-        assert_eq!(ok, abs);
+        assert_eq!(ok, canonical_test_path(&abs));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -597,7 +609,7 @@ mod tests {
             true,
         )
         .unwrap();
-        assert!(ok.starts_with(&root));
+        assert_under_root(&ok, &root);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -611,7 +623,7 @@ mod tests {
         std::fs::create_dir_all(&real).unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let ok = Confine::confine(&[link.clone()], &link, Path::new("sub/file.txt"), true).unwrap();
-        assert!(ok.starts_with(&real));
+        assert_under_root(&ok, &real);
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -627,7 +639,7 @@ mod tests {
             false,
         )
         .unwrap();
-        assert!(ok.starts_with(&root));
+        assert_under_root(&ok, &root);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -687,10 +699,10 @@ mod tests {
         std::fs::create_dir_all(root.join("dir")).unwrap();
         let ok =
             Confine::confine(&[root.clone()], &root, Path::new("dir./file.txt"), true).unwrap();
-        assert!(ok.starts_with(&root), "{ok:?}");
+        assert_under_root(&ok, &root);
         std::fs::create_dir_all(root.join("sub")).unwrap();
         let ok = Confine::confine(&[root.clone()], &root, Path::new("sub/file.txt"), true).unwrap();
-        assert!(ok.starts_with(&root), "{ok:?}");
+        assert_under_root(&ok, &root);
         let _ = std::fs::remove_dir_all(&root);
     }
 
