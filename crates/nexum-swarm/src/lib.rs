@@ -1,9 +1,9 @@
-//! nexum-swarm — Board SQL, membres, worktrees, sleep/wake, reprise (M4).
+//! nexum-swarm — Board SQL, members, worktrees, sleep/wake, recovery (M4).
 //!
-//! Couche de logique swarm au-dessus de [`nexum_store`] (spec §7.4 et §9).
-//! Le board est la **seule** source de coordination ; les membres sont des
-//! sessions ACP enfant gérées ailleurs (ACP/CLI). Ce crate ne parle au modèle
-//! que via `core` (les membres = tours enfants), jamais via un backend direct.
+//! Swarm logic layer above [`nexum_store`] (spec §7.4 and §9). The board is
+//! the **only** source of coordination; the members are child ACP sessions
+//! managed elsewhere (ACP/CLI). This crate talks to the model only via
+//! `core` (the members = child turns), never via a direct backend.
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 
 use std::sync::Arc;
@@ -11,100 +11,100 @@ use std::sync::Arc;
 use nexum_store::{BoardPostRow, FileLockRow, MemberRow, Result, Store, WorktreeRow};
 
 // ---------------------------------------------------------------------------
-// Constantes du domaine (spec §7.4, §7.4.1, §7.5)
+// Domain constants (spec §7.4, §7.4.1, §7.5)
 // ---------------------------------------------------------------------------
 
-/// TTL d'un lock de fichier : 30 minutes (spec §7.4.1).
+/// TTL of a file lock: 30 minutes (spec §7.4.1).
 pub const LOCK_TTL_MS: i64 = 30 * 60 * 1000;
 
-/// Code JSON-RPC « conflit d'ownership » (spec §7.5).
+/// JSON-RPC code for "ownership conflict" (spec §7.5).
 pub const CONFLICT_CODE: i64 = -32903;
 
-/// États d'un membre (spec §7.4).
+/// States of a member (spec §7.4).
 pub mod state {
-    /// Actif (peut appeler le modèle).
+    /// Active (can call the model).
     pub const ACTIVE: &str = "active";
-    /// En attente de travail.
+    /// Waiting for work.
     pub const WAITING: &str = "waiting";
-    /// Endormi (0 call modèle jusqu'au réveil).
+    /// Asleep (0 model calls until woken).
     pub const SLEEPING: &str = "sleeping";
-    /// Tué (locks libérés, non ressuscité automatiquement).
+    /// Killed (locks released, not automatically resurrected).
     pub const KILLED: &str = "killed";
-    /// Quota épuisé (0 call modèle, reprise explicite).
+    /// Quota exhausted (0 model calls, explicit resumption).
     pub const QUOTA_PAUSED: &str = "quota_paused";
 }
 
-/// Types de post du board (spec §7.4).
+/// Types of board post (spec §7.4).
 pub mod kind {
-    /// Message simple.
+    /// Simple message.
     pub const MSG: &str = "msg";
-    /// Brief public (coordination persistée).
+    /// Public brief (persisted coordination).
     pub const BRIEF: &str = "brief";
-    /// Avancement.
+    /// Progress.
     pub const PROGRESS: &str = "progress";
     /// Question.
     pub const QUESTION: &str = "question";
-    /// Notification (ex. quota, mort d'un membre).
+    /// Notification (e.g. quota, death of a member).
     pub const NOTICE: &str = "notice";
 }
 
-/// Rôles d'un membre (spec §7.4).
+/// Roles of a member (spec §7.4).
 pub mod role {
-    /// Coordinateur (délégation proposée).
+    /// Coordinator (delegation proposed).
     pub const COORDINATOR: &str = "coordinator";
-    /// Travailleur.
+    /// Worker.
     pub const WORKER: &str = "worker";
-    /// Vérificateur (vérification par les pairs).
+    /// Verifier (peer verification).
     pub const VERIFIER: &str = "verifier";
-    /// Monitor (silencieux, réveille sur stall).
+    /// Monitor (silent, wakes on stall).
     pub const MONITOR: &str = "monitor";
 }
 
-/// Voies d'effet d'un tool-call (spec §9, idempotence).
+/// Effect paths of a tool-call (spec §9, idempotency).
 pub mod side_effect {
-    /// Aucun effet (ré-exécutable sans risque).
+    /// No effect (re-executable without risk).
     pub const NONE: &str = "none";
-    /// Écriture fs (réapplication sûre, signalée).
+    /// fs write (safe reapplication, signaled).
     pub const FS: &str = "fs";
-    /// Shell (non idempotent).
+    /// Shell (non-idempotent).
     pub const SHELL: &str = "shell";
-    /// Externe (non idempotent).
+    /// External (non-idempotent).
     pub const EXTERNAL: &str = "external";
 }
 
-/// Résultat d'une acquisition de lock.
+/// Result of a lock acquisition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockAcquisition {
-    /// Lock acquis (ou réacquis par son propriétaire).
+    /// Lock acquired (or re-acquired by its owner).
     Acquired,
-    /// Conflit d'ownership : un autre tient le lock (à mapper `-32903`).
+    /// Ownership conflict: another holds the lock (to map `-32903`).
     Conflict,
 }
 
-/// Rapport de reprise au démarrage (spec §9).
+/// Startup recovery report (spec §9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RecoveryReport {
-    /// Tours en cours fermés en `cancelled`.
+    /// In-progress turns closed as `cancelled`.
     pub turns_closed: u64,
-    /// Locks périmés libérés.
+    /// Expired locks released.
     pub locks_released: u64,
-    /// Tool-calls non idempotents marqués `failed` (« état incertain »).
+    /// Non-idempotent tool-calls marked as `failed` ("uncertain state").
     pub tool_calls_failed: u64,
 }
 
-/// Rapport de `nexum doctor` (NX-061) : ne supprime rien.
+/// Report of `nexum doctor` (NX-061): deletes nothing.
 #[derive(Debug, Clone, Default)]
 pub struct DoctorReport {
-    /// Worktrees sans membre vivant.
+    /// Worktrees without a living member.
     pub orphan_worktrees: Vec<String>,
-    /// Locks périmés (non encore libérés).
+    /// Expired locks (not yet released).
     pub expired_locks: Vec<String>,
-    /// Incohérences de `seq` par session.
+    /// Inconsistencies of `seq` per session.
     pub seq_problems: Vec<String>,
 }
 
 impl DoctorReport {
-    /// Le rapport est-il sans anomalie ?
+    /// Is the report without anomaly?
     #[must_use]
     pub fn is_clean(&self) -> bool {
         self.orphan_worktrees.is_empty()
@@ -114,13 +114,13 @@ impl DoctorReport {
 }
 
 // ---------------------------------------------------------------------------
-// Fonctions pures (testables sans base)
+// Pure functions (testable without a database)
 // ---------------------------------------------------------------------------
 
-/// Un membre bloque-t-il les appels au modèle (dort, quota épuisé, tué) ?
+/// Does a member block the model calls (asleep, quota exhausted, killed)?
 ///
-/// Le moteur (via `core`) n'appelle le modèle pour un membre que si ce
-/// prédicat est faux. Le réveil / la reprise de quota sont **explicites**.
+/// The engine (via `core`) only calls the model for a member if this
+/// predicate is false. The wake / the quota resumption are **explicit**.
 #[must_use]
 pub fn member_model_blocked(status: &str) -> bool {
     matches!(
@@ -129,11 +129,12 @@ pub fn member_model_blocked(status: &str) -> bool {
     )
 }
 
-/// Le `@monitor` doit-il se réveiller (stall) ?
+/// Should the `@monitor` wake up (stall)?
 ///
-/// Silencieux tant que tout avance : s'il reste un tool `in_progress`, ou si un
-/// tour s'est terminé dans la fenêtre `window_ms`, il ne poste rien. Sinon
-/// (aucun tool en cours et aucun tour terminé sur la fenêtre) → stall.
+/// Silent as long as everything advances: if there remains a tool
+/// `in_progress`, or if a turn has ended within the `window_ms` window, it
+/// posts nothing. Otherwise (no tool in progress and no turn ended on the
+/// window) → stall.
 #[must_use]
 pub fn monitor_should_wake(
     in_progress_tools: u32,
@@ -150,7 +151,8 @@ pub fn monitor_should_wake(
     }
 }
 
-/// Rend le board en bloc texte (injection en début de tour de chaque membre).
+/// Renders the board as a text block (injection at the start of each
+/// member's turn).
 #[must_use]
 pub fn render_board(posts: &[BoardPostRow]) -> String {
     posts
@@ -160,7 +162,7 @@ pub fn render_board(posts: &[BoardPostRow]) -> String {
         .join("\n")
 }
 
-/// Détecte des incohérences de `seq` (non positives ou dupliquées).
+/// Detects inconsistencies of `seq` (non-positive or duplicated).
 #[must_use]
 pub fn seq_problems(seqs: &[i64]) -> Vec<String> {
     let mut problems = Vec::new();
@@ -177,31 +179,31 @@ pub fn seq_problems(seqs: &[i64]) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------
-// Swarm : façade sur le store
+// Swarm: facade on the store
 // ---------------------------------------------------------------------------
 
-/// Façade swarm sur le store (membres, board, locks, worktrees, reprise).
+/// Swarm facade on the store (members, board, locks, worktrees, recovery).
 #[derive(Clone)]
 pub struct Swarm {
     store: Arc<Store>,
 }
 
 impl Swarm {
-    /// Crée la façade sur un store partagé.
+    /// Creates the facade on a shared store.
     #[must_use]
     pub fn new(store: Arc<Store>) -> Self {
         Self { store }
     }
 
-    /// Store sous-jacent (accès direct pour le moteur / ACP).
+    /// Underlying store (direct access for the engine / ACP).
     #[must_use]
     pub fn store(&self) -> &Arc<Store> {
         &self.store
     }
 
-    // ---- Membres (NX-051) ------------------------------------------------
+    // ---- Members (NX-051) ------------------------------------------------
 
-    /// Crée un membre (session ACP enfant), état initial `active`.
+    /// Creates a member (child ACP session), initial state `active`.
     pub async fn create_member(
         &self,
         session_id: &str,
@@ -215,7 +217,7 @@ impl Swarm {
             .await
     }
 
-    /// Transition d'état d'un membre (loggée) ; retourne l'ancien état.
+    /// State transition of a member (logged); returns the old state.
     pub async fn set_status(
         &self,
         session_id: &str,
@@ -232,16 +234,20 @@ impl Swarm {
         Ok(old)
     }
 
-    /// Tue un membre : état `killed` + libération de ses locks + notice au board
-    /// (spec §9 : « un notice est posté au board »). Retourne le nb de locks libérés.
-    pub async fn kill_member(&self, session_id: &str, member_id: &str) -> Result<u64> {
-        let name = self
-            .store
-            .list_members(session_id)
-            .await?
+    /// Member display name (board notices cite the name, not the id).
+    async fn member_name(&self, session_id: &str, member_id: &str) -> Result<Option<String>> {
+        let members = self.store.list_members(session_id).await?;
+        Ok(members
             .into_iter()
             .find(|m| m.id == member_id)
-            .map(|m| m.name);
+            .map(|m| m.name))
+    }
+
+    /// Kills a member: state `killed` + release of its locks + notice to the
+    /// board (spec §9: "a notice is posted to the board"). Returns the number
+    /// of locks released.
+    pub async fn kill_member(&self, session_id: &str, member_id: &str) -> Result<u64> {
+        let name = self.member_name(session_id, member_id).await?;
         let released = self.store.kill_member(session_id, member_id).await?;
         if let Some(name) = &name {
             self.post(
@@ -257,17 +263,17 @@ impl Swarm {
         Ok(released)
     }
 
-    /// Membres d'une session.
+    /// Members of a session.
     pub async fn members(&self, session_id: &str) -> Result<Vec<MemberRow>> {
         self.store.list_members(session_id).await
     }
 
-    /// Nombre de membres d'une session.
+    /// Number of members of a session.
     pub async fn count(&self, session_id: &str) -> Result<i64> {
         self.store.count_members(session_id).await
     }
 
-    /// Met un membre en veille (0 call modèle jusqu'au réveil).
+    /// Puts a member to sleep (0 model calls until woken).
     pub async fn sleep(&self, session_id: &str, member_id: &str) -> Result<()> {
         self.store
             .set_member_status(session_id, member_id, state::SLEEPING)
@@ -275,7 +281,7 @@ impl Swarm {
         Ok(())
     }
 
-    /// Réveille un membre (état `active`) — réveil **explicite**.
+    /// Wakes a member (state `active`) — **explicit** wake.
     pub async fn wake(&self, session_id: &str, member_id: &str) -> Result<()> {
         self.store
             .set_member_status(session_id, member_id, state::ACTIVE)
@@ -283,16 +289,10 @@ impl Swarm {
         Ok(())
     }
 
-    /// Pause quota d'un membre (0 call modèle, reprise explicite) + notice au board
-    /// (spec §7.4 : « quota_paused + notice au board »).
+    /// Quota pause of a member (0 model calls, explicit resumption) + notice
+    /// to the board (spec §7.4: "quota_paused + notice to the board").
     pub async fn pause_quota(&self, session_id: &str, member_id: &str) -> Result<()> {
-        let name = self
-            .store
-            .list_members(session_id)
-            .await?
-            .into_iter()
-            .find(|m| m.id == member_id)
-            .map(|m| m.name);
+        let name = self.member_name(session_id, member_id).await?;
         self.store
             .set_member_status(session_id, member_id, state::QUOTA_PAUSED)
             .await?;
@@ -309,17 +309,19 @@ impl Swarm {
         Ok(())
     }
 
-    /// Reprend un membre (état `active`) — reprise **explicite** (jamais auto).
+    /// Resumes a member (state `active`) — **explicit** resumption (never
+    /// auto).
+    ///
+    /// Same effect as [`Self::wake`]: both names stay (spec §7.4 vocabulary),
+    /// one shared body.
     pub async fn resume(&self, session_id: &str, member_id: &str) -> Result<()> {
-        self.store
-            .set_member_status(session_id, member_id, state::ACTIVE)
-            .await?;
-        Ok(())
+        self.wake(session_id, member_id).await
     }
 
     // ---- Board (NX-052) --------------------------------------------------
 
-    /// Poste sur le board (id auto). Le board est la seule source de coordination.
+    /// Posts to the board (auto id). The board is the only source of
+    /// coordination.
     pub async fn post(
         &self,
         session_id: &str,
@@ -334,7 +336,7 @@ impl Swarm {
             .await
     }
 
-    /// Posts visibles par `target` (avec `@`) postés après `since_ms`.
+    /// Posts visible to `target` (with `@`) posted after `since_ms`.
     pub async fn posts_for(
         &self,
         session_id: &str,
@@ -346,14 +348,14 @@ impl Swarm {
             .await
     }
 
-    /// Tout le board d'une session.
+    /// The whole board of a session.
     pub async fn board(&self, session_id: &str) -> Result<Vec<BoardPostRow>> {
         self.store.list_board(session_id).await
     }
 
     // ---- Locks (NX-056) --------------------------------------------------
 
-    /// Acquiert un lock de fichier (TTL 30 min). `Conflict` → `-32903`.
+    /// Acquires a file lock (TTL 30 min). `Conflict` → `-32903`.
     pub async fn acquire_lock(
         &self,
         session_id: &str,
@@ -371,24 +373,24 @@ impl Swarm {
         })
     }
 
-    /// Libère un lock (seulement par son propriétaire).
+    /// Releases a lock (only by its owner).
     pub async fn release_lock(&self, path: &str, owner: &str) -> Result<bool> {
         self.store.release_lock(path, owner).await
     }
 
-    /// Libère les locks périmés.
+    /// Releases the expired locks.
     pub async fn release_expired(&self) -> Result<u64> {
         self.store.release_expired_locks().await
     }
 
-    /// Locks détenus par un propriétaire.
+    /// Locks held by an owner.
     pub async fn locks_for_owner(&self, owner: &str) -> Result<Vec<FileLockRow>> {
         self.store.locks_for_owner(owner).await
     }
 
     // ---- Worktrees (NX-057) ---------------------------------------------
 
-    /// Enregistre un worktree pour un membre.
+    /// Registers a worktree for a member.
     pub async fn create_worktree(
         &self,
         session_id: &str,
@@ -400,23 +402,23 @@ impl Swarm {
             .await
     }
 
-    /// Worktrees d'une session (avec l'état du membre).
+    /// Worktrees of a session (with the state of the member).
     pub async fn worktrees(&self, session_id: &str) -> Result<Vec<WorktreeRow>> {
         self.store.list_worktrees(session_id).await
     }
 
-    // ---- Reprise (NX-059, NX-060) ----------------------------------------
+    // ---- Recovery (NX-059, NX-060) ----------------------------------------
 
-    /// Démarrage propre après crash (spec §9, NX-FU-01) : délègue à
-    /// [`Store::recover_orphans`] — reprise **par propriétaire** (les
-    /// sessions dont un autre owner tient un lease valide sont laissées
-    /// telles quelles) — puis libère les locks périmés :
-    /// - tours ouverts des sessions reprises → `cancelled` ;
-    /// - tool-calls ouverts des sessions reprises → `failed` ;
-    /// - locks périmés → libérés.
+    /// Clean startup after crash (spec §9, NX-FU-01): delegates to
+    /// [`Store::recover_orphans`] — recovery **by owner** (the sessions whose
+    /// valid lease is held by another owner are left as-is) — then releases
+    /// the expired locks:
+    /// - open turns of the recovered sessions → `cancelled`;
+    /// - open tool-calls of the recovered sessions → `failed`;
+    /// - expired locks → released.
     ///
-    /// Les worktrees orphelines sont **listés** (via [`Self::doctor`]), jamais
-    /// supprimés automatiquement.
+    /// Orphan worktrees are **listed** (via [`Self::doctor`]), never
+    /// automatically deleted.
     pub async fn recover_on_startup(&self, owner: &str) -> Result<RecoveryReport> {
         let report = self
             .store
@@ -441,13 +443,13 @@ impl Swarm {
         })
     }
 
-    /// `nexum doctor` (NX-061) : détecte et rapporte (ne supprime rien)
-    /// worktrees orphelines, locks périmés, incohérences de `seq`.
+    /// `nexum doctor` (NX-061): detects and reports (deletes nothing) orphan
+    /// worktrees, expired locks, inconsistencies of `seq`.
     pub async fn doctor(&self, session_id: &str) -> Result<DoctorReport> {
         let now = nexum_store::now_ms();
         let mut report = DoctorReport::default();
 
-        // Worktrees sans membre vivant (absent ou tué).
+        // Worktrees without a living member (absent or killed).
         for wt in self.store.list_worktrees(session_id).await? {
             let orphan = matches!(wt.member_status.as_deref(), None | Some(state::KILLED));
             if orphan {
@@ -455,14 +457,14 @@ impl Swarm {
             }
         }
 
-        // Locks périmés (non encore libérés).
+        // Expired locks (not yet released).
         for lock in self.store.list_locks(session_id).await? {
             if lock.expires_at < now {
                 report.expired_locks.push(lock.path);
             }
         }
 
-        // Incohérences de `seq` des messages.
+        // Inconsistencies of `seq` of the messages.
         let seqs = self.store.message_seqs(session_id).await?;
         report.seq_problems = seq_problems(&seqs);
 
@@ -479,7 +481,8 @@ mod tests {
         Arc::new(Store::open(dir.join("swarm.db")).await.unwrap())
     }
 
-    /// 8 membres créés sans corruption (gate M4) : tous présents, rôles/noms intacts.
+    /// 8 members created without corruption (gate M4): all present,
+    /// roles/names intact.
     #[tokio::test]
     async fn eight_members_no_corruption() {
         let store = temp_store().await;
@@ -507,7 +510,7 @@ mod tests {
         assert_eq!(swarm.count(sid).await.unwrap(), 8);
         let members = swarm.members(sid).await.unwrap();
         assert_eq!(members.len(), 8);
-        // Unicité des noms et rôles intacts (pas de corruption).
+        // Uniqueness of the names and roles intact (no corruption).
         let names: std::collections::BTreeSet<_> =
             members.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(names.len(), 8);
@@ -518,7 +521,7 @@ mod tests {
         );
     }
 
-    /// Un post est visible par son target au tour suivant (NX-052).
+    /// A post is visible to its target at the next turn (NX-052).
     #[tokio::test]
     async fn post_visible_to_target_next_turn() {
         let store = temp_store().await;
@@ -538,7 +541,7 @@ mod tests {
             .await
             .unwrap();
 
-        // bob poste à @alice après t0.
+        // bob posts to @alice after t0.
         swarm
             .post(sid, "bob", "@alice", kind::BRIEF, "fais le travail A")
             .await
@@ -548,20 +551,20 @@ mod tests {
             .await
             .unwrap();
 
-        // alice lit ce qui lui est destiné (target @alice) + @all.
+        // alice reads what is addressed to her (target @alice) + @all.
         let for_alice = swarm.posts_for(sid, "@alice", 0).await.unwrap();
         let bodies: Vec<&str> = for_alice.iter().map(|p| p.body.as_str()).collect();
         assert!(bodies.contains(&"fais le travail A"));
         assert!(bodies.contains(&"info générale"));
 
-        // bob ne reçoit PAS le brief d'alice (pas de coordination implicite).
+        // bob does NOT receive alice's brief (no implicit coordination).
         let for_bob = swarm.posts_for(sid, "@bob", 0).await.unwrap();
         let bob_bodies: Vec<&str> = for_bob.iter().map(|p| p.body.as_str()).collect();
         assert!(!bob_bodies.contains(&"fais le travail A"));
         assert!(bob_bodies.contains(&"info générale"));
     }
 
-    /// Un membre tué libère ses locks (NX-051 / §9).
+    /// A killed member releases its locks (NX-051 / §9).
     #[tokio::test]
     async fn kill_member_releases_locks() {
         let store = temp_store().await;
@@ -590,7 +593,8 @@ mod tests {
         assert_eq!(alice.status, state::KILLED);
     }
 
-    /// Deux membres sur le même chemin → le second reçoit un conflit (-32903) (NX-056).
+    /// Two members on the same path → the second receives a conflict
+    /// (-32903) (NX-056).
     #[tokio::test]
     async fn lock_conflict_second_writer() {
         let store = temp_store().await;
@@ -612,14 +616,14 @@ mod tests {
         ));
         assert_eq!(CONFLICT_CODE, -32903);
 
-        // Le même propriétaire peut réacquérir (pas de conflit avec soi-même).
+        // The same owner can re-acquire (no conflict with itself).
         assert!(matches!(
             swarm.acquire_lock(sid, "src/x.rs", "a").await.unwrap(),
             LockAcquisition::Acquired
         ));
     }
 
-    /// Lock périmé (TTL) libéré au démarrage (NX-056).
+    /// Expired lock (TTL) released at startup (NX-056).
     #[tokio::test]
     async fn expired_lock_released_on_startup() {
         let store = temp_store().await;
@@ -631,7 +635,7 @@ mod tests {
             .await
             .unwrap();
 
-        // Lock avec TTL 1 ms → périmé après un court instant.
+        // Lock with TTL 1 ms → expired after a short while.
         store
             .acquire_lock(sid, "src/old.rs", "ghost", 1)
             .await
@@ -640,14 +644,14 @@ mod tests {
 
         let released = swarm.release_expired().await.unwrap();
         assert!(released >= 1);
-        // Le chemin est libre : un autre propriétaire peut l'acquérir.
+        // The path is free: another owner can acquire it.
         assert!(matches!(
             swarm.acquire_lock(sid, "src/old.rs", "c").await.unwrap(),
             LockAcquisition::Acquired
         ));
     }
 
-    /// Reprise : crash mid-turn → démarrage propre (NX-059).
+    /// Recovery: crash mid-turn → clean startup (NX-059).
     #[tokio::test]
     async fn recover_on_startup_after_crash() {
         let store = temp_store().await;
@@ -655,19 +659,20 @@ mod tests {
         let sid = "swarm-root";
         store.create_session(sid, "/tmp", "mock").await.unwrap();
 
-        // Simule un crash : un tour ouvert + un tool shell in_progress.
+        // Simulates a crash: an open turn + an in_progress shell tool.
         store.begin_turn("t1", sid).await.unwrap();
         store
             .record_tool_call("tc1", sid, "t1", 1, "execute", "in_progress", "{}", "shell")
             .await
             .unwrap();
 
-        // La session du test n'a pas de lease (cas canonique crash).
+        // The test session has no lease (canonical crash case).
         let report = swarm.recover_on_startup("owner-a").await.unwrap();
         assert_eq!(report.turns_closed, 1);
         assert_eq!(report.tool_calls_failed, 1);
 
-        // Le tour est fermé `cancelled`, le tool est `failed` « état incertain ».
+        // The turn is closed as `cancelled`, the tool is `failed`
+        // "uncertain state".
         assert_eq!(
             store.turn_stop_reason("t1").await.unwrap().as_deref(),
             Some("cancelled")
@@ -676,8 +681,8 @@ mod tests {
         assert!(calls.is_empty(), "0 tool-call pending après reprise");
     }
 
-    /// Reprise : une session dont un autre owner tient un lease valide n'est
-    /// jamais touchée (NX-FU-01).
+    /// Recovery: a session whose valid lease is held by another owner is
+    /// never touched (NX-FU-01).
     #[tokio::test]
     async fn recover_on_startup_skips_lease_held_by_other_owner() {
         let store = temp_store().await;
@@ -686,7 +691,7 @@ mod tests {
         store.create_session(sid, "/tmp", "mock").await.unwrap();
         store.begin_turn("t1", sid).await.unwrap();
 
-        // « b » tient un lease valide sur la session.
+        // "b" holds a valid lease on the session.
         store
             .acquire_lease(sid, "b", nexum_store::LEASE_TTL_MS, nexum_store::now_ms())
             .await
@@ -695,29 +700,29 @@ mod tests {
         let report = swarm.recover_on_startup("owner-a").await.unwrap();
         assert_eq!(report, RecoveryReport::default(), "rapport : {report:?}");
 
-        // Le tour reste ouvert : la session de « b » n'est pas reprise.
+        // The turn stays open: the session of "b" is not recovered.
         assert_eq!(
             store.in_progress_turns(sid).await.unwrap(),
             vec!["t1".to_string()]
         );
     }
 
-    /// Monitor : se réveille uniquement en cas de stall (gate M4).
+    /// Monitor: wakes up only in case of stall (gate M4).
     #[test]
     fn monitor_wakes_only_on_stall() {
         let window = 60_000i64;
         let now = 1_000_000i64;
-        // Tool in_progress → pas de réveil.
+        // Tool in_progress → no wake.
         assert!(!monitor_should_wake(1, Some(now - 1_000), now, window));
-        // Tour terminé il y a peu (dans la fenêtre) → pas de réveil.
+        // Turn ended recently (within the window) → no wake.
         assert!(!monitor_should_wake(0, Some(now - 1_000), now, window));
-        // Aucun tool, dernier tour hors fenêtre → stall → réveil.
+        // No tool, last turn outside the window → stall → wake.
         assert!(monitor_should_wake(0, Some(now - 120_000), now, window));
-        // Rien du tout → stall → réveil.
+        // Nothing at all → stall → wake.
         assert!(monitor_should_wake(0, None, now, window));
     }
 
-    /// Quota : un membre `quota_paused` bloque les appels au modèle (gate M4).
+    /// Quota: a `quota_paused` member blocks the model calls (gate M4).
     #[test]
     fn quota_paused_blocks_model() {
         assert!(member_model_blocked(state::QUOTA_PAUSED));
@@ -727,7 +732,7 @@ mod tests {
         assert!(!member_model_blocked(state::WAITING));
     }
 
-    /// Pause quota → notice au board (NX-055 / §7.4).
+    /// Quota pause → notice to the board (NX-055 / §7.4).
     #[tokio::test]
     async fn quota_pause_posts_board_notice() {
         let store = temp_store().await;
@@ -745,7 +750,8 @@ mod tests {
 
         swarm.pause_quota(sid, "a").await.unwrap();
 
-        // alice est quota_paused (bloque le modèle) et une notice est au board.
+        // alice is quota_paused (blocks the model) and a notice is on the
+        // board.
         let alice = swarm.members(sid).await.unwrap().pop().unwrap();
         assert_eq!(alice.status, state::QUOTA_PAUSED);
         assert!(member_model_blocked(&alice.status));
@@ -756,14 +762,15 @@ mod tests {
                 .any(|p| p.kind == kind::NOTICE && p.body.contains("alice"))
         );
 
-        // Reprene explicite (jamais auto) → active à nouveau.
+        // Explicit resumption (never auto) → active again.
         swarm.resume(sid, "a").await.unwrap();
         let alice = swarm.members(sid).await.unwrap().pop().unwrap();
         assert_eq!(alice.status, state::ACTIVE);
         assert!(!member_model_blocked(&alice.status));
     }
 
-    /// Doctor : détecte worktrees orphelines + locks périmés, ne supprime rien (NX-061).
+    /// Doctor: detects orphan worktrees + expired locks, deletes nothing
+    /// (NX-061).
     #[tokio::test]
     async fn doctor_reports_orphans_and_expired() {
         let store = temp_store().await;
@@ -771,7 +778,7 @@ mod tests {
         let sid = "swarm-root";
         store.create_session(sid, "/tmp", "mock").await.unwrap();
 
-        // Worktree orphelin (membre tué).
+        // Orphan worktree (killed member).
         swarm
             .create_member(sid, "a", "alice", role::WORKER, None)
             .await
@@ -782,7 +789,7 @@ mod tests {
             .unwrap();
         swarm.kill_member(sid, "a").await.unwrap();
 
-        // Lock périmé.
+        // Expired lock.
         store
             .acquire_lock(sid, "src/p.rs", "ghost", 1)
             .await
@@ -793,7 +800,7 @@ mod tests {
         assert!(!report.is_clean());
         assert!(report.orphan_worktrees.contains(&"wt-alice".to_string()));
         assert!(report.expired_locks.contains(&"src/p.rs".to_string()));
-        // Le doctor ne supprime rien : le worktree et le lock persistent.
+        // The doctor deletes nothing: the worktree and the lock persist.
         assert_eq!(swarm.worktrees(sid).await.unwrap().len(), 1);
     }
 }

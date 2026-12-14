@@ -1,12 +1,11 @@
-//! Backend `mock` scripté et déterministe (backlog NX-020).
+//! Scripted and deterministic `mock` backend (backlog NX-020).
 //!
-//! Chaque appel à [`ModelProvider::complete`] consomme une étape de script.
-//! Le mock sert les tests du moteur, les evals et le TCK : aucune latence,
-//! aucune aléa, des identifiants d'appel d'outils déterministes.
+//! Each call to [`ModelProvider::complete`] consumes one script step. The
+//! mock serves the engine tests, the evals and the TCK: no latency, no
+//! randomness, deterministic tool call identifiers.
 
 use super::{
     ModelError, ModelEvent, ModelInfo, ModelProvider, ModelRequest, ModelStream, ModelToolCall,
-    ToolSpec,
 };
 use futures::{StreamExt, stream};
 use serde_json::Value;
@@ -15,37 +14,37 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-/// Étape de script du mock.
+/// Script step of the mock.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScriptStep {
-    /// Réponse texte seule : le tour se termine.
+    /// Text-only response: the turn ends.
     Text(String),
-    /// Réponse demandant des outils : `(nom, arguments)` par appel.
+    /// Response requesting tools: `(name, arguments)` per call.
     ToolCalls(Vec<(String, Value)>),
-    /// Réponse mixte : texte + appels d'outils.
+    /// Mixed response: text + tool calls.
     Mixed {
-        /// Texte produit avant les appels.
+        /// Text produced before the calls.
         text: String,
-        /// Appels d'outils demandés.
+        /// Requested tool calls.
         calls: Vec<(String, Value)>,
     },
 }
 
-/// Provider scripté par une file d'étapes.
+/// Provider scripted by a queue of steps.
 #[derive(Debug)]
 pub struct MockProvider {
     steps: Arc<Mutex<VecDeque<ScriptStep>>>,
     info: ModelInfo,
-    /// Compteur d'appels d'outils (identifiants déterministes).
+    /// Tool call counter (deterministic identifiers).
     call_counter: Arc<Mutex<u32>>,
-    /// Seed des identifiants d'appels (P0-A) : `None` → format historique
-    /// `call-mock-{n}` ; `Some(s)` → `call-mock-{s:x}-{n}` (unicité
-    /// inter-instances partageant un même store).
+    /// Seed of the call identifiers (P0-A): `None` → historical format
+    /// `call-mock-{n}`; `Some(s)` → `call-mock-{s:x}-{n}` (uniqueness
+    /// between instances sharing the same store).
     call_id_seed: Option<u64>,
 }
 
 impl MockProvider {
-    /// Construit un mock qui rejoue `steps` dans l'ordre.
+    /// Builds a mock that replays `steps` in order.
     #[must_use]
     pub fn new(steps: Vec<ScriptStep>) -> Self {
         Self {
@@ -56,9 +55,9 @@ impl MockProvider {
         }
     }
 
-    /// Mock dont les identifiants d'appels d'outils sont `call-mock-{seed:x}-{n}` :
-    /// le seed (propre à l'instance) distingue les processus/instances partageant
-    /// un même store (P0-A). Stable pendant la vie du provider.
+    /// Mock whose tool call identifiers are `call-mock-{seed:x}-{n}`: the
+    /// seed (instance-specific) distinguishes the processes/instances
+    /// sharing the same store (P0-A). Stable during the provider's life.
     #[must_use]
     pub fn with_call_id_seed(steps: Vec<ScriptStep>, seed: u64) -> Self {
         Self {
@@ -69,14 +68,14 @@ impl MockProvider {
         }
     }
 
-    /// Utilise des capacités de modèle explicites.
+    /// Uses explicit model capabilities.
     #[must_use]
     pub fn with_info(mut self, info: ModelInfo) -> Self {
         self.info = info;
         self
     }
 
-    /// Nombre d'étapes restantes (tests de non-épuisement).
+    /// Number of remaining steps (non-exhaustion tests).
     #[must_use]
     pub fn remaining_steps(&self) -> usize {
         let Ok(guard) = self.steps.lock() else {
@@ -108,7 +107,6 @@ impl MockProvider {
     fn build_events(
         &self,
         step: ScriptStep,
-        tools: &[ToolSpec],
     ) -> Result<Vec<Result<ModelEvent, ModelError>>, ModelError> {
         let (text, calls): (String, Vec<(String, Value)>) = match step {
             ScriptStep::Text(t) => (t, Vec::new()),
@@ -116,12 +114,11 @@ impl MockProvider {
             ScriptStep::Mixed { text, calls } => (text, calls),
         };
 
-        // Les appels inconnus du registre sont laissés tels quels : le moteur
-        // les signale en erreur structurée (NX-025).
+        // Unknown tools are passed through as-is: the engine reports them as a
+        // structured error (NX-025).
         let tool_calls = calls
             .into_iter()
             .map(|(name, arguments)| {
-                let _ = tools; // les specs ne filtrent pas : le dispatch gère l'inconnu
                 let id = self.next_call_id()?;
                 Ok(ModelToolCall {
                     id,
@@ -131,21 +128,21 @@ impl MockProvider {
             })
             .collect::<Result<Vec<_>, ModelError>>()?;
 
-        // Le texte est émis par morceaux (streaming simulé, déterministe).
-        // La concaténation des morceaux reproduit exactement le texte :
-        // on coupe après un mot (l'espace restant en tête du reste). Les coupes
-        // respectent les frontières de caractères UTF-8 ; le reste final
-        // (< 32 octets) est émis en un seul morceau.
+        // The text is emitted in pieces (simulated streaming,
+        // deterministic). The concatenation of the pieces reproduces the
+        // text exactly: it cuts after a word (the space remaining at the
+        // head of the rest). The cuts respect UTF-8 character boundaries;
+        // the final remainder (< 32 bytes) is emitted in a single piece.
         let mut events = Vec::new();
         let mut rest = text.clone();
         while rest.len() >= 32 {
-            // Bordure de caractère ≤ 32 octets.
-            let mut bound = 32usize.min(rest.len());
+            // Character boundary ≤ 32 bytes.
+            let mut bound = 32;
             while bound > 0 && !rest.is_char_boundary(bound) {
                 bound -= 1;
             }
-            // Coupe avant le dernier espace des `bound` premiers octets
-            // (l'espace reste en tête du reste) ; sinon à `bound`.
+            // Cut before the last space of the first `bound` bytes (the
+            // space stays at the head of the rest); otherwise at `bound`.
             let mut cut = rest[..bound].rfind(' ').unwrap_or(bound);
             if cut == 0 {
                 cut = rest.chars().next().map_or(1, char::len_utf8);
@@ -188,7 +185,7 @@ impl ModelProvider for MockProvider {
     ) -> Pin<Box<dyn Future<Output = Result<ModelStream, ModelError>> + Send + 'a>> {
         Box::pin(async move {
             let step = self.next_step()?;
-            let events = self.build_events(step, request.tools)?;
+            let events = self.build_events(step)?;
             let stream: ModelStream = Box::pin(stream::iter(events).filter_map(move |event| {
                 let cancel = request.cancel.clone();
                 async move {
@@ -203,9 +200,9 @@ impl ModelProvider for MockProvider {
     }
 }
 
-/// Seed propre à l'instance : nanos système + compteur statique + pid
-/// (même pattern que `uuid_like()` des permissions). Deux appels consécutifs
-/// dans un même processus renvoient des seeds distincts (le compteur).
+/// Instance-specific seed: system nanos + static counter + pid (same
+/// pattern as the `uuid_like()` of the permissions). Two consecutive calls
+/// in the same process return distinct seeds (the counter).
 #[must_use]
 pub fn instance_seed() -> u64 {
     use std::hash::{Hash, Hasher};
@@ -314,7 +311,8 @@ mod tests {
         }
     }
 
-    /// Consomme le stream et renvoie les IDs des appels de la réponse `Final`.
+    /// Consumes the stream and returns the IDs of the calls of the `Final`
+    /// response.
     async fn tool_call_ids(provider: &MockProvider) -> Vec<String> {
         let msgs = [ChatMessage::text(MessageRole::User, "x")];
         let req = ModelRequest::new(&msgs, &[], 100);
@@ -328,8 +326,8 @@ mod tests {
         calls.into_iter().map(|c| c.id).collect()
     }
 
-    /// P0-A : deux instances seedées (mêmes scripts, seeds distincts) ont des
-    /// identifiants d'appels exacts et disjoints ; les compteurs repartent de 1.
+    /// P0-A: two seeded instances (same scripts, distinct seeds) have
+    /// exact and disjoint call identifiers; the counters restart from 1.
     #[tokio::test]
     async fn seeded_instances_have_disjoint_call_ids() {
         let script = || {
@@ -351,7 +349,7 @@ mod tests {
         assert_eq!(unique.len(), all.len(), "IDs attendus disjoints : {all:?}");
     }
 
-    /// Même seed → mêmes identifiants (déterminisme pour rejeu/débug).
+    /// Same seed → same identifiers (determinism for replay/debug).
     #[tokio::test]
     async fn same_seed_reproduces_same_ids() {
         let script = || {
@@ -370,7 +368,7 @@ mod tests {
         assert_eq!(ids1, ids2);
     }
 
-    /// Le seed d'instance est distinct à chaque appel (compteur statique).
+    /// The instance seed is distinct at each call (static counter).
     #[test]
     fn instance_seed_differs_between_calls() {
         assert_ne!(instance_seed(), instance_seed());

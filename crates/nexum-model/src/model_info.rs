@@ -1,26 +1,26 @@
-//! Métadonnées de modèle : fenêtre de contexte et sortie maximale (backlog NX-023).
+//! Model metadata: context window and maximum output (backlog NX-023).
 //!
-//! Source unique du mapping modèle → capacités, conformément à la règle 7
-//! (les seuils de compaction lisent ces valeurs dans `nexum-compact`).
+//! Single source of the model → capabilities mapping, in accordance with
+//! rule 7 (the compaction thresholds read these values in `nexum-compact`).
 
-/// Capacité d'un modèle de langue.
+/// Capability of a language model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelInfo {
-    /// Nom exact du modèle tel que servi par le provider.
+    /// Exact name of the model as served by the provider.
     pub name: String,
-    /// Taille de la fenêtre de contexte (tokens).
+    /// Context window size (tokens).
     pub context_window: u32,
-    /// Sortie maximale par complétion (tokens).
+    /// Maximum output per completion (tokens).
     pub max_output_tokens: u32,
 }
 
 impl ModelInfo {
-    /// Fenêtre par défaut pour un modèle inconnu (borne prudente).
+    /// Default window for an unknown model (cautious bound).
     const DEFAULT_WINDOW: u32 = 131_072;
-    /// Sortie maximale par défaut pour un modèle inconnu.
+    /// Default maximum output for an unknown model.
     const DEFAULT_MAX_OUTPUT: u32 = 8_192;
 
-    /// Recherche un modèle connu dans la table du §7.2.
+    /// Looks up a known model in the §7.2 table.
     #[must_use]
     pub fn known(name: &str) -> Option<Self> {
         const TABLE: &[(&str, u32, u32)] = &[
@@ -48,7 +48,7 @@ impl ModelInfo {
             })
     }
 
-    /// Capacités supposées pour un modèle non répertorié (borne prudente).
+    /// Assumed capabilities for an unlisted model (cautious bound).
     #[must_use]
     pub fn assumed(name: impl Into<String>) -> Self {
         Self {
@@ -58,13 +58,13 @@ impl ModelInfo {
         }
     }
 
-    /// Capacité connue, sinon supposée.
+    /// Known capability, otherwise assumed.
     #[must_use]
     pub fn for_model(name: &str) -> Self {
         Self::known(name).unwrap_or_else(|| Self::assumed(name))
     }
 
-    /// Borne la sortie demandée à la capacité du modèle.
+    /// Bounds the requested output to the model capability.
     #[must_use]
     pub fn clamp_max_output(&self, requested: u32) -> u32 {
         requested.min(self.max_output_tokens)

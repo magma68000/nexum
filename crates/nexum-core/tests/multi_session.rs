@@ -1,11 +1,11 @@
-//! P0-A : deux sessions sur un même store, un moteur, un mock partagé
-//! (non seedé) — les identifiants de messages et d'appels d'outils ne
-//! doivent pas collider entre sessions, et chaque historique reste isolé.
+//! P0-A: two sessions on the same store, one engine, one shared (unseeded)
+//! mock — message and tool call identifiers must not collide across
+//! sessions, and each history stays isolated.
 //!
-//! Ce fichier n'utilise que l'API pré-correction (`MockProvider::new`) :
-//! avant la correction, le tour de la seconde session échouait sur une
-//! collision de clé primaire (`m-1` déjà insérée par la première session) ;
-//! après correction, les deux tours aboutissent.
+//! This file uses only the pre-fix API (`MockProvider::new`): before the
+//! fix, the second session's turn failed on a primary key collision
+//! (`m-1` already inserted by the first session); after the fix, both
+//! turns succeed.
 
 use std::sync::Arc;
 
@@ -56,10 +56,10 @@ async fn run_turn(engine: &TurnEngine, cfg: &TurnConfig) -> (StopReason, Vec<Eng
     (reason, events)
 }
 
-/// Deux sessions hyphenées partageant un store et un mock partagé : deux
-/// tours séquentiels aboutissent, les IDs sont préfixés par la session, les
-/// historiques sont isolés, et l'union des IDs (messages + tool calls) est
-/// sans doublon.
+/// Two hyphenated sessions sharing a store and a shared mock: two
+/// sequential turns succeed, the IDs are prefixed by the session, the
+/// histories are isolated, and the union of IDs (messages + tool calls)
+/// has no duplicate.
 #[tokio::test]
 async fn two_sessions_same_store_two_turns_no_collision() {
     let dir = std::env::temp_dir().join(format!("nexum-multi-{}", std::process::id()));
@@ -79,8 +79,8 @@ async fn two_sessions_same_store_two_turns_no_collision() {
             .unwrap();
     }
 
-    // Un mock partagé : le compteur d'appels d'outils est commun aux deux
-    // sessions (s1 → `call-mock-1`, s2 → `call-mock-2`).
+    // A shared mock: the tool call counter is common to both sessions
+    // (s1 → `call-mock-1`, s2 → `call-mock-2`).
     let read_a = || {
         ScriptStep::ToolCalls(vec![(
             "fs".to_owned(),
@@ -117,9 +117,9 @@ async fn two_sessions_same_store_two_turns_no_collision() {
         Some("end_turn")
     );
 
-    // Chaque session : user, assistant (appel d'outil), tool, assistant.
-    // L'appel d'outil occupe un `seq` intermédiaire du compteur partagé →
-    // les messages sont aux seq 1, 2, 4, 5.
+    // Each session: user, assistant (tool call), tool, assistant.
+    // The tool call occupies an intermediate `seq` of the shared counter →
+    // the messages are at seq 1, 2, 4, 5.
     let m1 = store.load_messages(s1).await.unwrap();
     assert_eq!(m1.len(), 4, "historique de s1 : {m1:?}");
     assert_eq!(
@@ -147,7 +147,7 @@ async fn two_sessions_same_store_two_turns_no_collision() {
         ]
     );
 
-    // Contenus isolés : chaque session ne porte que son propre échange.
+    // Isolated contents: each session carries only its own exchange.
     let c1: Vec<&str> = m1.iter().map(|m| m.content.as_str()).collect();
     let c2: Vec<&str> = m2.iter().map(|m| m.content.as_str()).collect();
     assert!(c1.iter().any(|c| *c == "tour s1"));
@@ -167,8 +167,8 @@ async fn two_sessions_same_store_two_turns_no_collision() {
         "contenus de s1 dans s2 : {c2:?}"
     );
 
-    // Appels d'outils : une ligne par session, `completed`, et des IDs
-    // disjoints (compteur commun au mock partagé).
+    // Tool calls: one row per session, `completed`, and disjoint IDs
+    // (counter common to the shared mock).
     let tc1 = store.load_tool_calls(s1).await.unwrap();
     assert_eq!(tc1.len(), 1, "appels de s1 : {tc1:?}");
     assert_eq!(tc1[0].id, "call-mock-1");
@@ -178,7 +178,7 @@ async fn two_sessions_same_store_two_turns_no_collision() {
     assert_eq!(tc2[0].id, "call-mock-2");
     assert_eq!(tc2[0].status, "completed");
 
-    // Union des IDs (messages + tool calls, deux sessions) : sans doublon.
+    // Union of IDs (messages + tool calls, two sessions): no duplicate.
     let mut all_ids: Vec<&str> = m1.iter().chain(&m2).map(|m| m.id.as_str()).collect();
     all_ids.extend(tc1.iter().chain(&tc2).map(|t| t.id.as_str()));
     let unique: std::collections::HashSet<&str> = all_ids.iter().copied().collect();

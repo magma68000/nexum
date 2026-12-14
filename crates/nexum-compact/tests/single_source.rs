@@ -1,12 +1,12 @@
-//! NX-046 (règle 7) : les constantes de seuils sont définies **uniquement**
-//! dans `nexum-compact`. Le test balaie le reste du workspace et refuse
-//! toute redéfinition (`const <NOM>`).
+//! NX-046 (rule 7): the threshold constants are defined **only** in
+//! `nexum-compact`. The test sweeps the rest of the workspace and rejects
+//! any redefinition (`const <NAME>`).
 
 use std::path::Path;
 
 use nexum_compact as _;
 
-/// Les 7 constantes du §7.3 — noms canoniques.
+/// The 7 constants of §7.3 — canonical names.
 const CONSTANT_NAMES: [&str; 7] = [
     "SUMMARY_RESERVE",
     "AUTOCOMPACT_BUF",
@@ -46,13 +46,13 @@ fn threshold_constants_are_defined_only_in_nexum_compact() {
             None => return,
         };
         if rel.starts_with("crates/nexum-compact/") {
-            return; // la source unique est exemptée
+            return; // the single source is exempt
         }
         let Ok(text) = std::fs::read_to_string(path) else {
             return;
         };
         for name in CONSTANT_NAMES {
-            // Redéfinition : « const NAME » (pas l'usage « use/::NAME »).
+            // Redefinition: "const NAME" (not the "use/::NAME" usage).
             if text.contains(&format!("const {name}")) {
                 offenders.push(format!("{rel} : {name}"));
             }

@@ -1,9 +1,9 @@
-//! Boucle événementielle de la TUI (backlog NX-117) : terminal, clavier,
-//! moteur, store et permissions.
+//! TUI event loop (backlog NX-117): terminal, keyboard,
+//! engine, store, permissions.
 //!
-//! Deux files convergent vers le réducteur : les touches (fil dédié qui lit
-//! crossterm en bloquant) et les actions du moteur (pont d'événements du
-//! tour, permissions).
+//! Two queues converge on the reducer: key presses (a dedicated thread
+//! reading crossterm in blocking mode) and the engine's actions (the
+//! turn's event bridge, permissions).
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -17,8 +17,9 @@ use std::time::{Duration, Instant};
 
 use nexum_core::{
     Budgets, DEFAULT_PCT, EngineError, EngineEvent, LEASE_HEARTBEAT_MS, LeaseAcquisition,
-    ModelProvider, PermissionAsk, PermissionDecision, PermissionGate, Registry, StopReason, Store,
-    ToolCall, TurnConfig, TurnEngine, context_block, lease_heartbeat, lease_ttl_ms, now_ms,
+    ModelProvider, PermissionAsk, PermissionDecision, PermissionGate, Registry, SYSTEM_PROMPT,
+    StopReason, Store, ToolCall, TurnConfig, TurnEngine, context_block, lease_heartbeat,
+    lease_ttl_ms, now_ms,
 };
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -35,26 +36,24 @@ use crate::render::draw;
 use crate::state::{Action, AppState, Command, Overlay, TurnPhase, reduce};
 use crate::theme::Theme;
 
-/// Fréquence de réveil de la boucle quand rien ne se passe.
+/// Loop wake-up frequency when nothing happens.
 const TICK: Duration = Duration::from_millis(250);
-/// Durée d'affichage d'un message éphémère.
+/// Display duration of a transient message.
 const NOTICE_LIFETIME: Duration = Duration::from_secs(4);
-/// Fenêtre pendant laquelle un deuxième Ctrl+C quitte.
+/// Window in which a second Ctrl+C quits.
 const DOUBLE_CTRL_C: Duration = Duration::from_millis(1500);
-/// Attente maximale de l'arrêt propre du tour à la sortie.
+/// Maximum wait for the clean turn shutdown on exit.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Sortie d'un traitement : continuer, ou quitter.
+/// Outcome of a dispatch: continue, or quit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Flow {
-    /// Rester dans la boucle.
     Continue,
-    /// Quitter l'application.
     Break,
 }
 
-/// Voie de permission de la TUI : publie la demande sur le canal d'actions
-/// (panneau `y`/`n`) et attend la décision de l'utilisateur.
+/// TUI permission path: publishes the request on the action channel
+/// (the `y`/`n` panel) and waits for the user's decision.
 pub struct TuiAsk {
     tx: mpsc::UnboundedSender<Action>,
     seq: AtomicU64,
@@ -62,7 +61,7 @@ pub struct TuiAsk {
 }
 
 impl TuiAsk {
-    /// Construit la voie ; `tx` est le canal d'actions de la boucle.
+    /// Builds the path; `tx` is the loop's action channel.
     #[must_use]
     pub fn new(tx: mpsc::UnboundedSender<Action>) -> Self {
         Self {
@@ -72,25 +71,25 @@ impl TuiAsk {
         }
     }
 
-    /// Transmet `decision` à la demande de séquence `seq`.
+    /// Forwards `decision` to the request with sequence `seq`.
     pub fn resolve(&self, seq: u64, decision: PermissionDecision) {
         if let Some(sender) = self.lock().remove(&seq) {
             let _ = sender.send(decision);
         }
     }
 
-    /// Résout **toutes** les demandes vivantes par un refus. La table est la
-    /// source de vérité des demandes vivantes : l'appeler sur tout chemin de
-    /// sortie du tour (fin, annulation, drain, quit) garantit qu'aucun
-    /// oneshot ne reste suspendu à jamais (C1).
+    /// Resolves **all** live requests with a denial. The table is the
+    /// source of truth for live requests: calling it on every exit path of
+    /// the turn (end, cancel, drain, quit) guarantees that no oneshot
+    /// remains pending forever (C1).
     pub fn deny_all_pending(&self) {
         for (_, sender) in self.lock().drain() {
             let _ = sender.send(PermissionDecision::Deny);
         }
     }
 
-    /// Table des demandes en attente (verrou récupéré même si empoisonné ;
-    /// le poison est tracé par [`unpoison`]).
+    /// Table of pending requests (guard recovered even if poisoned;
+    /// the poison is traced by [`unpoison`]).
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u64, oneshot::Sender<PermissionDecision>>> {
         self.pending.lock().unwrap_or_else(unpoison)
     }
@@ -104,9 +103,10 @@ impl PermissionAsk for TuiAsk {
         target: &'s str,
     ) -> Pin<Box<dyn Future<Output = PermissionDecision> + Send + 's>> {
         let (sender, receiver) = oneshot::channel();
-        // Le verrou est tenu sur l'insertion ET la publication : l'ordre des
-        // seq sur le canal d'actions est l'ordre des seq dans la table
-        // (l'affichage suit la table). Unbounded send ne bloque jamais.
+        // The guard is held across the insertion AND the publication: the
+        // order of the seqs on the action channel is the order of the seqs
+        // in the table (the display follows the table). Unbounded send
+        // never blocks.
         let mut pending = self.lock();
         let seq = self.seq.fetch_add(1, Ordering::Relaxed);
         pending.insert(seq, sender);
@@ -116,7 +116,7 @@ impl PermissionAsk for TuiAsk {
             title: call.title.clone(),
             target: format!("{scope} · {target}"),
         };
-        // Boucle disparue : personne ne répondra, on refuse tout de suite.
+        // Loop is gone: nobody will answer, so deny right away.
         if self.tx.send(asked).is_err() {
             pending.remove(&seq);
             return Box::pin(async move { PermissionDecision::Deny });
@@ -126,7 +126,7 @@ impl PermissionAsk for TuiAsk {
     }
 }
 
-/// Réponse automatique aux permissions (mode `--allow` des tests et evals).
+/// Automatic answer to permissions (tests and evals `--allow` mode).
 struct AlwaysAllow;
 
 impl PermissionAsk for AlwaysAllow {
@@ -140,11 +140,11 @@ impl PermissionAsk for AlwaysAllow {
     }
 }
 
-/// Écran alternatif et mode brut, rendus au terminal à la sortie.
+/// Alternate screen and raw mode, restored to the terminal on exit.
 struct TerminalGuard;
 
 impl TerminalGuard {
-    /// Passe le terminal en mode brut et en écran alternatif.
+    /// Puts the terminal in raw mode and on the alternate screen.
     fn enter() -> Result<Self, String> {
         enable_raw_mode()
             .map_err(|e| format!("la TUI requiert un terminal interactif (mode brut : {e})"))?;
@@ -163,7 +163,7 @@ impl Drop for TerminalGuard {
     }
 }
 
-/// Application TUI prête à démarrer.
+/// TUI application ready to start.
 pub struct Tui {
     store: Store,
     provider: Arc<dyn ModelProvider>,
@@ -173,14 +173,14 @@ pub struct Tui {
     budgets: Budgets,
     theme: Theme,
     allow: bool,
-    /// Identité du processus (lease de session, NX-FU-01) ; `None` = pas de
+    /// Identity of the process (session lease, NX-FU-01); `None` = no
     /// lease (tests, compat).
     owner: Option<String>,
 }
 
 impl Tui {
-    /// Construit l'application sur un store, un provider et un registre
-    /// d'outils existants.
+    /// Builds the application on top of an existing store, provider and
+    /// tool registry.
     #[must_use]
     pub fn new(
         store: Store,
@@ -202,37 +202,30 @@ impl Tui {
         }
     }
 
-    /// Plafonds de chaque tour (défaut : [`Budgets::default`]).
-    #[must_use]
-    pub fn with_budgets(mut self, budgets: Budgets) -> Self {
-        self.budgets = budgets;
-        self
-    }
-
-    /// Thème initial (défaut : [`Theme::Dark`]).
+    /// Initial theme (default: [`Theme::Dark`]).
     #[must_use]
     pub fn with_theme(mut self, theme: Theme) -> Self {
         self.theme = theme;
         self
     }
 
-    /// Autorise automatiquement les permissions (mode `--allow`).
+    /// Automatically allows permissions (`--allow` mode).
     #[must_use]
     pub fn with_allow(mut self, allow: bool) -> Self {
         self.allow = allow;
         self
     }
 
-    /// Identité du processus qui détient les sessions (lease, NX-FU-01) : la
-    /// session est acquise avant le passage en mode brut, renouvelée par un
-    /// heartbeat et libérée à la sortie.
+    /// Identity of the process holding the sessions (lease, NX-FU-01): the
+    /// session is acquired before the switch to raw mode, renewed by a
+    /// heartbeat and released on exit.
     #[must_use]
     pub fn with_owner(mut self, owner: String) -> Self {
         self.owner = Some(owner);
         self
     }
 
-    /// Démarre la TUI ; rend la main quand l'utilisateur quitte.
+    /// Starts the TUI; returns control when the user quits.
     pub async fn run(self) -> Result<ExitCode, String> {
         let (tx, mut rx) = mpsc::unbounded_channel::<Action>();
         let (key_tx, mut keys) = mpsc::unbounded_channel::<KeyEvent>();
@@ -244,9 +237,9 @@ impl Tui {
             tui_ask.clone()
         };
         let session = new_session(&self.store, &self.model, &self.cwd).await?;
-        // NX-FU-01 : la session est détenue sous lease AVANT le passage en
-        // mode brut (un échec d'acquisition ne doit jamais laisser le
-        // terminal en raw mode).
+        // NX-FU-01: the session is held under lease BEFORE the switch to
+        // raw mode (an acquisition failure must never leave the terminal
+        // in raw mode).
         let (current_session, owner) = match self.owner.as_deref() {
             None => (Arc::new(Mutex::new(session.clone())), None),
             Some(owner) => {
@@ -276,8 +269,8 @@ impl Tui {
             ask,
         ));
 
-        // NX-FU-01 : sur tout chemin de sortie post-acquisition, le lease est
-        // libéré (les échecs terminal ci-dessous y compris).
+        // NX-FU-01: on every post-acquisition exit path, the lease is
+        // released (the terminal failures below included).
         let guard = match TerminalGuard::enter() {
             Ok(guard) => guard,
             Err(e) => {
@@ -295,11 +288,12 @@ impl Tui {
         };
 
         let state = AppState::new(self.model.clone(), self.theme);
-        // Heartbeat de renouvellement du lease (NX-FU-01), avant la boucle.
+        // Lease renewal heartbeat (NX-FU-01), before the loop.
         let hb = if let Some(owner) = owner.as_ref() {
             let current = Arc::clone(&current_session);
-            // C38-tui : garde récupérée même empoisonnée ; sid vide → liste
-            // vide (rien n'est renouvelé ce tick plutôt qu'un renew sur `""`).
+            // C38-tui: guard recovered even if poisoned; empty sid → empty
+            // list (nothing gets renewed on this tick rather than a renew
+            // on `""`).
             let collect = Arc::new(move || renew_target(&current).into_iter().collect::<Vec<_>>());
             let ttl = lease_ttl_ms();
             let interval = std::cmp::min(LEASE_HEARTBEAT_MS, ttl / 3);
@@ -310,7 +304,7 @@ impl Tui {
                     collect,
                     interval,
                     ttl,
-                    // Horloge réelle : l'injection n'est utile qu'aux tests du store (C6).
+                    // Real clock: the injection is only useful to the store's tests (C6).
                     Arc::new(now_ms as fn() -> i64),
                 )
                 .await,
@@ -337,15 +331,15 @@ impl Tui {
         let stop = spawn_keys(key_tx);
         let code = app.event_loop(&mut term, &mut rx, &mut keys).await;
         stop.store(true, Ordering::Relaxed);
-        // NX-FU-01 : sortie (le tour en cours a été annulé et drainé dans
-        // `event_loop`) → stop du heartbeat + libération du lease.
+        // NX-FU-01: exit (the running turn was cancelled and drained in
+        // `event_loop`) → stop the heartbeat + release the lease.
         if let Some(hb) = hb {
             hb.abort();
         }
         if let Some(owner) = &app.owner {
-            // C38-tui : garde récupérée même empoisonnée ; sid vide → skip
-            // (invariant : jamais de release avec un identifiant vide, qui
-            // ne ferait rien et laisserait fuir le lease jusqu'au TTL).
+            // C38-tui: guard recovered even if poisoned; empty sid → skip
+            // (invariant: never release with an empty identifier, which
+            // would do nothing and let the lease leak until the TTL).
             if let Some(sid) = renew_target(&app.current_session) {
                 let _ = app.store.release_lease(&sid, owner).await;
             }
@@ -356,8 +350,8 @@ impl Tui {
         Ok(code)
     }
 
-    /// NX-FU-01 : libère le lease de la session (best effort, chemins
-    /// d'erreur avant la boucle).
+    /// NX-FU-01: releases the session lease (best effort, error paths
+    /// before the loop).
     async fn release_lease(store: &Store, owner: &Option<String>, session: &str) {
         if let Some(owner) = owner {
             let _ = store.release_lease(session, owner).await;
@@ -365,7 +359,7 @@ impl Tui {
     }
 }
 
-/// État vivant de la boucle : le réducteur, le moteur et ce qui les relie.
+/// Living state of the loop: the reducer, the engine and what ties them together.
 struct App {
     store: Store,
     engine: Arc<TurnEngine>,
@@ -379,15 +373,15 @@ struct App {
     cancel: Option<CancellationToken>,
     notice_at: Option<Instant>,
     last_ctrl_c: Option<Instant>,
-    /// Identité du processus (lease, NX-FU-01) ; `None` = pas de lease.
+    /// Identity of the process (lease, NX-FU-01); `None` = no lease.
     owner: Option<String>,
-    /// Session courante partagée avec le heartbeat (suit les `/clear`).
+    /// Current session shared with the heartbeat (follows `/clear`).
     current_session: Arc<Mutex<String>>,
 }
 
 impl App {
-    /// Boucle principale : dessine quand l'état change, traite les touches et
-    /// les actions, expire les messages éphémères.
+    /// Main loop: draws when the state changes, handles keys and actions,
+    /// expires transient messages.
     async fn event_loop(
         &mut self,
         term: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
@@ -413,8 +407,8 @@ impl App {
                     dirty = true;
                 }
                 key = keys.recv() => {
-                    // Fil clavier arrêté (entrée du terminal fermée) : comme un
-                    // EOF sur le REPL, on quitte.
+                    // Keyboard thread stopped (terminal input closed): like an
+                    // EOF on the REPL, quit.
                     let Some(key) = key else {
                         break ExitCode::SUCCESS;
                     };
@@ -430,13 +424,11 @@ impl App {
                 }
             }
         };
-        // Un tour en cours (ou des demandes en vol) : tout est refusé et
-        // annulé, puis le moteur a le temps d'écrire les statuts finaux.
+        // A turn in progress (or requests in flight): everything is denied
+        // and cancelled, then the engine is given time to write the final
+        // statuses.
         if self.state.turn == TurnPhase::Running || !self.state.pending_perms.is_empty() {
-            self.ask.deny_all_pending();
-            if let Some(cancel) = &self.cancel {
-                cancel.cancel();
-            }
+            self.interrupt_turn();
             let drain = async {
                 while let Some(action) = rx.recv().await {
                     if matches!(action, Action::TurnFinished { .. } | Action::LeaseLost) {
@@ -449,7 +441,7 @@ impl App {
         code
     }
 
-    /// Une touche : gère le double Ctrl+C, puis traduit et applique.
+    /// A key: handles the double Ctrl+C, then translates and applies.
     async fn on_key(&mut self, key: KeyEvent) -> Flow {
         let Some(action) = map_key(&self.state, key) else {
             return Flow::Continue;
@@ -470,52 +462,39 @@ impl App {
         self.dispatch(action).await
     }
 
-    /// Applique une action au réducteur et exécute la commande renvoyée.
+    /// Applies an action to the reducer and runs the returned command.
     async fn dispatch(&mut self, action: Action) -> Flow {
-        // Pass de réparation (C1) : des demandes publiées « en vol » peuvent
-        // arriver après un deny-all initial (annulation, drain). Tout signal
-        // d'arrêt du tour repasse un deny-all — les oneshots correspondants
-        // sont résolus en refus et ne suspendent plus le moteur.
+        // Repair pass (C1): requests published "in flight" may arrive
+        // after an initial deny-all (cancel, drain). Any turn-stop signal
+        // re-runs a deny-all — the corresponding oneshots are resolved as
+        // denials and no longer suspend the engine.
         if matches!(action, Action::TurnFinished { .. } | Action::LeaseLost) {
             self.ask.deny_all_pending();
         }
         let command = reduce(&mut self.state, action);
-        // L'armement est inconditionnel : des actions sans commande posent
-        // une notice (Notice, ContextWarning, CtrlCIdle) qui doit expirer
-        // elle aussi — sans cela, elle resterait affichée indéfiniment.
+        // The arming is unconditional: actions without a command still post
+        // a notice (Notice, ContextWarning, CtrlCIdle) which must expire
+        // as well — otherwise it would remain displayed indefinitely.
         self.arm_notice();
         let Some(command) = command else {
             return Flow::Continue;
         };
         match command {
             Command::StartTurn(text) => self.start_turn(text),
-            Command::CancelTurn => {
-                if let Some(cancel) = &self.cancel {
-                    cancel.cancel();
-                }
-                // L'annulation est un chemin de sortie du tour : aucune
-                // demande vivante ne doit y survivre (no-op si la file était
-                // déjà vide dans le réducteur).
-                self.ask.deny_all_pending();
-            }
+            Command::CancelTurn => self.interrupt_turn(),
             Command::PermRespond { seq, decision } => self.ask.resolve(seq, decision),
-            Command::PermDenyAll => {
-                // Venu du réducteur (annulation avec demandes affichées) :
-                // refuser toutes les demandes ET interrompre le tour.
-                self.ask.deny_all_pending();
-                if let Some(cancel) = &self.cancel {
-                    cancel.cancel();
-                }
-            }
+            // Coming from the reducer (cancel with displayed requests):
+            // deny all the requests AND interrupt the turn.
+            Command::PermDenyAll => self.interrupt_turn(),
             Command::CreateSession => {
                 let old = self.session.clone();
                 match new_session(&self.store, &self.model, &self.cwd).await {
                     Ok(session) => match self.owner.as_deref() {
                         Some(owner) => {
-                            // NX-FU-01 : acquérir le nouveau AVANT de libérer
-                            // l'ancien ; à l'échec, conserver l'ancienne
-                            // session (jamais de demi-état sans lease). Les
-                            // mises à jour d'état ne se font qu'au succès.
+                            // NX-FU-01: acquire the new one BEFORE releasing
+                            // the old one; on failure, keep the old
+                            // session (never a half-state without lease).
+                            // State updates only happen on success.
                             let ttl = lease_ttl_ms();
                             match switch_session_lease(
                                 &self.store,
@@ -529,12 +508,12 @@ impl App {
                             {
                                 Ok(true) => {
                                     self.session = session;
-                                    // C38-tui : garde récupérée même
-                                    // empoisonnée — un échec silencieux ici
-                                    // ferait renouveler le MAUVAIS lease.
+                                    // C38-tui: guard recovered even if
+                                    // poisoned — a silent failure here
+                                    // would renew the WRONG lease.
                                     set_current(&self.current_session, self.session.clone());
-                                    // Session re-créée sous lease : un éventuel
-                                    // drapeau de perte est purgé (C26).
+                                    // Session re-created under lease: any
+                                    // lost flag is purged (C26).
                                     reduce(&mut self.state, Action::ClearLeaseLost);
                                     self.note("nouvelle conversation");
                                 }
@@ -546,8 +525,8 @@ impl App {
                         }
                         None => {
                             self.session = session;
-                            // Même sans lease, la session est re-créée : le
-                            // drapeau de perte est purgé (C26).
+                            // Even without a lease, the session is re-created:
+                            // the lost flag is purged (C26).
                             reduce(&mut self.state, Action::ClearLeaseLost);
                             self.note("nouvelle conversation");
                         }
@@ -559,16 +538,16 @@ impl App {
             Command::ShowUsage => self.show_usage().await,
             Command::ExitApp => return Flow::Break,
         }
-        // Les commandes posent aussi des notices pendant leur exécution
-        // (ex. `note("nouvelle conversation")` de la création de session) :
-        // elles sont armées au même titre.
+        // Commands also post notices during their execution
+        // (e.g. `note("nouvelle conversation")` from session creation):
+        // they are armed the same way.
         self.arm_notice();
         Flow::Continue
     }
 
-    /// Arme ou désarme le minuteur d'expiration de la notice courante : toute
-    /// notice affichée repart avec son propre délai, une notice déjà armée
-    /// n'est pas re-datée.
+    /// Arms or disarms the expiry timer of the current notice: any displayed
+    /// notice restarts with its own delay, an already armed notice is not
+    /// re-dated.
     fn arm_notice(&mut self) {
         if self.state.notice.is_none() {
             self.notice_at = None;
@@ -577,12 +556,11 @@ impl App {
         }
     }
 
-    /// Affiche un message éphémère.
     fn note(&mut self, text: impl Into<String>) {
         reduce(&mut self.state, Action::Notice(text.into()));
     }
 
-    /// Efface le message éphémère périmé ; `true` si l'écran a changé.
+    /// Clears the expired transient message; `true` if the screen changed.
     fn expire_notice(&mut self) -> bool {
         let expired = self
             .notice_at
@@ -594,14 +572,25 @@ impl App {
         expired
     }
 
-    /// Lance un tour : le pont d'événements et le tour lui-même tournent en
-    /// tâches ; la fin de tour remonte par le canal d'actions.
+    /// Turn exit path: denies every live permission request (no-op if the
+    /// table is already empty) and cancels the turn token. The two
+    /// operations commute (independent state); a request published in
+    /// flight is covered by the repair pass in [`App::dispatch`].
+    fn interrupt_turn(&mut self) {
+        self.ask.deny_all_pending();
+        if let Some(cancel) = &self.cancel {
+            cancel.cancel();
+        }
+    }
+
+    /// Starts a turn: the event bridge and the turn itself run as tasks;
+    /// the turn's end comes back through the action channel.
     fn start_turn(&mut self, text: String) {
         reduce(&mut self.state, Action::TurnStarted);
         let cfg = TurnConfig {
             session_id: self.session.clone(),
             turn_id: format!("t-{}", uuid::Uuid::new_v4().simple()),
-            system_prompt: crate::SYSTEM_PROMPT.to_owned(),
+            system_prompt: SYSTEM_PROMPT.to_owned(),
             model: self.model.clone(),
             cwd: self.cwd.clone(),
             budgets: self.budgets,
@@ -634,7 +623,7 @@ impl App {
                     }
                 }
             }
-            // Événements déjà émis au moment où le tour s'est terminé.
+            // Events already emitted at the time the turn finished.
             while let Ok(event) = events_rx.try_recv() {
                 if tx.send(to_action(event)).is_err() {
                     return;
@@ -645,8 +634,8 @@ impl App {
                 None => turn.await,
             };
             let action = match outcome {
-                // Panique/arrêt de la tâche : fin générique (comportement
-                // existant), le cas moteur est traduit par `outcome_to_action`.
+                // Task panic/stop: generic end (existing behavior), the
+                // engine case is translated by `outcome_to_action`.
                 Ok(inner) => outcome_to_action(inner),
                 Err(e) => Action::TurnFinished {
                     detail: format!("[erreur interne : {e}]"),
@@ -657,7 +646,7 @@ impl App {
         self.cancel = Some(cancel);
     }
 
-    /// Écran `/context` : bloc injecté au modèle, puis budget.
+    /// `/context` screen: block injected to the model, then budget.
     async fn show_context(&mut self) {
         let mut lines: Vec<String> = Vec::new();
         match context_block(&self.store, &self.cwd).await {
@@ -672,7 +661,7 @@ impl App {
         reduce(&mut self.state, Action::OpenOverlay(overlay));
     }
 
-    /// Écran `/usage` : modèle, budgets, consommation.
+    /// `/usage` screen: model, budgets, consumption.
     async fn show_usage(&mut self) {
         let mut lines = vec![format!("modèle : {}", self.model)];
         lines.push(self.budget_line().await);
@@ -688,7 +677,7 @@ impl App {
         reduce(&mut self.state, Action::OpenOverlay(overlay));
     }
 
-    /// Ligne de budget de la session courante.
+    /// Budget line of the current session.
     async fn budget_line(&self) -> String {
         match self.store.load_budget(&self.session).await {
             Ok(Some(budget)) => format!(
@@ -701,7 +690,6 @@ impl App {
     }
 }
 
-/// Crée une session dans le store et renvoie son identifiant.
 async fn new_session(store: &Store, model: &str, cwd: &Path) -> Result<String, String> {
     let id = format!("s-{}", uuid::Uuid::new_v4().simple());
     store
@@ -711,13 +699,13 @@ async fn new_session(store: &Store, model: &str, cwd: &Path) -> Result<String, S
     Ok(id)
 }
 
-/// NX-FU-01 : bascule de lease pour `/clear` — acquiert le lease de la
-/// nouvelle session **avant** de libérer celui de l'ancienne, pour qu'un
-/// échec ne laisse jamais le processus sans lease. Renvoie `Ok(true)` après
-/// une bascule réussie (libération de l'ancien best-effort : jamais
-/// bloquante — le TTL purge toute ligne orpheline), `Ok(false)` si le nouveau
-/// lease est détenu par un autre processus, `Err` si l'acquisition échoue.
-/// Dans les deux cas d'échec, l'ancien lease n'est pas touché.
+/// NX-FU-01: lease switch for `/clear` — acquires the lease of the new
+/// session **before** releasing the old one's, so that a failure never
+/// leaves the process without a lease. Returns `Ok(true)` after a
+/// successful switch (the old release is best-effort: never blocking —
+/// the TTL purges any orphan row), `Ok(false)` if the new lease is held by
+/// another process, `Err` if the acquisition fails. In both failure cases,
+/// the old lease is untouched.
 async fn switch_session_lease(
     store: &Store,
     old: &str,
@@ -728,10 +716,10 @@ async fn switch_session_lease(
 ) -> Result<bool, String> {
     match store.acquire_lease(new, owner, ttl, now).await {
         Ok(LeaseAcquisition::Acquired) => {
-            // Libération best-effort : un refus (0 ligne : déjà repris ou
-            // supprimé) ou une erreur store est journalisé sur stderr (hors
-            // écran alternatif, la TUI n'a pas de sous-système de log) mais
-            // ne fait jamais échouer la bascule.
+            // Best-effort release: a refusal (0 rows: already retaken or
+            // deleted) or a store error is logged on stderr (outside the
+            // alternate screen, the TUI has no logging subsystem) but
+            // never fails the switch.
             match store.release_lease(old, owner).await {
                 Ok(true) => {}
                 Ok(false) => eprintln!("lease : ancienne session déjà libérée ou reprise ({old})"),
@@ -744,18 +732,18 @@ async fn switch_session_lease(
     }
 }
 
-/// C38-tui : récupération d'un verrou empoisonné (`PoisonError::into_inner`),
-/// avec trace du poison — qui reste un signal de bug.
+/// C38-tui: recovery of a poisoned lock (`PoisonError::into_inner`), with
+/// a trace of the poison — which remains a signal of a bug.
 ///
-/// Un poison signifie qu'un détenteur a paniqué en tenant le verrou ; la
-/// donnée protégée ici (table des demandes en attente, identifiant de session
-/// courant) est structurellement auto-valide — un `String` ou une table
-/// `seq → oneshot` n'a aucun invariant à rétablir — donc la récupération est
-/// le choix correct : propager une erreur ou abandonner transformerait une
-/// panique d'un fil en panne durable de la boucle sans rien gagner. Une
-/// erreur explicite ne se justifie que pour un état qui peut rester
-/// incohérent après la panique (invariants croisés, transaction en cours) —
-/// pas le cas ici.
+/// A poison means that a holder panicked while holding the lock; the
+/// protected data here (table of pending requests, current session
+/// identifier) is structurally self-validating — a `String` or a
+/// `seq → oneshot` table has no invariant to restore — so recovery is the
+/// right choice: propagating an error or giving up would turn a thread's
+/// panic into a persistent stall of the loop without gaining anything. An
+/// explicit error is only justified for a state that can remain
+/// inconsistent after the panic (crossed invariants, transaction in
+/// progress) — not the case here.
 fn unpoison<T>(
     poison: std::sync::PoisonError<std::sync::MutexGuard<'_, T>>,
 ) -> std::sync::MutexGuard<'_, T> {
@@ -763,18 +751,18 @@ fn unpoison<T>(
     poison.into_inner()
 }
 
-/// Session courante partagée avec le heartbeat, lue sous verrou (C38-tui) :
-/// garde récupérée même empoisonnée ([`unpoison`]).
+/// Current session shared with the heartbeat, read under the lock (C38-tui):
+/// guard recovered even if poisoned ([`unpoison`]).
 fn lock_current(cur: &Mutex<String>) -> String {
     cur.lock().unwrap_or_else(unpoison).clone()
 }
 
-/// Cible du renew (heartbeat) ou du release (sortie), C38-tui : `None` si
-/// l'identifiant récupéré est vide — invariant : ne JAMAIS envoyer un
-/// identifiant de session vide au store (un renew/release sur `""` est un
-/// no-op silencieux : le heartbeat ne renouvellerait rien, le release
-/// laisserait fuir le lease jusqu'au TTL, et un `""` après un `/clear`
-/// avorté pourrait faire toucher le mauvais lease).
+/// Target of the renew (heartbeat) or the release (exit), C38-tui: `None`
+/// if the retrieved identifier is empty — invariant: NEVER send an empty
+/// session identifier to the store (a renew/release on `""` is a silent
+/// no-op: the heartbeat would renew nothing, the release would let the
+/// lease leak until the TTL, and a `""` after an aborted `/clear` could
+/// touch the wrong lease).
 fn renew_target(cur: &Mutex<String>) -> Option<String> {
     let sid = lock_current(cur);
     if sid.is_empty() {
@@ -785,15 +773,14 @@ fn renew_target(cur: &Mutex<String>) -> Option<String> {
     }
 }
 
-/// Remplace la session courante sous verrou (C38-tui, suite à un `/clear`) :
-/// garde récupérée même empoisonnée ([`unpoison`]) — un échec silencieux ici
-/// ferait renouveler le MAUVAIS lease par le heartbeat.
+/// Replaces the current session under the lock (C38-tui, after a `/clear`):
+/// guard recovered even if poisoned ([`unpoison`]) — a silent failure here
+/// would make the heartbeat renew the WRONG lease.
 fn set_current(cur: &Mutex<String>, session: String) {
     let mut guard = cur.lock().unwrap_or_else(unpoison);
     *guard = session;
 }
 
-/// Traduit un événement du moteur en action de la boucle.
 fn to_action(event: EngineEvent) -> Action {
     match event {
         EngineEvent::TextDelta(text) => Action::TextDelta(text),
@@ -801,13 +788,12 @@ fn to_action(event: EngineEvent) -> Action {
             id,
             name,
             title,
-            kind,
             raw_input,
+            ..
         } => Action::ToolStarted {
             id,
             name,
             title,
-            kind,
             raw_input: raw_input.to_string(),
         },
         EngineEvent::ToolCallFinished { id, status, output } => {
@@ -838,11 +824,12 @@ fn to_action(event: EngineEvent) -> Action {
     }
 }
 
-/// Traduit l'issue moteur d'un tour en action de fin. `EngineError::LeaseLost`
-/// est signalé comme [`Action::LeaseLost`] (note dédiée + drapeau bloquant,
-/// NX-FU-01) et non comme une note générique : la session doit être re-créée
-/// (`/clear`) avant tout nouveau tour. L'action `LeaseLost` remet le tour à
-/// `Idle` elle-même — jamais doublée d'un `TurnFinished`.
+/// Translates the engine outcome of a turn into an end action.
+/// `EngineError::LeaseLost` is signalled as [`Action::LeaseLost`] (dedicated
+/// note + blocking flag, NX-FU-01) and not as a generic note: the session
+/// must be re-created (`/clear`) before any new turn. The `LeaseLost`
+/// action resets the turn to `Idle` itself — never doubled with a
+/// `TurnFinished`.
 fn outcome_to_action(outcome: Result<StopReason, EngineError>) -> Action {
     match outcome {
         Ok(StopReason::EndTurn) => Action::TurnFinished {
@@ -858,8 +845,8 @@ fn outcome_to_action(outcome: Result<StopReason, EngineError>) -> Action {
     }
 }
 
-/// Lit les touches sur un fil dédié et les publie sur `tx` ; s'arrête quand
-/// le fanion renvoyé est levé ou le canal fermé.
+/// Reads keys on a dedicated thread and publishes them on `tx`; stops when
+/// the returned flag is raised or the channel is closed.
 fn spawn_keys(tx: mpsc::UnboundedSender<KeyEvent>) -> Arc<AtomicBool> {
     let stop = Arc::new(AtomicBool::new(false));
     let running = Arc::clone(&stop);
@@ -887,7 +874,7 @@ mod tests {
 
     static DB_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-    /// Chemin de base SQLite en tmpdir, unique par appel (style nexum-store).
+    /// SQLite base path in tmpdir, unique per call (nexum-store style).
     fn temp_db(name: &str) -> PathBuf {
         let n = DB_COUNTER.fetch_add(1, Ordering::Relaxed);
         let path =
@@ -896,9 +883,9 @@ mod tests {
         path
     }
 
-    /// C4 : la bascule de lease n'abandonne jamais l'ancien lease avant que
-    /// le nouveau soit acquis — si le nouveau est détenu par un autre
-    /// processus, l'ancien reste vivant (pas de demi-état sans lease).
+    /// C4: the lease switch never abandons the old lease before the new
+    /// one is acquired — if the new one is held by another process, the
+    /// old one remains alive (no half-state without lease).
     #[tokio::test]
     async fn a_failed_switch_keeps_the_old_lease_alive() {
         let store = Store::open(temp_db("switch-held")).await.unwrap();
@@ -909,7 +896,7 @@ mod tests {
             store.acquire_lease("old", "A", 60_000, now).await.unwrap(),
             LeaseAcquisition::Acquired
         );
-        // B détient déjà la nouvelle session : la bascule doit échouer.
+        // B already holds the new session: the switch must fail.
         assert_eq!(
             store.acquire_lease("new", "B", 60_000, now).await.unwrap(),
             LeaseAcquisition::Acquired
@@ -917,12 +904,12 @@ mod tests {
 
         let outcome = switch_session_lease(&store, "old", "new", "A", 60_000, now + 1_000).await;
         assert_eq!(outcome, Ok(false));
-        // L'ancien lease n'a pas été touché.
+        // The old lease was not touched.
         assert!(store.lease_live("old", "A", now + 1_000).await.unwrap());
         assert!(store.lease_live("new", "B", now + 1_000).await.unwrap());
     }
 
-    /// C4 : bascule réussie — le nouveau lease est vivant, l'ancien libéré.
+    /// C4: successful switch — the new lease is alive, the old one released.
     #[tokio::test]
     async fn a_successful_switch_releases_the_old_lease() {
         let store = Store::open(temp_db("switch-ok")).await.unwrap();
@@ -940,15 +927,15 @@ mod tests {
         assert!(store.lease_live("new", "A", now + 1_000).await.unwrap());
     }
 
-    /// C4 : la libération best-effort de l'ancien lease ne fait pas échouer
-    /// la bascule — ici l'ancien lease a été repris par B juste avant la
-    /// libération (0 ligne supprimée) ; le nouveau lease reste vivant et la
-    /// ligne orpheline de B attendra son TTL.
+    /// C4: the best-effort release of the old lease does not fail the
+    /// switch — here the old lease has been retaken by B just before the
+    /// release (0 rows deleted); the new lease remains alive and B's
+    /// orphan row will wait for its TTL.
     ///
-    /// Limite de couverture : seul le sous-cas `Ok(false)` est injectable
-    /// ici ; le sous-cas `Err(e)` (erreur store à la libération) exigerait
-    /// une fault-injection du store — il suit le même code (log stderr +
-    /// `Ok(true)`, jamais d'échec de bascule).
+    /// Coverage limit: only the `Ok(false)` sub-case is injectable here;
+    /// the `Err(e)` sub-case (store error on release) would require
+    /// fault-injection on the store — it follows the same code (stderr log
+    /// + `Ok(true)`, never a switch failure).
     #[tokio::test]
     async fn a_failed_release_does_not_fail_the_switch() {
         let store = Store::open(temp_db("switch-release")).await.unwrap();
@@ -959,8 +946,8 @@ mod tests {
             store.acquire_lease("old", "A", 60_000, now).await.unwrap(),
             LeaseAcquisition::Acquired
         );
-        // B reprend l'ancienne session (lease périmé) après l'acquisition du
-        // nouveau par A mais avant sa libération best-effort.
+        // B retakes the old session (expired lease) after A's acquisition
+        // of the new one but before its best-effort release.
         assert_eq!(
             store
                 .acquire_lease("new", "A", 60_000, now + 1_000)
@@ -979,7 +966,7 @@ mod tests {
         let outcome =
             switch_session_lease(&store, "old", "new", "A", 60_000, now + 60_000 + 1).await;
         assert_eq!(outcome, Ok(true));
-        // La bascule a tenu malgré l'échec de libération (lease old détenu par B).
+        // The switch held despite the release failure (old lease held by B).
         assert!(
             store
                 .lease_live("new", "A", now + 60_000 + 1)
@@ -1033,23 +1020,23 @@ mod tests {
         ));
     }
 
-    /// C26 : la perte de lease est signalée comme `Action::LeaseLost` dédié
-    /// (et non une note générique) ; les autres issues gardent le
-    /// comportement existant.
+    /// C26: lease loss is signalled as a dedicated `Action::LeaseLost`
+    /// (and not a generic note); the other outcomes keep the existing
+    /// behavior.
     #[test]
     fn lease_loss_is_signalled_as_a_dedicated_action() {
         assert_eq!(
             outcome_to_action(Err(EngineError::LeaseLost)),
             Action::LeaseLost
         );
-        // Une autre erreur moteur reste une fin de tour générique.
+        // Another engine error remains a generic turn end.
         assert_eq!(
             outcome_to_action(Err(EngineError::Other("boom".to_owned()))),
             Action::TurnFinished {
                 detail: "[erreur moteur : boom]".to_owned()
             }
         );
-        // Une fin normale ne porte pas de note.
+        // A normal end carries no note.
         assert_eq!(
             outcome_to_action(Ok(StopReason::EndTurn)),
             Action::TurnFinished {
@@ -1088,9 +1075,9 @@ mod tests {
         assert_eq!(pending.await, PermissionDecision::AllowOnce);
     }
 
-    /// C1 : deux demandes concurrentes vivent côte à côte ; la résolution du
-    /// premier n'atteint pas le second ; `deny_all_pending` résout le reste
-    /// en Deny et un nouvel `ask` fonctionne ensuite (table vidée).
+    /// C1: two concurrent requests live side by side; resolving the first
+    /// does not reach the second; `deny_all_pending` resolves the rest as
+    /// Deny and a new `ask` works afterwards (table emptied).
     #[tokio::test]
     async fn concurrent_asks_resolve_independently_and_deny_all_covers_the_rest() {
         let (tx, mut rx) = mpsc::unbounded_channel::<Action>();
@@ -1107,7 +1094,7 @@ mod tests {
 
         let first = gate.ask(&call, "shell", "a");
         let mut second = gate.ask(&call, "shell", "b");
-        // L'ordre de publication sur le canal est l'ordre des seq.
+        // The publication order on the channel is the order of the seqs.
         assert_eq!(
             rx.recv().await,
             Some(Action::PermAsked {
@@ -1130,8 +1117,8 @@ mod tests {
         shared.resolve(0, PermissionDecision::AllowOnce);
         assert_eq!(first.await, PermissionDecision::AllowOnce);
 
-        // Le second n'est pas résolu par la réponse du premier : il ne l'est
-        // qu'au deny-all (retardé pour laisser une fenêtre de course).
+        // The second is not resolved by the first's answer: it is only
+        // resolved on the deny-all (delayed to leave a race window).
         let denier = {
             let shared = Arc::clone(&shared);
             tokio::spawn(async move {
@@ -1147,7 +1134,7 @@ mod tests {
         assert_eq!(second.await, PermissionDecision::Deny);
         let _ = denier.await;
 
-        // Table vidée : un nouvel ask est publié et résolvable normalement.
+        // Table emptied: a new ask is published and resolvable normally.
         let third = gate.ask(&call, "shell", "c");
         assert!(matches!(
             rx.recv().await,
@@ -1175,16 +1162,17 @@ mod tests {
     }
 
     // -------------------------------------------------------------------
-    // C38-tui : verrous empoisonnés — récupération sans unsafe.
+    // C38-tui: poisoned locks — recovery without unsafe.
     //
-    // Empoisonnement simulé (sans unsafe) : un thread prend le verrou d'un
-    // mutex possédé par un `Arc` puis panique ; le join attend la fin et le
-    // verrou reste possédé par l'Arc du test.
+    // Simulated poisoning (without unsafe): a thread takes the lock of a
+    // mutex held by an `Arc` then panics; the join waits for the end and
+    // the lock remains held by the test's Arc.
     // -------------------------------------------------------------------
 
-    /// C38-tui : le verrou des demandes en attente, empoisonné puis récupéré
-    /// — `ask()` publie et `resolve()` résout normalement, `deny_all_pending`
-    /// draine sans erreur (garde récupérée par [`unpoison`], warn tracé).
+    /// C38-tui: the pending requests lock, poisoned then recovered —
+    /// `ask()` publishes and `resolve()` resolves normally,
+    /// `deny_all_pending` drains without error (guard recovered by
+    /// [`unpoison`], warn traced).
     #[tokio::test]
     async fn tui_ask_survives_poisoned_pending_lock() {
         let (tx, mut rx) = mpsc::unbounded_channel::<Action>();
@@ -1218,12 +1206,12 @@ mod tests {
         ));
         shared.resolve(0, PermissionDecision::AllowOnce);
         assert_eq!(pending.await, PermissionDecision::AllowOnce);
-        // Le drain sur la garde récupérée ne fait rien échouer (table vide).
+        // The drain on the recovered guard fails nothing (empty table).
         shared.deny_all_pending();
     }
 
-    /// C38-tui : `lock_current` récupère la VALEUR d'un verrou empoisonné —
-    /// jamais une chaîne vide qui ferait sauter le renew/release.
+    /// C38-tui: `lock_current` recovers the VALUE of a poisoned lock —
+    /// never an empty string that would skip the renew/release.
     #[test]
     fn lock_current_recovers_poisoned_guard() {
         let m = Arc::new(Mutex::new("s-1".to_owned()));
@@ -1239,9 +1227,9 @@ mod tests {
         assert_eq!(lock_current(&m), "s-1");
     }
 
-    /// C38-tui : invariant du renew/release — un identifiant vide donne
-    /// `None` (skip, jamais de store call sur `""`), un identifiant normal
-    /// passe tel quel.
+    /// C38-tui: renew/release invariant — an empty identifier yields
+    /// `None` (skip, never a store call on `""`), a normal identifier
+    /// passes through unchanged.
     #[test]
     fn renew_target_skips_empty_session_id() {
         assert_eq!(renew_target(&Mutex::new(String::new())), None);
@@ -1251,8 +1239,8 @@ mod tests {
         );
     }
 
-    /// C38-tui : `set_current` écrit à travers un verrou empoisonné (garde
-    /// récupérée) — le heartbeat suit ensuite la bonne session.
+    /// C38-tui: `set_current` writes through a poisoned lock (guard
+    /// recovered) — the heartbeat then follows the right session.
     #[test]
     fn set_current_writes_through_poisoned_lock() {
         let m = Arc::new(Mutex::new("old".to_owned()));

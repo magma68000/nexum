@@ -1,64 +1,64 @@
-//! Confinement filesystem (lot P0-F / NX-FU-04) : résolution sécurisée d'un
-//! chemin dans le root set.
+//! Filesystem confinement (lot P0-F / NX-FU-04): secure resolution of a
+//! path within the root set.
 //!
-//! Composant **unique** partagé par l'outil `fs` (deny `.nexum`) et par le
-//! chemin d'artefacts internes (NX-FU-04, `deny_nexum = false`) — pas de
-//! double implémentation. [`crate::fs_tool::resolve_in_roots`] délègue ici.
+//! The **single** component shared by the `fs` tool (deny `.nexum`) and by
+//! the internal artifacts path (NX-FU-04, `deny_nexum = false`) — no
+//! double implementation. [`crate::fs_tool::resolve_in_roots`] delegates
+//! here.
 //!
-//! Algorithme de [`Confine::confine`] :
-//! 1. normalisation lexicale (absolu conservé tel quel, relatif joint au
-//!    `cwd` ; `.` ignoré, `..` défait avec erreur au-dessus de la racine ;
-//!    sous Windows, points et espaces **finaux** de chaque composant
-//!    Normal strippés — Win32 les retire avant résolution, C3) ;
-//! 2. deny `.nexum` lexical (si demandé) : tout composant Normal égal à
-//!    `.nexum` est refusé **pendant** la normalisation — les formes
-//!    normalisées équivalentes (`./.nexum/x`, `.//.nexum/x`,
-//!    `sub/../.nexum/x`) le sont donc de la même façon ;
-//! 3. canonicalisation du plus long préfixe existant : `canonicalize` sur
-//!    l'ancêtre existant, ré-attache lexicale des composants restants
-//!    (fichiers absents tolérés) ; chaque composant réattaché (cumul
-//!    progressif du chemin, pas seulement le dernier) est contrôlé par
-//!    `symlink_metadata` : un reparse point pendant — lien symbolique
-//!    fichier ou jonction dont la cible n'existe pas — est refusé
-//!    (fail-closed), car l'écriture suivrait ce lien hors root alors que
-//!    la vérification n'a vu que la forme lexicale (C2) ; un chemin
-//!    devenu invérifiable est refusé (fail-closed) ;
-//! 4. deny `.nexum` canonique (si demandé) : un lien symbolique/jonction
-//!    interne qui résout vers `.nexum` est refusé après résolution réelle ;
-//! 5. vérification sous-root sur les chemins canonicalisés (les deux
-//!    côtés), composant par composant — insensible à la casse sous Windows
-//!    (`to_ascii_lowercase` par composant), sensible sur POSIX.
+//! Algorithm of [`Confine::confine`]:
+//! 1. lexical normalization (absolute kept as-is, relative joined to
+//!    `cwd`; `.` ignored, `..` unwound with an error above the root;
+//!    on Windows, **trailing** dots and spaces of each component
+//!    Normal stripped — Win32 removes them before resolution, C3);
+//! 2. deny `.nexum` lexical (when requested): any Normal component equal
+//!    to `.nexum` is refused **during** normalization — the equivalent
+//!    normalized forms (`./.nexum/x`, `.//.nexum/x`,
+//!    `sub/../.nexum/x`) are therefore refused the same way;
+//! 3. canonicalization of the longest existing prefix: `canonicalize` on
+//!    the existing ancestor, lexical re-attachment of the remaining
+//!    components (missing files tolerated); each re-attached component
+//!    (progressive accumulation of the path, not only the last one) is
+//!    checked by `symlink_metadata`: a dangling reparse point — file
+//!    symbolic link or junction whose target does not exist — is refused
+//!    (fail-closed), because the write would follow that link outside the
+//!    root while the check only saw the lexical form (C2); a path that
+//!    becomes unverifiable is refused (fail-closed);
+//! 4. deny `.nexum` canonical (when requested): an internal
+//!    symbolic link/junction that resolves to `.nexum` is refused after
+//!    real resolution;
+//! 5. sub-root check on the canonicalized paths (both sides), component
+//!    by component — case-insensitive on Windows (`to_ascii_lowercase`
+//!    per component), case-sensitive on POSIX.
 //!
-//! # Préfixe verbatim Windows
+//! # Windows verbatim prefix
 //!
-//! `std::fs::canonicalize` renvoie `\\?\C:\…` (ou `\\?\UNC\…`) sous
-//! Windows ; le préfixe verbatim est retiré avant toute comparaison, sinon
-//! elle échoue systématiquement (piège connu).
+//! `std::fs::canonicalize` returns `\\?\C:\…` (or `\\?\UNC\…`) on
+//! Windows; the verbatim prefix is stripped before any comparison,
+//! otherwise it would fail systematically (known pitfall).
 //!
-//! # Limites Windows (C2/C3)
+//! # Windows limitations (C2/C3)
 //!
-//! - La création d'un symlink **fichier** exige le mode développeur (ou
-//!   une élévation) : le cas pendant n'est pas reproductible dans les
-//!   tests Windows CI ; il est couvert par
-//!   `dangling_file_symlink_write_is_refused` (cfg unix).
-//! - Une jonction pendant (`mklink /J` vers une cible absente) est un
-//!   composant « répertoire » côté Win32, mais `symlink_metadata` la
-//!   signale comme symlink (`is_symlink`) : elle est couverte par la même
-//!   vérification C2.
-//! - Win32 retire points et espaces finaux des composants (`foo.` ≡
-//!   `foo`) : le strip C3 aligne la comparaison lexicale (deny `.nexum`,
-//!   sous-root) sur la résolution réelle de l'OS ; sur POSIX `foo.` est un
-//!   nom valide et n'est jamais strippé.
+//! - Creating a **file** symlink requires developer mode (or elevation):
+//!   the dangling case is not reproducible in the Windows CI tests; it is
+//!   covered by `dangling_file_symlink_write_is_refused` (cfg unix).
+//! - A dangling junction (`mklink /J` to a missing target) is a "directory"
+//!   component on the Win32 side, but `symlink_metadata` reports it as a
+//!   symlink (`is_symlink`): it is covered by the same C2 check.
+//! - Win32 strips trailing dots and spaces from components (`foo.` ≡
+//!   `foo`): the C3 strip aligns the lexical comparisons (deny `.nexum`,
+//!   sub-root) with the real OS resolution; on POSIX `foo.` is a valid
+//!   name and is never stripped.
 //!
-//! # Limite TOCTOU (documentée, assumée)
+//! # TOCTOU limit (documented, accepted)
 //!
-//! La vérification (canonicalisation + sous-root) et le syscall d'usage
-//! (lecture, écriture) sont deux instants distincts : un lien peut être
-//! substitué entre les deux. Le durcissement C2 (reparse points réattachés
-//! refusés) réduit cette fenêtre mais ne l'élimine pas : un composant peut
-//! toujours être substitué après la vérification. Le confinement est
-//! best-effort — **pas une sandbox complète** ; la garantie forte suppose
-//! un sandboxing OS (hors périmètre du lot P0-F).
+//! The check (canonicalization + sub-root) and the use syscall (read,
+//! write) are two distinct instants: a link can be substituted between
+//! the two. The C2 hardening (re-attached reparse points refused) narrows
+//! this window but does not eliminate it: a component can still be
+//! substituted after the check. Confinement is best-effort — **not a full
+//! sandbox**; a strong guarantee requires OS sandboxing (outside the scope
+//! of lot P0-F).
 
 use std::borrow::Cow;
 use std::ffi::OsStr;
@@ -66,33 +66,33 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::registry::ToolError;
 
-/// Politique de confinement d'un chemin (P0-F / NX-FU-04) : fonctions
-/// associées, pas de struct d'état.
+/// Path confinement policy (P0-F / NX-FU-04): associated functions, no
+/// stateful struct.
 pub struct Confine;
 
 impl Confine {
-    /// Résout et confine un chemin dans le root set.
+    /// Resolves and confines a path within the root set.
     ///
-    /// - `deny_nexum = true` (outil `fs`) : tout composant `.nexum` est
-    ///   refusé, avant normalisation lexicale ET après canonicalisation
-    ///   (comparaison insensible à la casse sous Windows uniquement) ;
-    /// - `deny_nexum = false` (artefacts internes privilégiés, NX-FU-04) :
-    ///   le chemin `.nexum/artifacts/…` est admis mais passe par les mêmes
-    ///   vérifications canonicalisation + sous-root (un `.nexum` redirigé
-    ///   hors workspace par un lien reste refusé).
+    /// - `deny_nexum = true` (`fs` tool): any `.nexum` component is
+    ///   refused, before lexical normalization AND after canonicalization
+    ///   (case-insensitive comparison on Windows only);
+    /// - `deny_nexum = false` (privileged internal artifacts, NX-FU-04):
+    ///   the `.nexum/artifacts/…` path is admitted but goes through the
+    ///   same canonicalization + sub-root checks (a `.nexum` redirected
+    ///   outside the workspace by a link is still refused).
     ///
-    /// Limite TOCTOU : voir la doc de module — best-effort, pas une
-    /// sandbox complète.
+    /// TOCTOU limit: see the module docs — best-effort, not a full
+    /// sandbox.
     pub fn confine(
         roots: &[PathBuf],
         cwd: &Path,
         path: &Path,
         deny_nexum: bool,
     ) -> Result<PathBuf, ToolError> {
-        // 1. Lexical : absolu donné tel quel (et restant dans un root),
-        //    relatif joint au cwd, puis normalisation sans toucher le disque
-        //    (fichier absent OK). Comportement inchangé hors strip C3
-        //    (non-régression).
+        // 1. Lexical: absolute given as-is (and staying in a root),
+        //    relative joined to cwd, then normalization without touching
+        //    the disk (missing file OK). Unchanged behavior apart from the
+        //    C3 strip (non-regression).
         let base = if path.is_absolute() {
             path.to_path_buf()
         } else {
@@ -113,13 +113,13 @@ impl Confine {
                     }
                 }
                 Component::Normal(c) => {
-                    // C3 (Windows) : aligner sur la résolution Win32 — le
-                    // composant strippé est celui que l'OS résoudra réellement
-                    // au syscall (`.nexum.` ≡ `.nexum`), deny comme sous-root
-                    // comparent donc cette forme.
+                    // C3 (Windows): align with Win32 resolution — the
+                    // stripped component is the one the OS will actually
+                    // resolve at the syscall (`.nexum.` ≡ `.nexum`), so
+                    // deny and sub-root compare this form.
                     let stripped = strip_component_suffix(c)?;
                     let c: &OsStr = &stripped;
-                    // 2. Deny `.nexum` lexical : avant toute résolution.
+                    // 2. Deny `.nexum` lexical: before any resolution.
                     if deny_nexum && is_nexum_component(c) {
                         return Err(ToolError::OutsideRoot {
                             path: out.join(c).display().to_string(),
@@ -130,11 +130,11 @@ impl Confine {
             }
         }
 
-        // 3. Canonicalisation du plus long préfixe existant.
+        // 3. Canonicalization of the longest existing prefix.
         let canonical = canonicalize_longest_prefix(&out)?;
 
-        // 4. Deny `.nexum` canonique : contournement par symlink/jonction
-        //    interne résolvant vers `.nexum`.
+        // 4. Deny `.nexum` canonical: bypass via an internal
+        //    symlink/junction resolving to `.nexum`.
         if deny_nexum {
             for comp in canonical.components() {
                 if let Component::Normal(c) = comp
@@ -147,8 +147,8 @@ impl Confine {
             }
         }
 
-        // 5. Sous-root : comparaison composant par composant sur les deux
-        //    chemins canonicalisés.
+        // 5. Sub-root: component-by-component comparison on both
+        //    canonicalized paths.
         for root in roots {
             let root_canon = strip_verbatim(&std::fs::canonicalize(root).map_err(|e| {
                 ToolError::Io(format!(
@@ -166,9 +166,9 @@ impl Confine {
     }
 }
 
-/// Canonicalise le plus long préfixe existant de `p` (remonter vers
-/// l'ancêtre existant, `canonicalize` sur celui-ci, ré-attache lexicale des
-/// composants restants). Aucun préfixe canonisable → chemin invérifiable →
+/// Canonicalizes the longest existing prefix of `p` (walk up to the
+/// existing ancestor, `canonicalize` it, lexical re-attachment of the
+/// remaining components). No canonicalizable prefix → unverifiable path →
 /// fail-closed (`InvalidArgs`).
 fn canonicalize_longest_prefix(p: &Path) -> Result<PathBuf, ToolError> {
     let comps: Vec<Component> = p.components().collect();
@@ -178,16 +178,17 @@ fn canonicalize_longest_prefix(p: &Path) -> Result<PathBuf, ToolError> {
             let mut out = strip_verbatim(&canon);
             for comp in &comps[take..] {
                 out.push(comp.as_os_str());
-                // C2 : un composant réattaché lexicalement doit être un vrai
-                // nom, pas un reparse point pendant (symlink fichier ou
-                // jonction dont la cible n'existe pas — `canonicalize` a
-                // échoué dessus, l'écriture suivrait ce lien hors root alors
-                // que la vérification sous-root n'a vu que la forme
-                // lexicale). `symlink_metadata` ne suit pas le lien ;
-                // cumul progressif (`out`) pour contrôler chaque composant
-                // réattaché, pas seulement le dernier. Erreur (composant
-                // absent — cas nominal d'un fichier à créer — ou non
-                // accessible) → pas de refus : rien à suivre sur disque.
+                // C2: a component re-attached lexically must be a real
+                // name, not a dangling reparse point (file symlink or
+                // junction whose target does not exist — `canonicalize`
+                // failed on it, the write would follow this link outside
+                // the root while the sub-root check only saw the lexical
+                // form). `symlink_metadata` does not follow the link;
+                // progressive accumulation (`out`) to check each
+                // re-attached component, not only the last one. Error
+                // (component missing — nominal case of a file to create —
+                // or not accessible) → no refusal: nothing to follow on
+                // disk.
                 if let Ok(md) = std::fs::symlink_metadata(&out)
                     && md.file_type().is_symlink()
                 {
@@ -209,11 +210,11 @@ fn canonicalize_longest_prefix(p: &Path) -> Result<PathBuf, ToolError> {
     )))
 }
 
-/// Retire le préfixe verbatim Windows produit par `canonicalize`
+/// Strips the Windows verbatim prefix produced by `canonicalize`
 /// (`\\?\C:\…` → `C:\…`, `\\?\UNC\serveur\partage\…` →
-/// `\\serveur\partage\…`). Sans ce retrait, la comparaison avec un root non
-/// verbatim échoue systématiquement (piège connu). No-op ailleurs (un
-/// chemin canonicalisé POSIX commence toujours par `/`).
+/// `\\serveur\partage\…`). Without this strip, the comparison with a
+/// non-verbatim root fails systematically (known pitfall). No-op elsewhere
+/// (a canonicalized POSIX path always starts with `/`).
 fn strip_verbatim(p: &Path) -> PathBuf {
     let s = p.to_string_lossy();
     if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
@@ -225,15 +226,16 @@ fn strip_verbatim(p: &Path) -> PathBuf {
     p.to_path_buf()
 }
 
-/// C3 (Windows uniquement) : Win32 retire les points et espaces **finaux**
-/// de chaque composant avant résolution — `foo.`, `foo  `, `foo. .` sont
-/// tous résolus comme `foo` au syscall. Les comparaisons lexicales (deny
-/// `.nexum`, sous-root) portent donc sur la forme strippée, alignée sur ce
-/// que l'OS résoudra réellement (sinon `deny .nexum` laisse passer
-/// `.nexum.` tant que `.nexum` n'existe pas encore). Composant réduit à
-/// vide par le strip (ex. `...`) : nom impossible à créer sous NTFS →
-/// `InvalidArgs` (fail-closed). Le composant inchangé est renvoyé tel quel
-/// (emprunt, aucune allocation, aucune altération d'un nom non-UTF-8).
+/// C3 (Windows only): Win32 strips **trailing** dots and spaces from each
+/// component before resolution — `foo.`, `foo  `, `foo. .` are all
+/// resolved as `foo` at the syscall. The lexical comparisons (deny
+/// `.nexum`, sub-root) therefore run on the stripped form, aligned with
+/// what the OS will actually resolve (otherwise `deny .nexum` would let
+/// `.nexum.` through as long as `.nexum` does not exist yet). A component
+/// reduced to empty by the strip (e.g. `...`): a name impossible to create
+/// on NTFS → `InvalidArgs` (fail-closed). An unchanged component is
+/// returned as-is (borrow, no allocation, no alteration of a non-UTF-8
+/// name).
 #[cfg(windows)]
 fn strip_component_suffix(c: &OsStr) -> Result<Cow<'_, OsStr>, ToolError> {
     use std::ffi::OsString;
@@ -251,14 +253,15 @@ fn strip_component_suffix(c: &OsStr) -> Result<Cow<'_, OsStr>, ToolError> {
     }
 }
 
-/// No-op POSIX : `foo.` y est un nom valide et distinct, jamais strippé.
+/// No-op on POSIX: `foo.` there is a valid and distinct name, never
+/// stripped.
 #[cfg(not(windows))]
 fn strip_component_suffix(c: &OsStr) -> Result<Cow<'_, OsStr>, ToolError> {
     Ok(Cow::Borrowed(c))
 }
 
-/// Le composant est-il `.nexum` ? Insensible à la casse sous Windows
-/// uniquement (NTFS ne distingue pas) ; POSIX est sensible.
+/// Is the component `.nexum`? Case-insensitive on Windows only (NTFS does
+/// not distinguish); POSIX is case-sensitive.
 fn is_nexum_component(c: &OsStr) -> bool {
     let s = c.to_string_lossy();
     if cfg!(windows) {
@@ -268,17 +271,17 @@ fn is_nexum_component(c: &OsStr) -> bool {
     }
 }
 
-/// `child` est-il sous `root` ? Comparaison composant par composant,
-/// insensible à la casse sous Windows (`to_ascii_lowercase` par composant),
-/// sensible sur POSIX.
+/// Is `child` under `root`? Component-by-component comparison,
+/// case-insensitive on Windows (`to_ascii_lowercase` per component),
+/// case-sensitive on POSIX.
 fn path_within(child: &Path, root: &Path) -> bool {
     let mut ci = child.components().map(component_key);
     let mut ri = root.components().map(component_key);
     loop {
         match (ri.next(), ci.next()) {
-            // Root entièrement couvert par `child` (égaux ou plus profond).
+            // Root entirely covered by `child` (equal or deeper).
             (None, _) => return true,
-            // `child` plus court que le root → dehors.
+            // `child` shorter than the root → outside.
             (Some(_), None) => return false,
             (Some(r), Some(c)) => {
                 if r != c {
@@ -289,7 +292,7 @@ fn path_within(child: &Path, root: &Path) -> bool {
     }
 }
 
-/// Clé de comparaison d'un composant (pli de casse sous Windows uniquement).
+/// Comparison key of a component (case folding on Windows only).
 fn component_key(c: Component<'_>) -> String {
     let s = c.as_os_str().to_string_lossy().into_owned();
     if cfg!(windows) {
@@ -299,11 +302,11 @@ fn component_key(c: Component<'_>) -> String {
     }
 }
 
-/// Assainit un fragment de nom de fichier (NX-FU-04, réserve R2 du lot
-/// P0-A) : ne conserve que `[A-Za-z0-9._-]`, le reste → `_` ; tronque à
-/// 80 caractères ; chaîne vide ou tout-underscore → `unnamed` (une chaîne
-/// réduite à des points, ex. `..`, devient aussi `unnamed` : un composant
-/// ne doit jamais pouvoir dénoter un répertoire parent).
+/// Sanitizes a filename fragment (NX-FU-04, R2 reservation of lot
+/// P0-A): keeps only `[A-Za-z0-9._-]`, the rest → `_`; truncates to 80
+/// characters; empty string or all-underscore → `unnamed` (a string
+/// reduced to dots, e.g. `..`, also becomes `unnamed`: a component must
+/// never be able to denote a parent directory).
 #[must_use]
 pub fn sanitize_filename(s: &str) -> String {
     let filtered: String = s
@@ -327,7 +330,7 @@ pub fn sanitize_filename(s: &str) -> String {
 mod tests {
     use super::*;
 
-    /// Racine temporaire dédiée (jamais un vrai chemin utilisateur).
+    /// Dedicated temporary root (never a real user path).
     fn temp_root(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("nexum-confine-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -335,12 +338,24 @@ mod tests {
         dir
     }
 
-    /// Crée une jonction Windows pointant vers `target`. L'API std
-    /// `std::os::windows::fs::junction` est encore nightly-only (feature
-    /// `junction`), donc création via `cmd /c mklink /J` (ne requiert pas
-    /// d'élévation, cmd.exe toujours présent) avec résultat déterministe :
-    /// `Ok(())` seulement si la commande réussit ET que le lien existe
-    /// réellement ensuite.
+    fn canonical_test_path(p: &Path) -> PathBuf {
+        canonicalize_longest_prefix(p).unwrap_or_else(|_| strip_verbatim(p))
+    }
+
+    fn assert_under_root(ok: &Path, root: &Path) {
+        let root = canonical_test_path(root);
+        assert!(
+            path_within(ok, &root),
+            "{ok:?} is not under canonical root {root:?}"
+        );
+    }
+
+    /// Creates a Windows junction pointing to `target`. The std API
+    /// `std::os::windows::fs::junction` is still nightly-only (feature
+    /// `junction`), so creation via `cmd /c mklink /J` (requires no
+    /// elevation, cmd.exe always present) with a deterministic result:
+    /// `Ok(())` only if the command succeeds AND the link actually exists
+    /// afterwards.
     #[cfg(windows)]
     fn create_junction(link: &Path, target: &Path) -> std::io::Result<()> {
         let output = std::process::Command::new("cmd")
@@ -356,8 +371,8 @@ mod tests {
                 String::from_utf8_lossy(&output.stderr).trim()
             )));
         }
-        // Double vérification : la jonction doit exister réellement (sans
-        // suivre le lien) — un succès rapporté par cmd ne suffit pas.
+        // Double check: the junction must actually exist (without
+        // following the link) — a success reported by cmd is not enough.
         if link.symlink_metadata().is_err() {
             return Err(std::io::Error::other(format!(
                 "mklink /J rapporte un succès mais {link:?} n'existe pas"
@@ -366,16 +381,16 @@ mod tests {
         Ok(())
     }
 
-    /// Politique de lien de répertoire (correctif C13 — plus de faux vert) :
-    /// jonction Windows (sans `cmd /c mklink` nu : voir `create_junction`,
-    /// résultat vérifié et déterministe) ou symlink POSIX.
+    /// Directory link policy (C13 fix — no more false green): Windows
+    /// junction (no bare `cmd /c mklink`: see `create_junction`, verified
+    /// and deterministic result) or POSIX symlink.
     ///
-    /// - `true` : le lien existe, le scénario doit s'exécuter ;
-    /// - `false` : skip explicite demandé via `NEXUM_SKIP_JUNCTION_TESTS=1`
-    ///   (seule échappatoire, toujours annoncée par un `SKIP …`) ;
-    /// - sinon PANIQUE : un échec de création sur une plateforme où le
-    ///   scénario est requis fait échouer le test — jamais de PASS sans rien
-    ///   tester.
+    /// - `true`: the link exists, the scenario must run;
+    /// - `false`: explicit skip requested via `NEXUM_SKIP_JUNCTION_TESTS=1`
+    ///   (only escape hatch, always announced by a `SKIP …`);
+    /// - otherwise PANIC: a creation failure on a platform where the
+    ///   scenario is required fails the test — never a PASS without testing
+    ///   anything.
     fn require_dir_link(link: &Path, target: &Path) -> bool {
         #[cfg(windows)]
         {
@@ -447,21 +462,21 @@ mod tests {
     fn nexum_case_sensitive_on_posix() {
         let root = temp_root("case-posix");
         let ok = Confine::confine(&[root.clone()], &root, Path::new(".NEXUM/x"), true).unwrap();
-        assert!(ok.starts_with(&root));
+        assert_under_root(&ok, &root);
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Lien vers l'extérieur → `OutsideRoot`, y compris avec
-    /// `deny_nexum = false` (la vérification sous-root s'applique aussi aux
-    /// artefacts internes).
+    /// Link to the outside → `OutsideRoot`, including with
+    /// `deny_nexum = false` (the sub-root check also applies to internal
+    /// artifacts).
     #[test]
     fn link_to_outside_is_refused() {
         let root = temp_root("link-out");
         let outside = root.with_extension("ext");
         std::fs::create_dir_all(&outside).unwrap();
-        // Politique C13 : échec de création de lien = test en échec (helper),
-        // jamais un PASS silencieux ; seul `NEXUM_SKIP_JUNCTION_TESTS=1`
-        // produit un skip explicite.
+        // C13 policy: link creation failure = failing test (helper),
+        // never a silent PASS; only `NEXUM_SKIP_JUNCTION_TESTS=1`
+        // produces an explicit skip.
         if !require_dir_link(&root.join("gate"), &outside) {
             let _ = std::fs::remove_dir_all(&root);
             let _ = std::fs::remove_dir_all(&outside);
@@ -479,7 +494,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&outside);
     }
 
-    /// Lien interne résolvant vers `.nexum` → refus par le deny canonique.
+    /// Internal link resolving to `.nexum` → refused by the canonical deny.
     #[test]
     fn link_into_nexum_is_refused_by_canonical_deny() {
         let root = temp_root("link-nexum");
@@ -494,8 +509,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// `.nexum` en lien vers l'extérieur, `deny_nexum = false` (artefacts) :
-    /// refusé quand même par la vérification sous-root (cœur NX-FU-04).
+    /// `.nexum` as a link to the outside, `deny_nexum = false` (artifacts):
+    /// still refused by the sub-root check (core of NX-FU-04).
     #[test]
     fn nexum_link_artifact_path_is_refused_even_when_deny_disabled() {
         let root = temp_root("link-fu04");
@@ -524,26 +539,26 @@ mod tests {
         let root = temp_root("case-dir");
         std::fs::create_dir_all(root.join("Dir")).unwrap();
         let ok = Confine::confine(&[root.clone()], &root, Path::new("dir/file.txt"), true).unwrap();
-        // Le chemin canonicalisé porte la casse réelle du répertoire.
-        assert!(ok.starts_with(&root), "{:?}", ok);
+        // The canonicalized path carries the real case of the directory.
+        assert_under_root(&ok, &root);
         assert!(ok.ends_with(Path::new("Dir").join("file.txt")), "{:?}", ok);
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Non-régression : chemin absolu sous root admis (comportement capturé
-    /// des tests existants de fs_tool).
+    /// Non-regression: absolute path under the root is admitted (behavior
+    /// captured from the existing fs_tool tests).
     #[test]
     fn absolute_under_root_is_allowed() {
         let root = temp_root("abs");
         std::fs::create_dir_all(root.join("sub")).unwrap();
         let abs = root.join("sub").join("a.txt");
         let ok = Confine::confine(&[root.clone()], &root, &abs, true).unwrap();
-        assert_eq!(ok, abs);
+        assert_eq!(ok, canonical_test_path(&abs));
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Non-régression : UNC hors root refusé (sous Windows uniquement —
-    /// sur POSIX ce n'est pas un préfixe UNC).
+    /// Non-regression: UNC outside the root is refused (Windows only —
+    /// on POSIX it is not a UNC prefix).
     #[cfg(windows)]
     #[test]
     fn unc_path_is_refused() {
@@ -553,8 +568,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Non-régression : `..` sortant du root set → `OutsideRoot`
-    /// (comportement capturé du test `write_outside_root_set_is_denied`).
+    /// Non-regression: `..` escaping the root set → `OutsideRoot`
+    /// (behavior captured from the `write_outside_root_set_is_denied` test).
     #[test]
     fn parent_escape_from_root_set_is_refused() {
         let root = temp_root("parent");
@@ -564,7 +579,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// `..` au-dessus de la racine du système de fichiers → `InvalidArgs`.
+    /// `..` above the filesystem root → `InvalidArgs`.
     #[cfg(windows)]
     #[test]
     fn parent_above_fs_root_is_invalid() {
@@ -583,7 +598,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Fichier inexistant sous root admis (préfixe existant = root).
+    /// Nonexistent file under the root is admitted (existing prefix = root).
     #[test]
     fn nonexistent_under_root_is_allowed() {
         let root = temp_root("missing");
@@ -594,11 +609,11 @@ mod tests {
             true,
         )
         .unwrap();
-        assert!(ok.starts_with(&root));
+        assert_under_root(&ok, &root);
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Le root lui-même symlink (POSIX) : pas de faux refus.
+    /// The root itself a symlink (POSIX): no false refusal.
     #[cfg(unix)]
     #[test]
     fn root_symlink_no_false_refusal() {
@@ -608,12 +623,12 @@ mod tests {
         std::fs::create_dir_all(&real).unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let ok = Confine::confine(&[link.clone()], &link, Path::new("sub/file.txt"), true).unwrap();
-        assert!(ok.starts_with(&real));
+        assert_under_root(&ok, &real);
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// Artefacts internes (NX-FU-04) : `.nexum/artifacts/…` sous root admis
-    /// avec `deny_nexum = false`.
+    /// Internal artifacts (NX-FU-04): `.nexum/artifacts/…` under the root
+    /// is admitted with `deny_nexum = false`.
     #[test]
     fn artifacts_path_allowed_when_deny_disabled() {
         let root = temp_root("artifacts-ok");
@@ -624,17 +639,18 @@ mod tests {
             false,
         )
         .unwrap();
-        assert!(ok.starts_with(&root));
+        assert_under_root(&ok, &root);
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// C2 : symlink **fichier** pendant sous le root — `canonicalize` du
-    /// chemin complet échoue, le fallback réattache `link.txt` lexicalement
-    /// et l'écriture suivrait le lien hors root → refus, y compris avec
-    /// `deny_nexum = false` (sous-root sur la cible réelle). La lecture
-    /// passe par le même resolve (`fs_tool::resolve_in_roots` délègue à
-    /// `confine`) : refus identique, avant toute opération. cfg unix : la
-    /// création d'un symlink fichier exige le mode développeur sous Windows.
+    /// C2: dangling **file** symlink under the root — `canonicalize` of
+    /// the full path fails, the fallback re-attaches `link.txt` lexically
+    /// and the write would follow the link outside the root → refused,
+    /// including with `deny_nexum = false` (sub-root on the real target).
+    /// The read goes through the same resolve (`fs_tool::resolve_in_roots`
+    /// delegates to `confine`): identical refusal, before any operation.
+    /// cfg unix: creating a file symlink requires developer mode on
+    /// Windows.
     #[cfg(unix)]
     #[test]
     fn dangling_file_symlink_write_is_refused() {
@@ -647,18 +663,18 @@ mod tests {
                 matches!(err, ToolError::OutsideRoot { .. }),
                 "deny={deny} : {err:?}"
             );
-            // Le message cite le composant fautif.
+            // The message cites the offending component.
             assert!(err.to_string().contains("link.txt"), "deny={deny} : {err}");
         }
-        // Chemin d'écriture et de lecture : même resolve, même refus.
+        // Write and read path: same resolve, same refusal.
         let err = crate::fs_tool::resolve_in_roots(&[root.clone()], &root, "link.txt").unwrap_err();
         assert!(matches!(err, ToolError::OutsideRoot { .. }), "{err:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// C3 : `.nexum.` (et `.nexum ` avec espace final) est résolu comme le
-    /// vrai `.nexum` par Win32 → refusé par le deny lexical comme lui, même
-    /// quand `.nexum` n'existe pas encore sur disque.
+    /// C3: `.nexum.` (and `.nexum ` with a trailing space) is resolved as
+    /// the real `.nexum` by Win32 → refused by the lexical deny like it,
+    /// even when `.nexum` does not exist on disk yet.
     #[cfg(windows)]
     #[test]
     fn nexum_trailing_dot_is_refused() {
@@ -673,9 +689,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// C3 : pas de faux refus — `dir.` (nom impossible à créer sur NTFS)
-    /// est comparé comme `dir` (existant) et est donc admis ; les composants
-    /// normaux sans points/espaces finaux passent toujours.
+    /// C3: no false refusal — `dir.` (a name impossible to create on NTFS)
+    /// is compared as `dir` (existing) and is therefore admitted; normal
+    /// components without trailing dots/spaces always pass.
     #[cfg(windows)]
     #[test]
     fn windows_trailing_dot_no_false_refusal() {
@@ -683,15 +699,15 @@ mod tests {
         std::fs::create_dir_all(root.join("dir")).unwrap();
         let ok =
             Confine::confine(&[root.clone()], &root, Path::new("dir./file.txt"), true).unwrap();
-        assert!(ok.starts_with(&root), "{ok:?}");
+        assert_under_root(&ok, &root);
         std::fs::create_dir_all(root.join("sub")).unwrap();
         let ok = Confine::confine(&[root.clone()], &root, Path::new("sub/file.txt"), true).unwrap();
-        assert!(ok.starts_with(&root), "{ok:?}");
+        assert_under_root(&ok, &root);
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// D1 : chemin absolu hors du root set → `OutsideRoot`
-    /// (multi-plateforme), y compris avec `deny_nexum = false`.
+    /// D1: absolute path outside the root set → `OutsideRoot`
+    /// (multi-platform), including with `deny_nexum = false`.
     #[test]
     fn absolute_outside_root_is_refused() {
         let root = temp_root("abs-dehors");
@@ -710,10 +726,10 @@ mod tests {
 
     #[test]
     fn sanitize_filename_blocks_traversal() {
-        // Séparateurs → `_` : aucun composant de traversal possible.
+        // Separators → `_`: no traversal component possible.
         assert_eq!(sanitize_filename(r"..\..\evil"), ".._.._evil");
         assert_eq!(sanitize_filename("../../evil"), ".._.._evil");
-        // `..` seul → `unnamed` (jamais un répertoire parent).
+        // `..` alone → `unnamed` (never a parent directory).
         assert_eq!(sanitize_filename(".."), "unnamed");
     }
 

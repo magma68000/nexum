@@ -1,18 +1,18 @@
-//! Lint de prompts (NX-067) — anti-patterns dans les prompts du harness.
+//! Prompt lint (NX-067) — anti-patterns in the harness prompts.
 //!
-//! Détecte trois familles (spec §11, règles 2/4) :
-//! - **boosters** : IMPORTANT / MUST / CRITICAL / « tu dois »…
-//! - **rituels** : « step by step », « réfléchis avant », « double-check »…
-//! - **injonctions à raisonner à voix haute** : « explain your reasoning »…
+//! Detects three families (spec §11, rules 2/4):
+//! - **boosters**: IMPORTANT / MUST / CRITICAL / « tu dois »…
+//! - **rituals**: « step by step », « réfléchis avant », « double-check »…
+//! - **reason-aloud injunctions**: « explain your reasoning »…
 //!
-//! Le gate CI (`run`) ne scanne que les **littéraux de chaîne** du code prod
-//! (pas les identifiants, pas les commentaires, pas le code de test) : un
-//! champ `must_not` ou un commentaire ne doit pas être confondu avec un prompt.
-//! L'effort du modèle se pilote par paramètre, pas par injonction (règle 4).
+//! The CI gate (`run`) only scans the **string literals** of the production
+//! code (not identifiers, not comments, not test code): a `must_not` field
+//! or a comment must not be mistaken for a prompt.
+//! The model's effort is driven by a parameter, not by an injunction (rule 4).
 
 use std::process::ExitCode;
 
-/// Catégorie d'anti-pattern.
+/// Anti-pattern category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Category {
     Booster,
@@ -31,19 +31,19 @@ impl Category {
     }
 }
 
-/// Longueur minimale d'un littéral pour être considéré comme un **prompt**
-/// (les prompts du harness sont de longs templates ; un libellé, une clé de
-/// schéma ou un id d'option — « must_not », « allow_always » — n'en est pas un).
+/// Minimal length of a literal to be considered a **prompt**
+/// (the harness prompts are long templates; a label, a schema key or an
+/// option id — « must_not », « allow_always » — is not one).
 const MIN_PROMPT_LEN: usize = 40;
 
-/// Un anti-pattern détecté.
+/// A detected anti-pattern.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AntiPattern {
-    /// Catégorie.
+    /// Category.
     pub category: Category,
-    /// Motif incriminé (tel que déclaré).
+    /// Incriminated pattern (as declared).
     pub pattern: String,
-    /// Ligne (1-indexée) dans le fichier scanné.
+    /// Line (1-indexed) in the scanned file.
     pub line: usize,
 }
 
@@ -98,10 +98,10 @@ const REASON_ALOUD: &[&str] = &[
     "explique ton raisonnement",
 ];
 
-/// Détecte les anti-patterns dans un texte (pur, testable).
+/// Detects anti-patterns in a text (pure, testable).
 ///
-/// La correspondance est insensible à la casse ; un mot seul exige une
-/// frontière de mot, une phrase est un sous-ensemble.
+/// Matching is case-insensitive; a single word requires a word boundary,
+/// a phrase is a substring.
 #[must_use]
 pub fn find_antipatterns(text: &str) -> Vec<(Category, String)> {
     let lower = text.to_lowercase();
@@ -120,7 +120,7 @@ pub fn find_antipatterns(text: &str) -> Vec<(Category, String)> {
     out
 }
 
-/// Correspondance : sous-ensemble pour les phrases, frontière de mot pour un mot.
+/// Matching: substring for phrases, word boundary for a single word.
 fn contains(hay: &str, needle: &str) -> bool {
     if needle.contains(' ') {
         return hay.contains(needle);
@@ -141,9 +141,9 @@ fn contains(hay: &str, needle: &str) -> bool {
     false
 }
 
-/// Extrait les littéraux de chaîne du code source (1-indexé) : paires
-/// `(ligne, contenu)`. Ignore commentaires, char-literals, identifiants ; gère
-/// les échappements, la continuation de ligne et les chaînes brutes `r#".."#`.
+/// Extracts the string literals of the source code (1-indexed): pairs
+/// `(line, content)`. Ignores comments, char literals, identifiers; handles
+/// escapes, line continuation and raw strings `r#".."#`.
 fn extract_string_literals(source: &str) -> Vec<(usize, String)> {
     let bytes: Vec<char> = source.chars().collect();
     let n = bytes.len();
@@ -159,20 +159,20 @@ fn extract_string_literals(source: &str) -> Vec<(usize, String)> {
 
     while i < n {
         let c = bytes[i];
-        // Saute les sauts de ligne hors chaîne.
+        // Skip newlines outside strings.
         if c == '\n' {
             newline!();
             i += 1;
             continue;
         }
-        // Commentaire de ligne.
+        // Line comment.
         if c == '/' && i + 1 < n && bytes[i + 1] == '/' {
             while i < n && bytes[i] != '\n' {
                 i += 1;
             }
             continue;
         }
-        // Commentaire de bloc.
+        // Block comment.
         if c == '/' && i + 1 < n && bytes[i + 1] == '*' {
             i += 2;
             while i + 1 < n && !(bytes[i] == '*' && bytes[i + 1] == '/') {
@@ -184,7 +184,7 @@ fn extract_string_literals(source: &str) -> Vec<(usize, String)> {
             i += 2;
             continue;
         }
-        // Chaîne brute r".." ou r#".."#.
+        // Raw string r".." or r#".."#.
         if c == 'r'
             && i + 1 < n
             && (bytes[i + 1] == '"' || bytes[i + 1] == '#')
@@ -217,18 +217,18 @@ fn extract_string_literals(source: &str) -> Vec<(usize, String)> {
                 out.push((start_line, content));
                 continue;
             }
-            // Sinon : identifiant commençant par 'r' (ex. r# comme fragment) → saute.
+            // Otherwise: identifier starting with 'r' (e.g. r# as a fragment) → skip.
             i += 1;
             continue;
         }
-        // Chaîne normale.
+        // Normal string.
         if c == '"' {
             let start_line = line;
             let mut content = String::new();
             i += 1;
             while i < n && bytes[i] != '"' {
                 if bytes[i] == '\\' && i + 1 < n {
-                    // Échappement (y compris continuation de ligne).
+                    // Escape (including line continuation).
                     if bytes[i + 1] == '\n' {
                         newline!();
                     }
@@ -241,11 +241,11 @@ fn extract_string_literals(source: &str) -> Vec<(usize, String)> {
                 content.push(bytes[i]);
                 i += 1;
             }
-            i += 1; // fermante
+            i += 1; // closing quote
             out.push((start_line, content));
             continue;
         }
-        // Char-literal (ignoré, peut contenir des guillemets).
+        // Char literal (ignored, may contain quotes).
         if c == '\'' && i + 2 < n && (bytes[i + 1] == '\\' || bytes[i + 2] == '\'') {
             i += if bytes[i + 1] == '\\' { 4 } else { 3 };
             continue;
@@ -255,14 +255,14 @@ fn extract_string_literals(source: &str) -> Vec<(usize, String)> {
     out
 }
 
-/// Lint d'un fichier : les anti-patterns présents dans ses littéraux de chaîne.
+/// Lints a file: the anti-patterns present in its string literals.
 #[must_use]
 pub fn lint_file(path: &std::path::Path) -> Vec<AntiPattern> {
     let Ok(source) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
-    // Le code de test (tests plantés, assertions) n'est pas du prompt prod :
-    // on retire les modules `#[cfg(test)]`.
+    // Test code (planted tests, assertions) is not production prompt:
+    // we strip the `#[cfg(test)]` modules.
     let source = strip_test_modules(&source);
     let mut out = Vec::new();
     for (line, content) in extract_string_literals(&source) {
@@ -280,7 +280,7 @@ pub fn lint_file(path: &std::path::Path) -> Vec<AntiPattern> {
     out
 }
 
-/// Retire les blocs `#[cfg(test)] mod … { … }` (appariement d'accolades).
+/// Strips `#[cfg(test)] mod … { … }` blocks (brace matching).
 fn strip_test_modules(source: &str) -> String {
     let lines: Vec<&str> = source.lines().collect();
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
@@ -288,7 +288,7 @@ fn strip_test_modules(source: &str) -> String {
     while i < lines.len() {
         let trimmed = lines[i].trim();
         if trimmed == "#[cfg(test)]" {
-            // Sauter jusqu'au `mod … {` suivant, puis appairer les accolades.
+            // Skip to the next `mod … {`, then match the braces.
             let mut j = i + 1;
             while j < lines.len() && lines[j].trim().is_empty() {
                 j += 1;
@@ -323,8 +323,8 @@ fn strip_test_modules(source: &str) -> String {
     out.join("\n")
 }
 
-/// Gate CI : scanne les sources prod des crates ; échoue si un anti-pattern
-/// est trouvé dans un littéral de chaîne.
+/// CI gate: scans the production sources of the crates; fails if an
+/// anti-pattern is found in a string literal.
 pub fn run() -> ExitCode {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let crates = root.join("crates");
@@ -380,7 +380,7 @@ pub fn run() -> ExitCode {
 mod tests {
     use super::*;
 
-    /// Booster détecté (insensible à la casse, frontière de mot).
+    /// Booster detected (case-insensitive, word boundary).
     #[test]
     fn detects_boosters() {
         let hits = find_antipatterns("This is IMPORTANT, you must do it.");
@@ -394,7 +394,7 @@ mod tests {
         );
     }
 
-    /// « must » en frontière de mot, pas dans « must_not ».
+    /// « must » as a word boundary, not inside « must_not ».
     #[test]
     fn must_word_boundary() {
         assert!(
@@ -402,7 +402,7 @@ mod tests {
                 .iter()
                 .any(|(_, p)| p == "must")
         );
-        // « mustache » ne doit pas matcher.
+        // « mustache » must not match.
         assert!(
             !find_antipatterns("a mustache")
                 .iter()
@@ -410,21 +410,21 @@ mod tests {
         );
     }
 
-    /// Rituel détecté.
+    /// Ritual detected.
     #[test]
     fn detects_rituals() {
         let hits = find_antipatterns("Think step by step before you answer.");
         assert!(hits.iter().any(|(c, _)| *c == Category::Rituel));
     }
 
-    /// Injonction à raisonner à voix haute détectée.
+    /// Reason-aloud injunction detected.
     #[test]
     fn detects_reason_aloud() {
         let hits = find_antipatterns("Please explain your reasoning.");
         assert!(hits.iter().any(|(c, _)| *c == Category::Raisonnement));
     }
 
-    /// Un prompt neutre (style Nexum) ne déclenche rien.
+    /// A neutral prompt (Nexum style) triggers nothing.
     #[test]
     fn neutral_prompt_is_clean() {
         let prompt = "Tu vérifies la complétion d'une tâche à partir de la trace ci-dessous. \
@@ -433,7 +433,7 @@ mod tests {
         assert!(find_antipatterns(prompt).is_empty());
     }
 
-    /// Le scanner extrait les littéraux et ignore les identifiants/commentaires.
+    /// The scanner extracts the literals and ignores identifiers/comments.
     #[test]
     fn scanner_ignores_identifiers_and_comments() {
         let src = r#"
@@ -442,7 +442,7 @@ mod tests {
             let s = "un prompt propre";
         "#;
         let lits = extract_string_literals(src);
-        // Seul le vrai littéral est extrait (pas le commentaire, pas must_not).
+        // Only the real literal is extracted (not the comment, not must_not).
         let joined = lits
             .iter()
             .map(|(_, c)| c.as_str())
@@ -450,7 +450,7 @@ mod tests {
             .join("|");
         assert!(joined.contains("un prompt propre"));
         assert!(!joined.to_lowercase().contains("commentaire"));
-        // L'identifiant must_nott_n'est pas un anti-pattern ici (pas un littéral).
+        // The identifier must_not is not an anti-pattern here (not a literal).
         let hits: Vec<_> = lits
             .iter()
             .flat_map(|(_, c)| find_antipatterns(c))
@@ -458,7 +458,7 @@ mod tests {
         assert!(hits.is_empty());
     }
 
-    /// Un littéral contenant un booster est flagué, avec sa ligne.
+    /// A literal containing a booster is flagged, with its line.
     #[test]
     fn scanner_flags_booster_in_literal() {
         let src = "let a = 1;\nlet s = \"this is CRITICAL\";\n";
@@ -475,14 +475,14 @@ mod tests {
         assert!(found_critical);
     }
 
-    /// Seuil : un libellé court (clé/id) n'est pas un prompt ; un long template
-    /// contenant un booster l'est.
+    /// Threshold: a short label (key/id) is not a prompt; a long template
+    /// containing a booster is.
     #[test]
     fn lint_file_min_prompt_length() {
         let dir = std::env::temp_dir().join(format!("lint-prompt-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let file = dir.join("sample.rs");
-        // « must_not » (court, clé de schéma) → ignoré ; long template « IMPORTANT » → flagué.
+        // « must_not » (short, schema key) → ignored; long template « IMPORTANT » → flagged.
         std::fs::write(
             &file,
             "let k = \"must_not\";\nlet p = \"This template is IMPORTANT and quite long enough to be a prompt\";\n",
@@ -491,12 +491,12 @@ mod tests {
         let hits = lint_file(&file);
         assert!(
             !hits.iter().any(|h| h.pattern == "must"),
-            "une clé courte « must_not » n'est pas un prompt"
+            "a short key « must_not » is not a prompt"
         );
         assert!(
             hits.iter()
                 .any(|h| h.category == Category::Booster && h.pattern == "important"),
-            "un long template avec booster est flagué"
+            "a long template with a booster is flagged"
         );
         let _ = std::fs::remove_file(&file);
     }

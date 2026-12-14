@@ -1,11 +1,11 @@
-//! Tool `shell` : exécution de commandes dans un PTY (backlog NX-028).
+//! `shell` tool: command execution in a PTY (backlog NX-028).
 //!
-//! - PTY via `portable-pty` (ConPTY sur Windows, ptmx sur Unix)
-//! - le kill interrompt le **groupe de processus** (Unix) / l'arbre
-//!   (Windows, limitation connue des enfants d'enfants)
-//! - code de sortie capturé (`exit_code`)
-//! - timeout et annulation du tour : kill + statut final (NX-010)
-//! - sortie bornée (1 Mo) pour ne pas saturer la mémoire
+//! - PTY via `portable-pty` (ConPTY on Windows, ptmx on Unix)
+//! - kill interrupts the **process group** (Unix) / the tree (Windows,
+//!   known limitation for children of children)
+//! - exit code captured (`exit_code`)
+//! - timeout and turn cancellation: kill + final status (NX-010)
+//! - bounded output (1 Mo) to avoid saturating memory
 
 use serde_json::{Value, json};
 use std::future::Future;
@@ -27,11 +27,11 @@ const MAX_OUTPUT_BYTES: usize = 1_000_000;
 const DEFAULT_ROWS: u16 = 40;
 const DEFAULT_COLS: u16 = 200;
 
-/// Outil `shell`.
+/// `shell` tool.
 pub struct ShellTool;
 
 impl ShellTool {
-    /// Outil prêt à l'enregistrement (schéma + description).
+    /// Tool ready for registration (schema + description).
     #[must_use]
     pub fn tool() -> Tool {
         let schema = json!({
@@ -129,9 +129,9 @@ impl ToolHandler for ShellTool {
                 }
             });
 
-            // Le `wait` court en parallèle : sur certaines plateformes
-            // (ConPTY) la fin de lecture du PTY n'est pas fiable après la
-            // mort de l'enfant ; la fin du processus est la source de vérité.
+            // The `wait` runs in parallel: on some platforms (ConPTY) the
+            // end of PTY reading is not reliable after the child's death;
+            // process end is the source of truth.
             let mut wait_handle = tokio::task::spawn_blocking(move || child.wait());
 
             let mut out: Vec<u8> = Vec::new();
@@ -163,8 +163,8 @@ impl ToolHandler for ShellTool {
                         None => break,
                     },
                     res = &mut wait_handle => {
-                        // Processus terminé : le lecteur peut encore vider le
-                        // buffer (ConPTY) — on attend un court instant.
+                        // Process finished: the reader may still drain the
+                        // buffer (ConPTY) — wait a short while.
                         let deadline =
                             tokio::time::Instant::now() + Duration::from_millis(300);
                         loop {
@@ -191,7 +191,7 @@ impl ToolHandler for ShellTool {
 
             let status = match final_status {
                 Some(s) => s.map_err(|e| ToolError::Io(format!("wait : {e}")))?,
-                // Sorti par EOF du lecteur : le wait doit aboutir aussitôt.
+                // Exited by reader EOF: the wait must complete immediately.
                 None => wait_handle
                     .await
                     .map_err(|e| ToolError::Io(format!("wait : {e}")))?
@@ -256,18 +256,20 @@ fn shell_binary() -> &'static str {
     "cmd"
 }
 
-/// Résultat brut d'une exécution PTY (exposé pour les tests de resize).
+/// Raw result of a PTY execution (exposed for the resize tests).
+#[cfg(test)]
 #[derive(Debug)]
 pub struct PtyOutcome {
-    /// Sortie brute.
+    /// Raw output.
     pub output: String,
-    /// Statut d'exit (0 = succès).
+    /// Exit status (0 = success).
     pub exit_code: u32,
-    /// Succès ?
+    /// Success?
     pub success: bool,
 }
 
-/// Exécute une commande simple dans un PTY de taille donnée (tests : resize).
+/// Runs a simple command in a PTY of a given size (tests: resize).
+#[cfg(test)]
 pub async fn run_in_pty(command: &str, rows: u16, cols: u16) -> Result<PtyOutcome, ToolError> {
     let pair = native_pty_system()
         .openpty(PtySize {
@@ -314,7 +316,7 @@ pub async fn run_in_pty(command: &str, rows: u16, cols: u16) -> Result<PtyOutcom
         }
     });
 
-    // Mêmes précautions que `run` : la fin du processus fait foi.
+    // Same precautions as `run`: process end is authoritative.
     let mut wait_handle = tokio::task::spawn_blocking(move || child.wait());
     let mut out: Vec<u8> = Vec::new();
     loop {
@@ -363,10 +365,10 @@ pub async fn run_in_pty(command: &str, rows: u16, cols: u16) -> Result<PtyOutcom
 mod tests {
     use super::*;
 
-    /// Garde-fou : un test PTY ne doit jamais figer (CI).
+    /// Guard: a PTY test must never hang (CI).
     const GUARD: std::time::Duration = std::time::Duration::from_secs(30);
 
-    /// Commande « dort N secondes » portable Unix/Windows.
+    /// Portable Unix/Windows "sleeps N seconds" command.
     fn long_sleep(secs: u64) -> String {
         #[cfg(unix)]
         {
@@ -418,7 +420,8 @@ mod tests {
             .await
             .expect("timeout du garde-fou PTY (annulation)")
             .unwrap();
-        // Le tour est annulé : l'outil signal l'annulation ou un échec.
+        // The turn is cancelled: the tool signals the cancellation or a
+        // failure.
         assert!(result.is_error);
     }
 
@@ -443,7 +446,7 @@ mod tests {
 
     #[test]
     fn pty_resize_is_functional() {
-        // Le resize doit être appliqué : la commande rapporte la taille.
+        // The resize must be applied: the command reports the size.
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -456,9 +459,8 @@ mod tests {
                 }
                 #[cfg(windows)]
                 {
-                    // `[Console]::WindowWidth` : lecture locale-indépendante de
-                    // la largeur de la console (le libellé de `mode con` est
-                    // localisé).
+                    // `[Console]::WindowWidth`: locale-independent read of
+                    // the console width (the `mode con` label is localized).
                     run_in_pty(
                         "powershell -NoProfile -Command [Console]::WindowWidth",
                         25,
@@ -483,8 +485,8 @@ mod tests {
 
     #[test]
     fn pty_process_group_is_killed() {
-        // L'arbre de processus est tué avec sa racine : un petit-fils
-        // (sleep en arrière-plan) ne survit pas au kill du groupe.
+        // The process tree is killed with its root: a grandchild (background
+        // sleep) does not survive the group kill.
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -510,7 +512,7 @@ mod tests {
                 .expect("timeout du garde-fou PTY (groupe)")
                 .unwrap();
                 assert!(result.is_error);
-                // L'enfant en arrière-plan doit être mort (plus de process à ce PID).
+                // The background child must be dead (no process at this PID).
                 let pid_str = tokio::time::timeout(
                     Duration::from_secs(5),
                     tokio::task::spawn_blocking(move || {
@@ -535,8 +537,8 @@ mod tests {
             }
             #[cfg(windows)]
             {
-                // Sur Windows, portable-pty tue le processus direct ; la
-                // garantie d'arbre complète est limitée (documenté).
+                // On Windows, portable-pty kills the direct process; the
+                // full-tree guarantee is limited (documented).
                 let tool = ShellTool::tool();
                 let result = tokio::time::timeout(
                     GUARD,

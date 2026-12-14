@@ -1,10 +1,10 @@
-//! Délégation des tools au client ACP (backlog NX-016).
+//! Tool delegation to the ACP client (backlog NX-016).
 //!
-//! Si le client déclare une capacité à `initialize` (`fs.readTextFile`,
-//! `fs.writeTextFile`, `terminal`), l'opération correspondante est servie par
-//! une requête agent→client (`fs/*`, `terminal/*`) ; sinon le backend local
-//! (disque / PTY) est utilisé. La frontière du root set s'applique **avant**
-//! toute requête client, quel que soit le backend.
+//! If the client declares a capability at `initialize` (`fs.readTextFile`,
+//! `fs.writeTextFile`, `terminal`), the corresponding operation is served by
+//! an agent→client request (`fs/*`, `terminal/*`); otherwise the local backend
+//! (disk / PTY) is used. The root-set boundary is applied **before** any
+//! client request, whatever the backend.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -24,11 +24,11 @@ use serde_json::Value;
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Plafond de l'attente d'un terminal client (le client gère son processus ;
-/// on borne ici l'attente du tour, aligné sur le PTY local).
+/// Cap on the wait for a client terminal (the client manages its own process;
+/// we bound the turn's wait here, aligned with the local PTY).
 const CLIENT_TERMINAL_TIMEOUT_SECS: u64 = 300;
 
-/// Binaire du shell + flag « exécute la commande » (même choix que le PTY).
+/// Shell binary + the "run the command" flag (same choice as the PTY).
 fn shell_command() -> (&'static str, &'static str) {
     if cfg!(windows) {
         ("cmd", "/C")
@@ -57,9 +57,9 @@ async fn release_terminal(conn: &ConnectionTo<Client>, session_id: &str, termina
         .await;
 }
 
-/// Outil `fs` : les ops `read`/`write` transitent par le client si la
-/// capacité correspondante est déclarée ; les autres ops (et le fallback)
-/// restent sur le backend local.
+/// `fs` tool: `read`/`write` ops go through the client when the
+/// corresponding capability is declared; the other ops (and the fallback)
+/// stay on the local backend.
 struct ClientFsHandler {
     inner: Arc<dyn ToolHandler>,
     conn: ConnectionTo<Client>,
@@ -78,7 +78,7 @@ impl ToolHandler for ClientFsHandler {
         let delegate = match op.as_str() {
             "read" => self.read_via_client,
             "write" => self.write_via_client,
-            // `edit` / `list` : pas d'équivalent ACP → backend local.
+            // `edit` / `list`: no ACP equivalent → local backend.
             _ => false,
         };
         if !delegate {
@@ -103,7 +103,7 @@ impl ToolHandler for ClientFsHandler {
         let cancel = ctx.cancel.clone();
 
         Box::pin(async move {
-            // Même frontière que le backend local, avant toute requête.
+            // Same boundary as the local backend, before any request.
             let target = resolve_in_roots(&roots, &cwd, &path)?;
             if cancel.is_cancelled() {
                 return Err(ToolError::Cancelled);
@@ -162,9 +162,9 @@ impl ToolHandler for ClientFsHandler {
     }
 }
 
-/// Outil `shell` : exécution dans un terminal **client**
+/// `shell` tool: execution in a **client** terminal
 /// (`terminal/create` → `terminal/wait_for_exit` → `terminal/output` →
-/// `terminal/release`), sinon backend PTY local.
+/// `terminal/release`), otherwise the local PTY backend.
 struct ClientShellHandler {
     inner: Arc<dyn ToolHandler>,
     conn: ConnectionTo<Client>,
@@ -199,8 +199,8 @@ impl ToolHandler for ClientShellHandler {
                 .map_err(|e| ToolError::Io(format!("client terminal/create : {e}")))?;
             let terminal_id = created.terminal_id;
 
-            // Attente de sortie : timeout ou annulation du tour → le
-            // processus client est tué (pas de fuite de terminal).
+            // Wait for exit: timeout or turn cancellation → the client
+            // process is killed (no terminal leak).
             let wait = WaitForTerminalExitRequest::new(session_id.clone(), terminal_id.clone());
             let exit = tokio::select! {
                 r = conn.send_request(wait).block_task() => match r {
@@ -261,8 +261,8 @@ impl ToolHandler for ClientShellHandler {
     }
 }
 
-/// Registre du tour : les tools de base, enveloppés de délégation client si
-/// la capacité correspondante est déclarée (sinon backend local).
+/// Turn registry: the base tools, wrapped in client delegation when the
+/// corresponding capability is declared (otherwise local backend).
 #[must_use]
 pub fn build_registry(
     base: &Registry,
@@ -297,7 +297,7 @@ pub fn build_registry(
         };
         registry = registry.register(wrapped);
     }
-    // Les autres tools (futurs) restent locaux tels quels.
+    // Other (future) tools stay local as-is.
     for (_, tool) in base.iter() {
         if tool.name != "fs" && tool.name != "shell" {
             registry = registry.register(tool.as_ref().clone());

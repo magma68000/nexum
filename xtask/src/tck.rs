@@ -1,16 +1,16 @@
-//! TCK ACP (NX-018) — kit de conformité.
+//! ACP TCK (NX-018) — conformance kit.
 //!
-//! Pilote l'agent Nexum (`nexum-acp`) comme un client ACP et assert les
-//! propriétés §7.1 / §7.5 de la spec : d'abord sur une connexion **en
-//! mémoire** (22 scénarios), puis en **transport stdio réel** (`nexum --acp`
-//! spawné — voir `tck_stdio`). Produit :
-//! - un rapport MD `target/tck/tck-report.md` (surcharge par la variable
-//!   d'environnement `NEXUM_TCK_REPORT_DIR` ; liste les écarts connus — le
-//!   TCK officiel est expérimental) ;
-//! - un rapport JSON `target/tck/report.json` ;
-//! - un code de sortie `0` seulement s'il n'y a **aucun échec** ni **aucun
-//!   scénario non exécuté** (les écarts connus, référencés par issue, sont
-//!   listés mais n'échouent pas la gate).
+//! Drives the Nexum agent (`nexum-acp`) as an ACP client and asserts the
+//! §7.1 / §7.5 properties of the spec: first over an **in-memory**
+//! connection (22 scenarios), then over a **real stdio transport**
+//! (`nexum --acp` spawned — see `tck_stdio`). Produces:
+//! - an MD report `target/tck/tck-report.md` (overridden by the
+//!   `NEXUM_TCK_REPORT_DIR` environment variable; lists the known gaps —
+//!   the official TCK is experimental);
+//! - a JSON report `target/tck/report.json`;
+//! - an exit code `0` only if there is **no failure** and **no scenario
+//!   not run** (the known gaps, referenced by issue, are listed but do
+//!   not fail the gate).
 
 use std::future::Future;
 use std::io;
@@ -24,7 +24,7 @@ use agent_client_protocol::Lines;
 use agent_client_protocol::v1::schema as v1;
 use futures::channel::mpsc;
 use futures::{SinkExt, StreamExt};
-use nexum_acp::NexumAgent;
+use nexum_acp::{NexumAgent, codes};
 use nexum_core::Store;
 use nexum_model::mock::{MockProvider, ScriptStep};
 use serde_json::{Value, json};
@@ -38,7 +38,7 @@ type BoxFut = Pin<Box<dyn Future<Output = ScenResult> + Send>>;
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
 // --------------------------------------------------------------------------
-// Scénarios
+// Scenarios
 // --------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,8 +46,8 @@ pub(crate) enum Status {
     Pass,
     Fail,
     Gap,
-    /// Non exécuté (ex. binaire absent pour le transport stdio) — jamais
-    /// compté comme un « pass ».
+    /// Not run (e.g. binary missing for the stdio transport) — never
+    /// counted as a « pass ».
     NotRun,
 }
 
@@ -65,7 +65,7 @@ impl Status {
 struct Scenario {
     id: &'static str,
     description: &'static str,
-    /// Issue de référence si le scénario est un écart connu (non implémenté).
+    /// Reference issue if the scenario is a known gap (not implemented).
     gap: Option<&'static str>,
 }
 
@@ -76,7 +76,7 @@ pub(crate) struct ScenarioResult {
     pub(crate) detail: Option<String>,
 }
 
-/// Section du rapport (mémoire, transport stdio…).
+/// Section of the report (in-memory, stdio transport…).
 pub(crate) struct Section {
     pub(crate) name: &'static str,
     pub(crate) results: Vec<ScenarioResult>,
@@ -91,7 +91,7 @@ fn gap(id: &'static str, description: &'static str, issue: &'static str) -> Scen
 }
 
 // --------------------------------------------------------------------------
-// Harness (client ACP sur connexion en mémoire — même fil que les tests)
+// Harness (ACP client on an in-memory connection — same wire as the tests)
 // --------------------------------------------------------------------------
 
 pub(crate) fn check(cond: bool, msg: impl Into<String>) -> ScenResult {
@@ -163,7 +163,7 @@ impl Harness {
         Self::spawn_perm(store, provider, None).await
     }
 
-    /// Comme `spawn`, avec un délai de vote des permissions (NX-015).
+    /// Like `spawn`, with a permission voting delay (NX-015).
     async fn spawn_perm(
         store: Store,
         provider: MockProvider,
@@ -207,8 +207,8 @@ impl Harness {
         }
     }
 
-    /// Un `session/update` de type `kind` ; les `usage_update`, deltas et
-    /// `$/cancel_request` intercalés sont tolérés (ordre du moteur / SDK).
+    /// A `session/update` of type `kind`; interleaved `usage_update`,
+    /// deltas and `$/cancel_request` are tolerated (engine/SDK ordering).
     async fn recv_update_of(&mut self, kind: &str, max: usize) -> Result<Value, String> {
         for _ in 0..max {
             let msg = self.recv().await?;
@@ -224,8 +224,9 @@ impl Harness {
                         other => return Err(format!("update inattendue avant {kind} : {other}")),
                     }
                 }
-                // Annulation JSON-RPC d'une requête agent→client (le SDK l'émet
-                // quand l'agent abandonne la requête, ex. timeout NX-015).
+                // JSON-RPC cancellation of an agent→client request (the SDK
+                // emits it when the agent abandons the request, e.g. the
+                // NX-015 timeout).
                 (Some("$/cancel_request"), None) => {}
                 (Some(m), Some(id)) => {
                     return Err(format!(
@@ -238,7 +239,7 @@ impl Harness {
         Err(format!("aucune update {kind} dans les {max} messages"))
     }
 
-    /// La requête agent→client `method` (id conservé tel quel : UUID string).
+    /// The agent→client request `method` (id kept as-is: UUID string).
     async fn recv_request(&mut self, method: &str, max: usize) -> Result<(Value, Value), String> {
         for _ in 0..max {
             let msg = self.recv().await?;
@@ -247,7 +248,7 @@ impl Harness {
                     return Ok((id.clone(), msg["params"].clone()));
                 }
                 (Some("session/update"), None) => {}
-                // Annulation JSON-RPC (idem `recv_update_of`).
+                // JSON-RPC cancellation (same as `recv_update_of`).
                 (Some("$/cancel_request"), None) => {}
                 _ => {
                     return Err(format!(
@@ -263,7 +264,7 @@ impl Harness {
         self.initialize_caps(protocol_version, json!({})).await
     }
 
-    /// `initialize` avec capacités client (NX-016).
+    /// `initialize` with client capabilities (NX-016).
     async fn initialize_caps(
         &mut self,
         protocol_version: Value,
@@ -309,14 +310,14 @@ impl Harness {
         self.send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
     }
 
-    /// Vote `cancelled` (annulation du tour pendant la demande, §7.5).
+    /// `cancelled` vote (turn cancellation during the request, §7.5).
     fn vote_cancelled(&self, id: &Value) {
         let resp = v1::RequestPermissionResponse::new(v1::RequestPermissionOutcome::Cancelled);
         let result = serde_json::to_value(&resp).expect("sérialise le vote");
         self.send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
     }
 
-    /// Répond à une requête agent→client (`fs/*`, `terminal/*` — NX-016).
+    /// Answers an agent→client request (`fs/*`, `terminal/*` — NX-016).
     fn respond_client(&self, id: &Value, result: Value) {
         self.send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
     }
@@ -335,7 +336,7 @@ impl Harness {
 }
 
 // --------------------------------------------------------------------------
-// Implémentations des scénarios
+// Scenario implementations
 // --------------------------------------------------------------------------
 
 fn init_last_supported_version() -> BoxFut {
@@ -353,8 +354,8 @@ fn init_last_supported_version() -> BoxFut {
 }
 
 fn init_unknown_version_never_errors() -> BoxFut {
-    // §7.1 : version demandée non supportée → la dernière version supportée,
-    // jamais une erreur de version (le client se déconnecte alors).
+    // §7.1: unsupported requested version → the last supported version,
+    // never a version error (the client would disconnect then).
     Box::pin(async move {
         let store = fresh_store("init2").await;
         let mut h = Harness::spawn(store, MockProvider::new(Vec::new())).await;
@@ -509,7 +510,7 @@ fn full_turn_streams_tool_calls_and_usage() -> BoxFut {
             format!("usage_update absent du flux : {kinds:?}"),
         )?;
         check(saw_agent_text, format!("texte agent absent : {kinds:?}"))?;
-        // Trace store : l'appel d'outil a un statut final + résultat (NX-010).
+        // Store trace: the tool call has a final status + result (NX-010).
         let calls = check_store
             .load_tool_calls(&sid)
             .await
@@ -528,8 +529,8 @@ fn full_turn_streams_tool_calls_and_usage() -> BoxFut {
 }
 
 fn cancel_mid_turn_is_clean() -> BoxFut {
-    // §7.5 : annulation → stop reason `cancelled`, aucune erreur, tous les
-    // tool-calls non terminés reçoivent leur `tool_call_update` final.
+    // §7.5: cancellation → stop reason `cancelled`, no error, all
+    // unfinished tool calls receive their final `tool_call_update`.
     Box::pin(async move {
         let dir = fresh_dir("cancel");
         let store = fresh_store("cancel").await;
@@ -559,7 +560,7 @@ fn cancel_mid_turn_is_clean() -> BoxFut {
             resp["result"]["stopReason"] == "cancelled",
             format!("stopReason attendu cancelled : {resp}"),
         );
-        // Statut final écrit dans le store (NX-010).
+        // Final status written in the store (NX-010).
         let calls = check_store
             .load_tool_calls(&sid)
             .await
@@ -575,8 +576,8 @@ fn cancel_mid_turn_is_clean() -> BoxFut {
 }
 
 fn cancelled_tool_maps_to_failed_with_explicit_content() -> BoxFut {
-    // §7.5 : à la volée ACP, `cancelled` → `failed` avec contenu explicite,
-    // émis avant la réponse d'annulation.
+    // §7.5: on the ACP wire, `cancelled` → `failed` with explicit content,
+    // emitted before the cancellation response.
     Box::pin(async move {
         let dir = fresh_dir("cancelmap");
         let store = fresh_store("cancelmap").await;
@@ -594,7 +595,7 @@ fn cancelled_tool_maps_to_failed_with_explicit_content() -> BoxFut {
         tokio::time::sleep(Duration::from_millis(500)).await;
         h.cancel_notification(&sid);
 
-        // L'update finale du tool arrive avant la réponse d'annulation.
+        // The tool's final update arrives before the cancellation response.
         let update = h.recv_update_of("tool_call_update", 20).await?;
         check(
             update["status"] == "failed",
@@ -768,8 +769,8 @@ fn permission_reject_fails_tool_with_explicit_content() -> BoxFut {
 }
 
 fn permission_timeout_denies_with_notice() -> BoxFut {
-    // NX-015 : aucun vote avant le délai → `deny` + notice (contenu explicite
-    // du tool refusé) ; le tour se poursuit sans erreur.
+    // NX-015: no vote before the deadline → `deny` + notice (explicit
+    // content of the refused tool); the turn continues without error.
     Box::pin(async move {
         let dir = fresh_dir("perm-timeout");
         let store = fresh_store("perm-timeout").await;
@@ -791,7 +792,7 @@ fn permission_timeout_denies_with_notice() -> BoxFut {
         h.prompt(3, &sid, "lis sans vote");
         h.recv_update_of("tool_call", 20).await?;
         let (_perm_id, _perm) = h.recv_request("session/request_permission", 20).await?;
-        // Pas de vote : l'agent doit résoudre la demande seul (timeout → deny).
+        // No vote: the agent must resolve the request on its own (timeout → deny).
         let update = h.recv_update_of("tool_call_update", 20).await?;
         check(
             update["status"] == "failed",
@@ -816,8 +817,8 @@ fn permission_timeout_denies_with_notice() -> BoxFut {
 }
 
 fn permission_cancelled_outcome_no_error() -> BoxFut {
-    // NX-015 : vote `cancelled` (annulation du tour pendant la demande) →
-    // `deny`, sans erreur `-32xxx`.
+    // NX-015: `cancelled` vote (turn cancellation during the request) →
+    // `deny`, no `-32xxx` error.
     Box::pin(async move {
         let dir = fresh_dir("perm-cancelled");
         let store = fresh_store("perm-cancelled").await;
@@ -851,8 +852,8 @@ fn permission_cancelled_outcome_no_error() -> BoxFut {
 }
 
 fn permission_double_vote_resolved_once() -> BoxFut {
-    // NX-015 : double vote → le premier vote gagne, l'outil court **une**
-    // fois ; le second vote (même id) est ignoré (demande déjà résolue).
+    // NX-015: double vote → the first vote wins, the tool runs **once**;
+    // the second vote (same id) is ignored (request already resolved).
     Box::pin(async move {
         let dir = fresh_dir("perm-double");
         let store = fresh_store("perm-double").await;
@@ -873,7 +874,7 @@ fn permission_double_vote_resolved_once() -> BoxFut {
         let (perm_id, _perm) = h.recv_request("session/request_permission", 20).await?;
         h.vote_permission(&perm_id, "allow_once");
         tokio::time::sleep(Duration::from_millis(200)).await;
-        // Second vote, même id : la demande est déjà résolue.
+        // Second vote, same id: the request is already resolved.
         h.vote_permission(&perm_id, "reject_once");
         let resp = h.recv_response(3).await?;
         check(
@@ -894,8 +895,9 @@ fn permission_double_vote_resolved_once() -> BoxFut {
 }
 
 fn client_fs_read_delegated() -> BoxFut {
-    // NX-016 : capacité `fs.readTextFile` déclarée → requête
-    // `fs/read_text_file` au client ; le contenu local (décor) n'apparaît pas.
+    // NX-016: `fs.readTextFile` capability declared →
+    // `fs/read_text_file` request to the client; the local content (set
+    // dressing) does not appear.
     Box::pin(async move {
         let dir = fresh_dir("caps-read");
         let store = fresh_store("caps-read").await;
@@ -960,8 +962,9 @@ fn client_fs_read_delegated() -> BoxFut {
 }
 
 fn client_fs_write_delegated() -> BoxFut {
-    // NX-016 : capacité `fs.writeTextFile` déclarée → requête
-    // `fs/write_text_file` au client ; le disque local n'est pas touché.
+    // NX-016: `fs.writeTextFile` capability declared →
+    // `fs/write_text_file` request to the client; the local disk is
+    // untouched.
     Box::pin(async move {
         let dir = fresh_dir("caps-write");
         let store = fresh_store("caps-write").await;
@@ -1006,8 +1009,8 @@ fn client_fs_write_delegated() -> BoxFut {
 }
 
 fn client_terminal_delegated() -> BoxFut {
-    // NX-016 : capacité `terminal` déclarée → exécution dans un terminal
-    // client (create → wait_for_exit → output → release) ; pas de PTY local.
+    // NX-016: `terminal` capability declared → execution in a client
+    // terminal (create → wait_for_exit → output → release); no local PTY.
     Box::pin(async move {
         let dir = fresh_dir("caps-term");
         let store = fresh_store("caps-term").await;
@@ -1084,9 +1087,9 @@ fn client_terminal_delegated() -> BoxFut {
 }
 
 fn local_backend_without_caps() -> BoxFut {
-    // NX-016 : aucune capacité déclarée → backend local ; aucune requête
-    // `fs/*` / `terminal/*` ne part vers le client (toute requête inattendue
-    // fait échouer le harnais).
+    // NX-016: no capability declared → local backend; no `fs/*` /
+    // `terminal/*` request goes to the client (any unexpected request
+    // fails the harness).
     Box::pin(async move {
         let dir = fresh_dir("caps-none");
         let store = fresh_store("caps-none").await;
@@ -1100,7 +1103,7 @@ fn local_backend_without_caps() -> BoxFut {
             ScriptStep::Text("lu localement".to_owned()),
         ];
         let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
-        h.initialize(json!(1)).await?; // clientCapabilities : {}
+        h.initialize(json!(1)).await?; // clientCapabilities: {}
         let sid = h.new_session(&dir).await?;
         allow_fs_read(&check_store, &sid).await;
         h.prompt(3, &sid, "lis hello.txt");
@@ -1211,13 +1214,21 @@ fn load_replays_history_in_seq_order() -> BoxFut {
     })
 }
 
-/// §7.5 : les codes custom Nexum sont hors des plages réservées
-/// (`-32768..-32000` et `-32899..-32800`).
+/// §7.5: the Nexum custom codes are outside the reserved ranges
+/// (`-32768..-32000` and `-32899..-32800`).
 fn custom_codes_outside_reserved_ranges() -> BoxFut {
     Box::pin(async move {
-        for code in [-32901i64, -32902, -32903, -32904, -32905] {
+        // `nexum-acp` constants (single source of the §7.5 codes) rather
+        // than duplicated literals.
+        for code in [
+            codes::BUDGET_EXHAUSTED,
+            codes::POLICY_DENIED,
+            codes::FILE_LOCKED,
+            codes::PROVIDER_ERROR,
+            codes::SESSION_HELD,
+        ] {
             check(
-                !(-32768..=-32000).contains(&code) && !(-32899..=-32800).contains(&code),
+                !(-32768i32..=-32000).contains(&code) && !(-32899i32..=-32800).contains(&code),
                 format!("code {code} dans une plage réservée"),
             )?;
         }
@@ -1226,7 +1237,7 @@ fn custom_codes_outside_reserved_ranges() -> BoxFut {
 }
 
 // --------------------------------------------------------------------------
-// Lancement + rapport
+// Launch + report
 // --------------------------------------------------------------------------
 
 struct ScenRunner {
@@ -1366,8 +1377,8 @@ fn known_gaps() -> Vec<Scenario> {
     )]
 }
 
-/// Répertoire du rapport : `target/tck` sous la racine du workspace par
-/// défaut, surchargé par la variable d'environnement `NEXUM_TCK_REPORT_DIR`.
+/// Report directory: `target/tck` under the workspace root by default,
+/// overridden by the `NEXUM_TCK_REPORT_DIR` environment variable.
 fn report_dir_for(workspace: &Path, env: Option<&std::ffi::OsStr>) -> PathBuf {
     match env {
         Some(v) if !v.is_empty() => PathBuf::from(v),
@@ -1382,7 +1393,7 @@ fn report_dir(workspace: &Path) -> PathBuf {
     )
 }
 
-/// Totaux globaux sur toutes les sections.
+/// Global totals over all sections.
 fn count_status(sections: &[Section], want: Status) -> usize {
     sections
         .iter()
@@ -1391,10 +1402,10 @@ fn count_status(sections: &[Section], want: Status) -> usize {
         .count()
 }
 
-/// Écrit le rapport JSON (`report.json`) et le rapport MD (`tck-report.md`)
-/// sous le répertoire de rapport. Renvoie le chemin du MD ou une erreur
-/// propre — le verdict des scénarios est indépendant de la réussite
-/// d'écriture du rapport.
+/// Writes the JSON report (`report.json`) and the MD report
+/// (`tck-report.md`) under the report directory. Returns the MD path or a
+/// clean error — the scenarios' verdict is independent of the report's
+/// write success.
 fn write_reports(sections: &[Section]) -> Result<PathBuf, String> {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -1409,7 +1420,7 @@ fn write_reports(sections: &[Section]) -> Result<PathBuf, String> {
     let n_notrun = count_status(sections, Status::NotRun);
     let gate = n_fail == 0 && n_notrun == 0;
 
-    // Rapport JSON (machine).
+    // JSON report (machine).
     let report = json!({
         "generated_at": generated,
         "protocol": "ACP v1 (agent-client-protocol 5.8.0)",
@@ -1445,7 +1456,7 @@ fn write_reports(sections: &[Section]) -> Result<PathBuf, String> {
     )
     .map_err(|e| format!("écrit {} : {e}", json_path.display()))?;
 
-    // Rapport MD (sous target/tck par défaut — plus de dépendance à docs/spec/).
+    // MD report (under target/tck by default — no more dependency on docs/spec/).
     let mut md = String::new();
     md.push_str("# Rapport TCK — Nexum ACP (NX-018)\n\n");
     md.push_str(
@@ -1495,8 +1506,8 @@ fn write_reports(sections: &[Section]) -> Result<PathBuf, String> {
     Ok(md_path)
 }
 
-/// Lance le TCK (NX-018) : les scénarios mémoire (gate 100 %) PUIS les
-/// scénarios de transport stdio sur le vrai binaire.
+/// Runs the TCK (NX-018): the in-memory scenarios (100 % gate) THEN the
+/// stdio transport scenarios on the real binary.
 pub fn run() -> std::process::ExitCode {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -1524,7 +1535,7 @@ pub fn run() -> std::process::ExitCode {
             }
         }
     }
-    // Les écarts connus sont listés (TCK officiel expérimental).
+    // The known gaps are listed (official TCK is experimental).
     for g in known_gaps() {
         memoire.push(ScenarioResult {
             id: g.id,
@@ -1534,7 +1545,7 @@ pub fn run() -> std::process::ExitCode {
         });
     }
 
-    // Transport stdio : le vrai binaire (spawn par scénario, jamais par message).
+    // Stdio transport: the real binary (spawn per scenario, never per message).
     let (transport, action_requise) = crate::tck_stdio::run_transport_scenarios();
     let sections = vec![
         Section {
@@ -1554,8 +1565,8 @@ pub fn run() -> std::process::ExitCode {
         "tck : {n_pass} pass / {n_fail} fail / {n_gap} écarts connus / {n_notrun} non exécutés"
     );
 
-    // Le verdict des scénarios est imprimé AVANT toute écriture de rapport :
-    // un échec d'écriture ne masque jamais le verdict (résumé console + JSON).
+    // The scenarios' verdict is printed BEFORE any report write:
+    // a write failure never masks the verdict (console summary + JSON).
     let report = write_reports(&sections);
     match &report {
         Ok(path) => eprintln!("tck : rapport : {}", path.display()),
@@ -1575,8 +1586,8 @@ pub fn run() -> std::process::ExitCode {
 mod tests {
     use super::*;
 
-    /// La résolution du répertoire de rapport suit la surcharge
-    /// `NEXUM_TCK_REPORT_DIR` (variable absente ou vide → défaut `target/tck`).
+    /// Report directory resolution follows the `NEXUM_TCK_REPORT_DIR`
+    /// override (variable absent or empty → default `target/tck`).
     #[test]
     fn report_dir_suit_la_surcharge_env() {
         let ws = Path::new("racine-fictive");

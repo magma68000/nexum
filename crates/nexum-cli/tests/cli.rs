@@ -1,7 +1,7 @@
-//! Tests d'intégration du binaire `nexum` (NX-080 headless, NX-081 `--acp`).
+//! Integration tests for the `nexum` binary (NX-080 headless, NX-081 `--acp`).
 //!
-//! Le binaire est invoqué en processus ; la sortie headless doit être
-//! machine-readable et le code de sortie refléter la raison d'arrêt.
+//! The binary is invoked as a process; the headless output must be
+//! machine-readable and the exit code must reflect the stop reason.
 
 #![allow(unused_crate_dependencies)]
 
@@ -20,7 +20,7 @@ fn exe() -> &'static str {
     env!("CARGO_BIN_EXE_nexum")
 }
 
-/// NX-080 : sortie machine-readable + code de sortie `end_turn` = 0.
+/// NX-080: machine-readable output + exit code `end_turn` = 0.
 #[test]
 fn run_headless_emits_json_and_exit_code() {
     let dir = tmp("run");
@@ -47,9 +47,9 @@ fn run_headless_emits_json_and_exit_code() {
         ])
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(0), "sortie : {:?}", out);
+    assert_eq!(out.status.code(), Some(0), "exit: {:?}", out);
     let v: Value =
-        serde_json::from_str(std::str::from_utf8(&out.stdout).unwrap()).expect("JSON valide");
+        serde_json::from_str(std::str::from_utf8(&out.stdout).unwrap()).expect("valid JSON");
     assert_eq!(v["stopReason"], "end_turn");
     assert_eq!(v["text"], "lu");
     assert!(v["sessionId"].is_string());
@@ -57,7 +57,7 @@ fn run_headless_emits_json_and_exit_code() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// NX-080 : budget épuisé → code de sortie 20 (stop_reason `budget`).
+/// NX-080: budget exhausted → exit code 20 (stop_reason `budget`).
 #[test]
 fn run_headless_budget_exhausted_exit_20() {
     let dir = tmp("budget");
@@ -83,14 +83,14 @@ fn run_headless_budget_exhausted_exit_20() {
         ])
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(20), "sortie : {:?}", out);
+    assert_eq!(out.status.code(), Some(20), "exit: {:?}", out);
     let v: Value =
-        serde_json::from_str(std::str::from_utf8(&out.stdout).unwrap()).expect("JSON valide");
+        serde_json::from_str(std::str::from_utf8(&out.stdout).unwrap()).expect("valid JSON");
     assert_eq!(v["stopReason"], "budget");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// NX-081 : `--acp` répond à `initialize` sur stdio (serveur embarqué).
+/// NX-081: `--acp` answers `initialize` over stdio (embedded server).
 #[test]
 fn acp_mode_answers_initialize() {
     let dir = tmp("acp");
@@ -115,11 +115,8 @@ fn acp_mode_answers_initialize() {
         r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":1,"clientCapabilities":{{}}}}}}"#
     )
     .unwrap();
-    let line = lines
-        .next()
-        .expect("réponse du serveur")
-        .expect("ligne de sortie");
-    let v: Value = serde_json::from_str(&line).expect("JSON-RPC valide");
+    let line = lines.next().expect("server response").expect("output line");
+    let v: Value = serde_json::from_str(&line).expect("valid JSON-RPC");
     assert_eq!(v["result"]["protocolVersion"], 1);
     assert_eq!(v["result"]["agentInfo"]["name"], "nexum");
     let _ = child.kill();
@@ -127,12 +124,12 @@ fn acp_mode_answers_initialize() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// P0-A : deux lancements successifs du binaire (deux processus, deux seeds)
-/// sur le **même** store réussissent tous deux. Avant la correction, le second
-/// échouait dès le message utilisateur `m-1` (clé primaire `messages.id`
-/// déjà insérée par le premier) — et aurait de nouveau collé sur
-/// `call-mock-1` (`tool_calls.id`) : le tour se terminait en `error`,
-/// code de sortie 1.
+/// P0-A: two successive runs of the binary (two processes, two seeds)
+/// on the **same** store both succeed. Before the fix, the second one
+/// failed as early as the user message `m-1` (primary key `messages.id`
+/// already inserted by the first) — and would have collided again on
+/// `call-mock-1` (`tool_calls.id`): the turn ended in `error`,
+/// exit code 1.
 #[test]
 fn run_mock_twice_same_store_both_succeed() {
     let dir = tmp("twice");
@@ -161,29 +158,29 @@ fn run_mock_twice_same_store_both_succeed() {
             ])
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(0), "lancement {i} : {:?}", out);
+        assert_eq!(out.status.code(), Some(0), "run {i}: {:?}", out);
         let v: Value =
-            serde_json::from_str(std::str::from_utf8(&out.stdout).unwrap()).expect("JSON valide");
-        assert_eq!(v["stopReason"], "end_turn", "lancement {i} : {v}");
+            serde_json::from_str(std::str::from_utf8(&out.stdout).unwrap()).expect("valid JSON");
+        assert_eq!(v["stopReason"], "end_turn", "run {i}: {v}");
         session_ids.push(v["sessionId"].as_str().unwrap().to_owned());
     }
     assert_ne!(
         session_ids[0], session_ids[1],
-        "les deux lancements doivent ouvrir des sessions distinctes : {session_ids:?}"
+        "the two runs must open distinct sessions: {session_ids:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// NX-FU-01 (best effort) : smoke multi-processus réel — A (`repl`) crash
-/// pendant un tour long ; B (`run`) réussit en parallèle (lease d'A valide) ;
-/// après l'expiration du TTL, C (`run`) reprend la session orpheline d'A
-/// (tour fermé `cancelled`, tool call marqué `failed`) et le signale sur
-/// stderr (stdout est réservé au JSON headless).
+/// NX-FU-01 (best effort): real multi-process smoke — A (`repl`) crashes
+/// during a long turn; B (`run`) succeeds in parallel (A's lease still valid);
+/// after the TTL expires, C (`run`) takes over A's orphaned session
+/// (turn closed `cancelled`, tool call marked `failed`) and reports it on
+/// stderr (stdout is reserved for headless JSON).
 ///
-/// La direction critique (jamais de reprise sous un lease valide) est couverte
-/// de façon déterministe au niveau store (`recover_skips_session_held_by_live_
-/// other_owner`) ; ce test vérifie le câblage bout-en-bout (TTL `NEXUM_LEASE_
-/// TTL_MS`, heartbeat, reprise au démarrage).
+/// The critical direction (never resume under a valid lease) is covered
+/// deterministically at the store level (`recover_skips_session_held_by_live_
+/// other_owner`); this test verifies the end-to-end wiring (TTL `NEXUM_LEASE_
+/// TTL_MS`, heartbeat, startup resume).
 #[test]
 fn run_repl_crash_recovery_smoke() {
     let dir = tmp("crash-recovery");
@@ -204,8 +201,8 @@ fn run_repl_crash_recovery_smoke() {
     .unwrap();
     std::fs::write(dir.join("script_b.json"), r#"[ { "text": "ok" } ]"#).unwrap();
 
-    // A : repl mock, un tour long (shell ~15 s), TTL de lease 3 s — le
-    // heartbeat renouvelle le lease tant qu'A vit.
+    // A: mock repl, one long turn (shell ~15 s), 3 s lease TTL — the
+    // heartbeat renews the lease as long as A is alive.
     let mut a = std::process::Command::new(exe())
         .args([
             "repl",
@@ -227,7 +224,7 @@ fn run_repl_crash_recovery_smoke() {
     writeln!(a_stdin, "go").unwrap();
     a_stdin.flush().unwrap();
 
-    // Attente du démarrage du tour (l'appel shell est annoncé sur stdout).
+    // Wait for the turn to start (the shell call is announced on stdout).
     let a_stdout = a.stdout.take().unwrap();
     let a_out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     {
@@ -254,12 +251,12 @@ fn run_repl_crash_recovery_smoke() {
     });
     assert!(
         started,
-        "le tour d'A n'a pas démarré : {}",
+        "A's turn did not start: {}",
         String::from_utf8_lossy(&a_out.lock().unwrap())
     );
 
-    // B : un tour normal sur le même store réussit (A tient encore son
-    // lease — renouvelé par le heartbeat).
+    // B: a normal turn on the same store succeeds (A still holds its
+    // lease — renewed by the heartbeat).
     let out_b = std::process::Command::new(exe())
         .args([
             "run",
@@ -275,20 +272,20 @@ fn run_repl_crash_recovery_smoke() {
         .env("NEXUM_LEASE_TTL_MS", "3000")
         .output()
         .unwrap();
-    assert_eq!(out_b.status.code(), Some(0), "B : {:?}", out_b);
+    assert_eq!(out_b.status.code(), Some(0), "B: {:?}", out_b);
     let v_b: Value =
-        serde_json::from_str(std::str::from_utf8(&out_b.stdout).unwrap()).expect("JSON de B");
+        serde_json::from_str(std::str::from_utf8(&out_b.stdout).unwrap()).expect("B's JSON");
     assert_eq!(v_b["stopReason"], "end_turn");
 
-    // Crash d'A (kill) : le lease n'est plus renouvelé.
+    // A crashes (kill): the lease is no longer renewed.
     a.kill().unwrap();
     a.wait().unwrap();
 
-    // Expiration du TTL (3 s après le dernier renouvellement) + marge.
+    // TTL expiry (3 s after the last renewal) + margin.
     std::thread::sleep(std::time::Duration::from_secs(4));
 
-    // C : la reprise au démarrage ferme le tour orphelin d'A — signalée sur
-    // stderr (contient « reprise » et le nombre de tours fermés).
+    // C: the startup resume closes A's orphaned turn — reported on
+    // stderr (contains "reprise" and the number of closed turns).
     let out_c = std::process::Command::new(exe())
         .args([
             "run",
@@ -304,14 +301,14 @@ fn run_repl_crash_recovery_smoke() {
         .env("NEXUM_LEASE_TTL_MS", "3000")
         .output()
         .unwrap();
-    assert_eq!(out_c.status.code(), Some(0), "C : {:?}", out_c);
+    assert_eq!(out_c.status.code(), Some(0), "C: {:?}", out_c);
     let v_c: Value =
-        serde_json::from_str(std::str::from_utf8(&out_c.stdout).unwrap()).expect("JSON de C");
+        serde_json::from_str(std::str::from_utf8(&out_c.stdout).unwrap()).expect("C's JSON");
     assert_eq!(v_c["stopReason"], "end_turn");
     let stderr_c = std::str::from_utf8(&out_c.stderr).unwrap_or("");
     assert!(
         stderr_c.contains("reprise") && stderr_c.contains("1 tour(s) fermé(s)"),
-        "reprise attendue sur stderr : {stderr_c:?}"
+        "resume expected on stderr: {stderr_c:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

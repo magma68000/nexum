@@ -1,15 +1,15 @@
-//! Compaction de contexte — **source unique** des seuils (spec §7.3, règle 7).
+//! Context compaction — **single source** of the thresholds (spec §7.3, rule 7).
 //!
-//! Ce crate est **pur** (graphe §5.2) : aucune I/O, aucune dépendance
-//! interne ; il reçoit des nombres et renvoie des décisions. L'orchestration
-//! (call de résumé, persistance, événementiel) vit dans `nexum-core`.
+//! This crate is **pure** (graph §5.2): no I/O, no internal dependency;
+//! it receives numbers and returns decisions. Orchestration (summary call,
+//! persistence, eventing) lives in `nexum-core`.
 //!
-//! - [`estimate`] : estimateur de tokens (chars/4, CJK ×1.5) — NX-045
-//! - [`thresholds`] : `compute_thresholds` + table §7.3 — NX-046
-//! - [`trigger`] : décision warn/auto/hard sur mesure réelle — NX-047
-//! - [`summary`] : paramètres du call de résumé (max_output dynamique) — NX-048
-//! - [`breaker`] : 3 échecs consécutifs → l'auto NOOP — NX-049
-//! - [`retention`] : suffixe conservé + préfixe stable — NX-050
+//! - [`estimate`]: token estimator (chars/4, CJK ×1.5) — NX-045
+//! - [`thresholds`]: `compute_thresholds` + §7.3 table — NX-046
+//! - [`trigger`]: warn/auto/hard decision on the real measurement — NX-047
+//! - [`summary`]: summary call parameters (dynamic max_output) — NX-048
+//! - [`breaker`]: 3 consecutive failures → auto NOOP — NX-049
+//! - [`retention`]: retained suffix + stable prefix — NX-050
 
 pub mod breaker;
 pub mod estimate;

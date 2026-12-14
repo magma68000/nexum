@@ -1,30 +1,30 @@
-//! Déclenchement warn/auto/hard (backlog NX-047, spec §7.3).
+//! warn/auto/hard triggering (backlog NX-047, spec §7.3).
 //!
-//! **La mesure API prime, l'estimation fait office de filet** : la pression
-//! est le maximum des deux. L'estimation ne sert jamais à se déclarer « sous
-//! le seuil » pour éviter la compaction — elle ne peut qu'ajouter de la
-//! pression.
+//! **The API measurement takes precedence, the estimate is a safety net**:
+//! the pressure is the maximum of the two. The estimate is never used to
+//! declare "below the threshold" to avoid compaction — it can only add
+//! pressure.
 
 use crate::threshold::Thresholds;
 
-/// Décision de déclenchement pour l'état courant du contexte.
+/// Trigger decision for the current state of the context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompactionAction {
-    /// Sous le seuil warn.
+    /// Below the warn threshold.
     None,
-    /// Notification client + signal au modèle (donnée, pas injonction).
+    /// Client notification + signal to the model (data, not an injunction).
     Warn,
-    /// Compaction automatique (soumise au breaker).
+    /// Automatic compaction (subject to the breaker).
     Auto,
-    /// Compaction forcée — bypasse le breaker.
+    /// Forced compaction — bypasses the breaker.
     Hard,
 }
 
-/// Évalue la pression du contexte contre les seuils.
+/// Evaluates the context pressure against the thresholds.
 ///
-/// `measured` : derniers tokens d'entrée mesurés par l'API (si dispo) ;
-/// `estimated` : estimation du contexte courant (filet, peut être en avance
-/// sur la mesure).
+/// `measured`: last input tokens measured by the API (if available);
+/// `estimated`: estimate of the current context (safety net, may be ahead
+/// of the measurement).
 #[must_use]
 pub fn evaluate(measured: Option<u32>, estimated: u32, th: &Thresholds) -> CompactionAction {
     let pressure = measured.unwrap_or(0).max(estimated);
@@ -48,27 +48,27 @@ mod tests {
         compute_thresholds(window, crate::threshold::DEFAULT_PCT)
     }
 
-    /// NX-047 : la mesure API prime.
+    /// NX-047: the API measurement takes precedence.
     #[test]
     fn measured_takes_precedence() {
         let t = th(200_000); // warn 147k, auto 167k, hard 177k
-        // Mesure au-dessus de auto, estimation basse (stale) → auto.
+        // Measurement above auto, low (stale) estimate → auto.
         assert_eq!(evaluate(Some(170_000), 100_000, &t), CompactionAction::Auto);
-        // Mesure au-dessus de hard → hard, quelle que soit l'estimation.
+        // Measurement above hard → hard, whatever the estimate.
         assert_eq!(evaluate(Some(180_000), 1, &t), CompactionAction::Hard);
     }
 
-    /// NX-047 : l'estimation est un filet — elle déclenche tôt.
+    /// NX-047: the estimate is a safety net — it triggers early.
     #[test]
     fn estimated_is_a_safety_net() {
         let t = th(200_000);
-        // Pas encore de mesure, estimation au-dessus de auto → auto.
+        // No measurement yet, estimate above auto → auto.
         assert_eq!(evaluate(None, 170_000, &t), CompactionAction::Auto);
-        // Mesure basse + estimation haute → auto (jamais « sous le seuil »).
+        // Low measurement + high estimate → auto (never "below the threshold").
         assert_eq!(evaluate(Some(100_000), 168_000, &t), CompactionAction::Auto);
     }
 
-    /// L'estimation ne peut jamais *abaisser* la décision.
+    /// The estimate can never *lower* the decision.
     #[test]
     fn estimated_never_suppresses() {
         let t = th(200_000);
@@ -77,7 +77,7 @@ mod tests {
         assert_eq!(evaluate(Some(167_000), 0, &t), CompactionAction::Auto);
     }
 
-    /// Sous warn : aucune action.
+    /// Below warn: no action.
     #[test]
     fn below_warn_is_none() {
         let t = th(200_000);
@@ -85,7 +85,7 @@ mod tests {
         assert_eq!(evaluate(None, 146_999, &t), CompactionAction::None);
     }
 
-    /// Aux frontières exactes : le seuil inclus déclenche.
+    /// At the exact boundaries: the included threshold triggers.
     #[test]
     fn boundaries_inclusive() {
         let t = th(200_000);

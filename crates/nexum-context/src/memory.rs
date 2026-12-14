@@ -1,48 +1,49 @@
-//! Mémoire sémantique de workspace (backlog NX-042, Q6 tranchée : N max + LRU).
+//! Semantic workspace memory (backlog NX-042, Q6 decided: N max + LRU).
 //!
-//! La mémoire est **par workspace** (le store vit dans `.nexum/`). Une mémoire
-//! écrite (sur demande utilisateur) est injectée au tour suivant. La rétention
-//! est un N max avec remplacement LRU : au-delà de [`N_MAX`], la mémoire la
-//! moins récemment utilisée est évincée.
+//! The memory is **per workspace** (the store lives in `.nexum/`). A memory
+//! written (on user request) is injected at the next turn. The retention is
+//! an N max with LRU replacement: beyond [`N_MAX`], the least recently used
+//! memory is evicted.
 
 use nexum_store::{MemoryRow, Store};
 
-/// N max de mémoires par workspace (Q6 : LRU au-delà de ce plafond).
+/// N max of memories per workspace (Q6: LRU beyond this ceiling).
 pub const N_MAX: i64 = 20;
 
-/// Facade de mémoire sémantique sur le store.
+/// Facade of semantic memory on the store.
 #[derive(Clone)]
 pub struct Memory {
     store: Store,
-    /// Plafond de mémoires (défaut [`N_MAX`]).
+    /// Ceiling of memories (default [`N_MAX`]).
     max: i64,
 }
 
 impl Memory {
-    /// Construit la facade avec le plafond [`N_MAX`].
+    /// Builds the facade with the [`N_MAX`] ceiling.
     #[must_use]
     pub fn new(store: Store) -> Self {
         Self { store, max: N_MAX }
     }
 
-    /// Plafond personnalisé (tests).
+    /// Custom ceiling (tests).
+    #[cfg(test)]
     #[must_use]
     pub fn with_max(store: Store, max: i64) -> Self {
         Self { store, max }
     }
 
-    /// Écrit (ou met à jour) une mémoire ; la rétention LRU est appliquée.
-    /// Renvoie le nombre d'évictions.
+    /// Writes (or updates) a memory; the LRU retention is applied. Returns
+    /// the number of evictions.
     pub async fn remember(&self, key: &str, content: &str) -> nexum_store::Result<usize> {
         self.store.remember_lru(key, content, self.max).await
     }
 
-    /// Mémoires du workspace, les plus récentes d'abord (injection).
+    /// Memories of the workspace, the most recent first (injection).
     pub async fn recall(&self) -> nexum_store::Result<Vec<MemoryRow>> {
         self.store.load_memories().await
     }
 
-    /// Bloc d'injection pour le contexte : `None` si aucune mémoire.
+    /// Injection block for the context: `None` if no memory.
     #[must_use]
     pub async fn injection_block(&self) -> Option<String> {
         let Ok(rows) = self.recall().await else {
@@ -73,7 +74,7 @@ mod tests {
         Store::open(&path).await.unwrap()
     }
 
-    /// NX-042 (Q6) : N max mémoires avec remplacement LRU.
+    /// NX-042 (Q6): N max memories with LRU replacement.
     #[tokio::test]
     async fn lru_evicts_beyond_n_max() {
         let store = temp_store().await;
@@ -85,7 +86,7 @@ mod tests {
         }
         let rows = mem.recall().await.unwrap();
         assert_eq!(rows.len(), 3, "plafond de 3 respecté");
-        // Les 3 plus récentes (k2, k3, k4) sont conservées.
+        // The 3 most recent (k2, k3, k4) are kept.
         let keys: Vec<&str> = rows.iter().map(|r| r.key.as_str()).collect();
         assert!(keys.contains(&"k4"));
         assert!(keys.contains(&"k3"));
@@ -94,7 +95,7 @@ mod tests {
         assert!(!keys.contains(&"k1"));
     }
 
-    /// Une mémoire écrite est injectée (bloc non vide) ; aucune → `None`.
+    /// A written memory is injected (non-empty block); none → `None`.
     #[tokio::test]
     async fn injection_block_reflects_memories() {
         let store = temp_store().await;

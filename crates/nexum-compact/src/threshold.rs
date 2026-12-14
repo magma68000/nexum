@@ -1,10 +1,11 @@
-//! Seuils de compaction — **seuls dans tout le workspace** (règle 7, spec §7.3).
+//! Compaction thresholds — **the only ones in the whole workspace** (rule 7,
+//! spec §7.3).
 //!
-//! `compute_thresholds` est une fonction pure : seuil par fenêtre, le terme
-//! absolu est un **plafond** (combiné par `min`). La table de référence est
-//! verrouillée par test (backlog NX-046).
+//! `compute_thresholds` is a pure function: thresholds per window, the
+//! absolute term is a **ceiling** (combined by `min`). The reference table
+//! is locked in by test (backlog NX-046).
 
-/// Plafond de `max_output` du call de résumé.
+/// Ceiling on the summary call's `max_output`.
 pub const SUMMARY_RESERVE: u32 = 20_000;
 /// Distance auto → effective.
 pub const AUTOCOMPACT_BUF: u32 = 13_000;
@@ -12,29 +13,29 @@ pub const AUTOCOMPACT_BUF: u32 = 13_000;
 pub const WARN_BUF: u32 = 20_000;
 /// Distance auto → hard (minimum).
 pub const HARD_BUF: u32 = 3_000;
-/// Marge du call de résumé.
+/// Margin of the summary call.
 pub const SAFETY_MARGIN: u32 = 1_000;
-/// Proportion de la fenêtre (configurable par session, 0.0..=1.0).
+/// Proportion of the window (configurable per session, 0.0..=1.0).
 pub const DEFAULT_PCT: f32 = 0.85;
 
-/// Seuils d'une fenêtre (tokens).
+/// Thresholds of a window (tokens).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Thresholds {
-    /// Notification client + signal au modèle (donnée, pas injonction).
+    /// Client notification + signal to the model (data, not an injunction).
     pub warn: u32,
-    /// Compaction automatique.
+    /// Automatic compaction.
     pub auto: u32,
-    /// Compaction forcée (bypasse le breaker).
+    /// Forced compaction (bypasses the breaker).
     pub hard: u32,
-    /// Fenêtre effective (window − SUMMARY_RESERVE).
+    /// Effective window (window − SUMMARY_RESERVE).
     pub effective: u32,
 }
 
-/// Calcule les seuils pour une fenêtre et une proportion (spec §7.3, Q1).
+/// Computes the thresholds for a window and a proportion (spec §7.3, Q1).
 ///
-/// Invariants : `warn ≤ auto ≤ hard ≤ window` ; `hard ≥ auto + HARD_BUF`
-/// dès que `auto + HARD_BUF ≤ window` (au-delà, `hard` est clampé à la
-/// fenêtre — petites fenêtres).
+/// Invariants: `warn ≤ auto ≤ hard ≤ window`; `hard ≥ auto + HARD_BUF` as
+/// soon as `auto + HARD_BUF ≤ window` (beyond that, `hard` is clamped to
+/// the window — small windows).
 #[must_use]
 pub fn compute_thresholds(window: u32, pct: f32) -> Thresholds {
     let p = pct.clamp(0.0, 1.0);
@@ -64,7 +65,7 @@ pub fn compute_thresholds(window: u32, pct: f32) -> Thresholds {
 mod tests {
     use super::*;
 
-    /// NX-046 : table de référence exacte (pct = 0.85).
+    /// NX-046: exact reference table (pct = 0.85).
     #[test]
     fn reference_table_is_exact() {
         // (window, effective, warn, auto, hard)
@@ -87,14 +88,14 @@ mod tests {
         }
     }
 
-    /// NX-046 : invariants de propriété sur un large échantillon.
+    /// NX-046: property invariants on a large sample.
     #[test]
     fn invariants_hold_for_sampled_windows() {
         let windows: [u32; 12] = [
             1_000, 8_000, 10_000, 16_384, 32_000, 64_000, 128_000, 200_000, 256_000, 512_000,
             1_000_000, 2_000_000,
         ];
-        let pcts: [f32; 6] = [0.0, 0.25, 0.5, 0.85, 1.0, 2.0]; // 2.0 est clampé
+        let pcts: [f32; 6] = [0.0, 0.25, 0.5, 0.85, 1.0, 2.0]; // 2.0 is clamped
         for &window in &windows {
             for &pct in &pcts {
                 let t = compute_thresholds(window, pct);
@@ -112,7 +113,7 @@ mod tests {
         }
     }
 
-    /// La proportion est clampée à [0, 1].
+    /// The proportion is clamped to [0, 1].
     #[test]
     fn pct_is_clamped() {
         assert_eq!(
@@ -125,7 +126,7 @@ mod tests {
         );
     }
 
-    /// Fenêtre nulle : tout zéro, aucune panique.
+    /// Zero window: everything zero, no panic.
     #[test]
     fn zero_window_is_safe() {
         let t = compute_thresholds(0, DEFAULT_PCT);

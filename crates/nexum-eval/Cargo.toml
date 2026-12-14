@@ -11,5 +11,5 @@ workspace = true
 
 [dependencies]
 nexum-core.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "time", "sync"] }
+tokio = { workspace = true, features = ["macros", "sync", "time"] }
 tokio-util.workspace = true

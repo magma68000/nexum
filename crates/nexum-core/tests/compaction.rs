@@ -1,6 +1,6 @@
-//! Compaction de contexte (M3, spec §7.3) : le moteur compacte avant que le
-//! contexte ne déborde la fenêtre, conserve le suffixe (dernier utilisateur +
-//! assistant), réinitialise le breaker, et le breaker s'ouvre après 3 échecs.
+//! Context compaction (M3, spec §7.3): the engine compacts before the
+//! context overflows the window, keeps the suffix (last user + assistant),
+//! resets the breaker, and the breaker opens after 3 failures.
 
 use std::sync::Arc;
 
@@ -71,9 +71,9 @@ async fn run_turn(engine: &TurnEngine, cfg: &TurnConfig) -> (StopReason, Vec<Eng
     (reason, events)
 }
 
-/// Une session multi-tours dont le contexte croît au-delà de `auto` : le
-/// moteur compacte avant le débordement, conserve le suffixe, et le breaker
-/// est réinitialisé.
+/// A multi-turn session whose context grows beyond `auto`: the engine
+/// compacts before the overflow, keeps the suffix, and the breaker is
+/// reset.
 #[tokio::test]
 async fn compaction_keeps_session_in_bounds() {
     let dir = std::env::temp_dir().join(format!("nexum-compact-{}", std::process::id()));
@@ -87,8 +87,8 @@ async fn compaction_keeps_session_in_bounds() {
         .await
         .unwrap();
 
-    // 4 tours de réponse de 12 K chars (~3 K tokens estimés) : le contexte
-    // croît au-delà d'auto (8 500) avant le 4e tour (≈ 9 K au 3e).
+    // 4 turns of 12 K char answers (~3 K estimated tokens): the context
+    // grows beyond auto (8 500) before the 4th turn (≈ 9 K at the 3rd).
     let main = Arc::new(
         MockProvider::new(vec![
             ScriptStep::Text(big_text(12_000)),
@@ -123,14 +123,14 @@ async fn compaction_keeps_session_in_bounds() {
         assert_eq!(reason, StopReason::EndTurn, "tour {i}");
     }
 
-    // Une compaction auto a été appliquée.
+    // An auto compaction was applied.
     let comps = store.load_compactions(sid).await.unwrap();
     assert_eq!(comps.len(), 1, "une compaction attendue : {comps:?}");
     assert_eq!(comps[0].trigger, "auto");
     assert!(comps[0].input_tokens > 0);
 
-    // Le préfixe est résumé : le résumé est présent, le dernier utilisateur et
-    // sa réponse sont conservés, le préfixe est retiré.
+    // The prefix is summarized: the summary is present, the last user and
+    // their answer are kept, the prefix is removed.
     let msgs = store.load_messages(sid).await.unwrap();
     let roles: Vec<&str> = msgs.iter().map(|m| m.role.as_str()).collect();
     assert!(roles.contains(&"compaction"), "résumé absent : {roles:?}");
@@ -140,14 +140,14 @@ async fn compaction_keeps_session_in_bounds() {
     );
     assert!(msgs.len() <= 3, "préfixe non retiré : {msgs:?}");
 
-    // La compaction réussie a réinitialisé le breaker.
+    // The successful compaction reset the breaker.
     assert_eq!(store.compaction_failures(sid).await.unwrap(), 0);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Le provider de résumé en échec → chaque compaction auto échoue et compte
-/// pour le breaker (≥ 3 échecs consécutifs).
+/// The summary provider failing → every auto compaction fails and counts
+/// for the breaker (≥ 3 consecutive failures).
 #[tokio::test]
 async fn breaker_opens_after_repeated_summary_failures() {
     let dir = std::env::temp_dir().join(format!("nexum-breaker-{}", std::process::id()));
@@ -161,7 +161,7 @@ async fn breaker_opens_after_repeated_summary_failures() {
         .await
         .unwrap();
 
-    // Résumé : script vide → ScriptExhausted à chaque call (échec).
+    // Summary: empty script → ScriptExhausted at each call (failure).
     let summary = Arc::new(MockProvider::new(Vec::new()).with_info(mock_info("mock-sum")));
     let main = Arc::new(
         MockProvider::new(vec![
@@ -198,12 +198,11 @@ async fn breaker_opens_after_repeated_summary_failures() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Jalon M3 : une session sur fenêtre 200 K ne déborde jamais la fenêtre.
+/// Milestone M3: a session on a 200 K window never overflows the window.
 ///
-/// Le contexte croît au-delà d'`auto` (167 K) ; la compaction est appliquée
-/// **avant** l'appel modèle, si bien que le contexte envoyé au modèle reste
-/// sous la fenêtre (200 K). Le suffixe (dernier utilisateur + réponse) est
-/// conservé.
+/// The context grows beyond `auto` (167 K); the compaction is applied
+/// **before** the model call, so that the context sent to the model stays
+/// under the window (200 K). The suffix (last user + answer) is kept.
 #[tokio::test]
 async fn session_200k_ne_débordé_pas_la_fenêtre() {
     const WINDOW_200K: u32 = 200_000; // auto = 167 000, hard = 177 000 (pct 0.85)
@@ -218,8 +217,9 @@ async fn session_200k_ne_débordé_pas_la_fenêtre() {
         .await
         .unwrap();
 
-    // 3 tours de réponse de 350 K chars (~87,5 K tokens estimés) : au 3e tour
-    // le contexte atteint ~175 K ≥ auto (167 K) → compaction avant l'appel.
+    // 3 turns of 350 K char answers (~87.5 K estimated tokens): at the 3rd
+    // turn the context reaches ~175 K ≥ auto (167 K) → compaction before
+    // the call.
     let info_200k = |name: &str| ModelInfo {
         name: name.to_owned(),
         context_window: WINDOW_200K,
@@ -250,15 +250,15 @@ async fn session_200k_ne_débordé_pas_la_fenêtre() {
         .with_summary_provider(summary);
 
     for i in 1..=3usize {
-        // Budget de tokens relevé : le mock compte `output_tokens` en chars,
-        // une réponse de 350 K chars = 350 K tokens > le défaut 160 K.
+        // Token budget raised: the mock counts `output_tokens` in chars,
+        // a 350 K char answer = 350 K tokens > the 160 K default.
         let mut c = cfg(sid, &format!("t{i}"), &dir, &format!("tour {i}"));
         c.budgets.max_tokens = 500_000;
         let (reason, _) = run_turn(&engine, &c).await;
         assert_eq!(reason, StopReason::EndTurn, "tour {i}");
     }
 
-    // La compaction a été appliquée (auto, car 175 K ∈ [auto, hard)).
+    // The compaction was applied (auto, since 175 K ∈ [auto, hard)).
     let comps = store.load_compactions(sid).await.unwrap();
     assert!(
         !comps.is_empty(),
@@ -272,8 +272,8 @@ async fn session_200k_ne_débordé_pas_la_fenêtre() {
         comps.iter().map(|c| c.trigger.as_str()).collect::<Vec<_>>()
     );
 
-    // Le suffixe (dernier utilisateur + réponse) est conservé ; le préfixe
-    // est résumé (le store ne contient plus les 3 grosses réponses brutes).
+    // The suffix (last user + answer) is kept; the prefix is summarized
+    // (the store no longer contains the 3 large raw answers).
     let msgs = store.load_messages(sid).await.unwrap();
     let big: Vec<&str> = msgs
         .iter()

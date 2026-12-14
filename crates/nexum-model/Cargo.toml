@@ -19,4 +19,4 @@ tokio-util.workspace = true
 bytes = "1"
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
+tokio = { workspace = true }

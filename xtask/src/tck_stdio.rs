@@ -1,19 +1,20 @@
-//! TCK transport stdio réel (NX-018) — complément du harnais en mémoire.
+//! TCK real stdio transport (NX-018) — complement to the in-memory harness.
 //!
-//! Ces scénarios spawn le **vrai** binaire `nexum --acp` (provider mock
-//! scripté, aucun réseau) et parlent JSON-RPC sur ses pipes stdin/stdout,
-//! comme un vrai client ACP :
-//! - framing JSON-Lines (une ligne par message) ;
-//! - un spawn du binaire **par scénario** (jamais par message) ;
-//! - lecture avec timeout borné (thread lecteur + canal, jamais un blocage
-//!   indéfini, pas de busy-wait) ;
-//! - assertion systématique de la **pureté de stdout** : chaque ligne reçue
-//!   doit être un message JSON-RPC valide (aucun log parasite) ; stderr est
-//!   capté séparément (diagnostics seulement, jamais du protocole).
+//! These scenarios spawn the **real** `nexum --acp` binary (scripted mock
+//! provider, no network) and speak JSON-RPC over its stdin/stdout pipes,
+//! like a real ACP client:
+//! - JSON-Lines framing (one line per message);
+//! - one binary spawn **per scenario** (never per message);
+//! - reading with a bounded timeout (reader thread + channel, never an
+//!   indefinite block, no busy-wait);
+//! - systematic assertion of **stdout purity**: every line received must
+//!   be a valid JSON-RPC message (no stray log); stderr is captured
+//!   separately (diagnostics only, never protocol).
 //!
-//! Le binaire est résolu dans `target/debug` ; s'il est absent, les scénarios
-//! sont signalés « non exécutés » (jamais « pass ») et la gate échoue avec
-//! l'action requise (en CI, le step `build` précède toujours le TCK).
+//! The binary is resolved in `target/debug`; if it is missing, the
+//! scenarios are reported as « non exécutés » (never « pass ») and the gate
+//! fails with the required action (in CI, the `build` step always precedes
+//! the TCK).
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -27,18 +28,18 @@ use serde_json::{Value, json};
 
 use crate::tck::{ScenResult, ScenarioResult, Status, check, fresh_dir, fresh_path, request};
 
-/// Timeout par message reçu sur stdout.
+/// Timeout per message received on stdout.
 const RECV_TIMEOUT: Duration = Duration::from_secs(30);
-/// Délai d'attente de la sortie du processus après fermeture de stdin.
+/// Wait delay for the process exit after closing stdin.
 const EXIT_WAIT: Duration = Duration::from_secs(15);
-/// Pas du sondage de sortie (pas de busy-wait : sommeil borné entre sondes).
+/// Exit polling step (no busy-wait: bounded sleep between polls).
 const EXIT_POLL: Duration = Duration::from_millis(50);
-/// Message d'action quand le binaire n'est pas buildé.
+/// Action message when the binary is not built.
 const BINARY_ACTION: &str = "binaire `nexum` introuvable dans target/debug — \
 lance `cargo build -p nexum-cli` d'abord (en CI, le step build précède le TCK)";
 
 // --------------------------------------------------------------------------
-// Résolution du binaire
+// Binary resolution
 // --------------------------------------------------------------------------
 
 fn resolve_binary() -> Result<PathBuf, String> {
@@ -55,20 +56,20 @@ fn resolve_binary() -> Result<PathBuf, String> {
 }
 
 // --------------------------------------------------------------------------
-// Harnais stdio (client ACP sur les pipes du vrai binaire)
+// Stdio harness (ACP client on the real binary's pipes)
 // --------------------------------------------------------------------------
 
 struct StdioHarness {
     child: Child,
-    /// `None` après fermeture volontaire de stdin (EOF envoyé à l'agent).
+    /// `None` after voluntary closure of stdin (EOF sent to the agent).
     stdin: Option<ChildStdin>,
-    /// Lignes stdout (thread lecteur → canal ; EOF = Sender droppé).
+    /// Stdout lines (reader thread → channel; EOF = Sender dropped).
     rx: Receiver<String>,
-    /// stderr capté séparément (diagnostics, jamais du protocole).
+    /// Stderr captured separately (diagnostics, never protocol).
     stderr: Arc<Mutex<Vec<String>>>,
 }
 
-/// Écrit le script mock générique (réponse texte, déterministe, hors ligne).
+/// Writes the generic mock script (text reply, deterministic, offline).
 fn write_mock_script(dir: &Path) -> Result<PathBuf, String> {
     let path = dir.join("script.json");
     std::fs::write(&path, r#"[ { "text": "réponse mock TCK stdio" } ]"#)
@@ -77,8 +78,8 @@ fn write_mock_script(dir: &Path) -> Result<PathBuf, String> {
 }
 
 impl StdioHarness {
-    /// Spawn par scénario : script mock + store dans des fichiers temporaires
-    /// frais (aucun réseau, aucune API).
+    /// Spawn per scenario: mock script + store in fresh temporary files
+    /// (no network, no API).
     fn spawn_default(kind: &str) -> Result<Self, String> {
         let dir = fresh_dir(kind);
         let script = write_mock_script(&dir)?;
@@ -103,9 +104,10 @@ impl StdioHarness {
         let stdout = child.stdout.take().ok_or("stdout du binaire introuvable")?;
         let stderr = child.stderr.take().ok_or("stderr du binaire introuvable")?;
         let (tx, rx) = std::sync::mpsc::channel::<String>();
-        // Thread lecteur stdout : accumulation jusqu'au `\n` (gros messages
-        // inclus) ; la fin du flux ferme le canal (Sender droppé) et l'appelant
-        // le voit via `recv_timeout` (jamais un blocage indéfini).
+        // Stdout reader thread: accumulation up to the `\n` (large messages
+        // included); the end of the stream closes the channel (Sender
+        // dropped) and the caller sees it via `recv_timeout` (never an
+        // indefinite block).
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             let mut line = String::new();
@@ -122,7 +124,7 @@ impl StdioHarness {
                 }
             }
         });
-        // Thread lecteur stderr : diagnostics bornés (200 lignes).
+        // Stderr reader thread: bounded diagnostics (200 lines).
         let log = Arc::new(Mutex::new(Vec::new()));
         let log_clone = Arc::clone(&log);
         std::thread::spawn(move || {
@@ -149,12 +151,12 @@ impl StdioHarness {
         })
     }
 
-    /// Écrit une ligne JSON (un message JSON-RPC) + flush.
+    /// Writes a JSON line (a JSON-RPC message) + flush.
     fn send(&self, msg: &Value) -> Result<(), String> {
         self.send_raw(&msg.to_string())
     }
 
-    /// Écrit une ligne brute (pour le scénario « ligne non-JSON »).
+    /// Writes a raw line (for the « non-JSON line » scenario).
     fn send_raw(&self, line: &str) -> Result<(), String> {
         let mut stdin = self.stdin.as_ref().ok_or("stdin déjà fermé")?;
         writeln!(stdin, "{line}")
@@ -169,9 +171,9 @@ impl StdioHarness {
             .unwrap_or_else(|_| "<stderr illisible>".to_owned())
     }
 
-    /// Reçoit le prochain message avec timeout borné. La **pureté de stdout**
-    /// est assertée ici, systématiquement : chaque ligne reçue doit être un
-    /// message JSON-RPC valide (aucun log parasite toléré).
+    /// Receives the next message with a bounded timeout. **Stdout purity**
+    /// is asserted here, systematically: every line received must be a
+    /// valid JSON-RPC message (no stray log tolerated).
     fn recv_before(&self, deadline: Instant) -> Result<Value, String> {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -202,7 +204,7 @@ impl StdioHarness {
         self.recv_before(Instant::now() + RECV_TIMEOUT)
     }
 
-    /// Réponse à la requête `id` (les notifications intercalées sont sautées).
+    /// Response to request `id` (interleaved notifications are skipped).
     fn recv_response(&self, id: i64) -> Result<Value, String> {
         let deadline = Instant::now() + RECV_TIMEOUT;
         loop {
@@ -213,13 +215,13 @@ impl StdioHarness {
         }
     }
 
-    /// Ferme stdin : l'agent voit EOF sur son entrée.
+    /// Closes stdin: the agent sees EOF on its input.
     fn close_stdin(&mut self) {
         self.stdin = None;
     }
 
-    /// Attend la sortie du processus dans un délai borné (sondage avec sommeil,
-    /// pas de busy-wait) et renvoie son code de sortie.
+    /// Waits for the process exit within a bounded delay (polling with sleep,
+    /// no busy-wait) and returns its exit code.
     fn exit_code_within(&mut self, wait: Duration) -> Result<i32, String> {
         let deadline = Instant::now() + wait;
         loop {
@@ -247,8 +249,8 @@ impl StdioHarness {
 
 impl Drop for StdioHarness {
     fn drop(&mut self) {
-        // Nettoyage best-effort : EOF puis kill — jamais de processus orphelin,
-        // même si le scénario a échoué en cours de route.
+        // Best-effort cleanup: EOF then kill — never an orphaned process,
+        // even if the scenario failed along the way.
         self.stdin = None;
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -256,7 +258,7 @@ impl Drop for StdioHarness {
 }
 
 // --------------------------------------------------------------------------
-// Aides client ACP (JSON brut — on parle le fil, pas le SDK)
+// ACP client helpers (raw JSON — we speak the wire, not the SDK)
 // --------------------------------------------------------------------------
 
 fn initialize(h: &StdioHarness, id: i64, caps: Value) -> Result<Value, String> {
@@ -273,8 +275,8 @@ fn initialize(h: &StdioHarness, id: i64, caps: Value) -> Result<Value, String> {
 }
 
 fn session_new(h: &StdioHarness, id: i64, cwd: &Path) -> Result<String, String> {
-    // `mcpServers` est requis sur le fil (le harnais en mémoire l'émettait
-    // via le struct typé) — tableau vide : aucun serveur MCP.
+    // `mcpServers` is required on the wire (the in-memory harness emitted
+    // it via the typed struct) — empty array: no MCP server.
     h.send(&request(
         id,
         "session/new",
@@ -291,13 +293,13 @@ fn session_new(h: &StdioHarness, id: i64, cwd: &Path) -> Result<String, String> 
 }
 
 // --------------------------------------------------------------------------
-// Scénarios de transport stdio
+// Stdio transport scenarios
 // --------------------------------------------------------------------------
 
 fn stdio_init_answers() -> ScenResult {
     let h = StdioHarness::spawn_default("stdio-init")?;
     let resp = initialize(&h, 1, json!({}))?;
-    // La ligne lue et complète prouve le flush du serveur.
+    // The line read in full proves the server's flush.
     check(
         resp["result"]["protocolVersion"] == 1,
         format!("protocolVersion attendu 1, reçu : {resp}"),
@@ -325,7 +327,7 @@ fn stdio_non_json_line_is_parse_error() -> ScenResult {
         err["id"].is_null() && err["error"]["code"] == -32700,
         format!("erreur de parse attendue (id null, -32700), reçu : {err}"),
     )?;
-    // La connexion survit : une requête valide derrière obtient une réponse.
+    // The connection survives: a valid request behind gets a response.
     let resp = initialize(&h, 2, json!({}))?;
     check(
         resp["result"]["protocolVersion"] == 1,
@@ -346,8 +348,8 @@ fn stdio_unknown_method_32601() -> ScenResult {
 
 fn stdio_large_message_1mb() -> ScenResult {
     let h = StdioHarness::spawn_default("stdio-large")?;
-    // ~1 Mo en UNE ligne (champ inconnu de clientCapabilities, ignoré par le
-    // schéma) : framing et lecture ligne par ligne doivent tenir la charge.
+    // ~1 MiB in ONE line (unknown clientCapabilities field, ignored by the
+    // schema): framing and line-by-line reading must hold the load.
     let padding = "x".repeat(1024 * 1024);
     let resp = initialize(&h, 1, json!({ "tckPadding": padding }))?;
     check(
@@ -359,7 +361,7 @@ fn stdio_large_message_1mb() -> ScenResult {
 fn stdio_eof_clean_exit() -> ScenResult {
     let mut h = StdioHarness::spawn_default("stdio-eof")?;
     initialize(&h, 1, json!({}))?;
-    h.close_stdin(); // EOF pendant l'inactivité
+    h.close_stdin(); // EOF during inactivity
     let code = h.exit_code_within(EXIT_WAIT)?;
     check(
         code == 0,
@@ -377,7 +379,7 @@ fn stdio_close_during_prompt_clean_exit() -> ScenResult {
         "session/prompt",
         json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "dis bonjour" }] }),
     ))?;
-    h.close_stdin(); // fermeture pendant une requête (tour mock)
+    h.close_stdin(); // closure during a request (mock turn)
     let code = h.exit_code_within(EXIT_WAIT)?;
     check(
         code == 0,
@@ -386,7 +388,7 @@ fn stdio_close_during_prompt_clean_exit() -> ScenResult {
 }
 
 // --------------------------------------------------------------------------
-// Lancement
+// Launch
 // --------------------------------------------------------------------------
 
 struct StdioRunner {
@@ -443,11 +445,11 @@ fn runners() -> Vec<StdioRunner> {
     ]
 }
 
-/// Exécute les scénarios de transport stdio.
+/// Runs the stdio transport scenarios.
 ///
-/// Si le binaire n'est pas buildé : les scénarios sont signalés « non
-/// exécutés » (jamais « pass ») et l'action requise est renvoyée à
-/// l'appelant (la gate échoue proprement).
+/// If the binary is not built: the scenarios are reported as « non exécutés »
+/// (never « pass ») and the required action is returned to the caller
+/// (the gate fails cleanly).
 pub(crate) fn run_transport_scenarios() -> (Vec<ScenarioResult>, Option<String>) {
     if resolve_binary().is_err() {
         let results = runners()
