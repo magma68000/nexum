@@ -1,21 +1,20 @@
-//! Touches de la TUI (backlog NX-117) : traduction d'un événement clavier
-//! en [`Action`], fonction pure donc testable sans terminal.
+//! TUI keys (backlog NX-117): translates a keyboard event into
+//! [`Action`], a pure function and therefore testable without a terminal.
 //!
-//! Priorité des touches : permission en attente (`y`/`n`) → écran superposé
-//! (Échap ferme) → touches globales (Échap, Ctrl+C, Ctrl+D, défilement) →
-//! saisie.
+//! Key priority: pending permission (`y`/`n`) → overlay screen
+//! (Esc closes) → global keys (Esc, Ctrl+C, Ctrl+D, scrolling) → typing.
 
 use nexum_core::PermissionDecision;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::state::{Action, AppState, TurnPhase};
 
-/// Traduit une touche en action selon l'état courant ; `None` si la touche
-/// est sans effet ici.
+/// Translates a key into an action according to the current state; `None`
+/// if the key has no effect here.
 #[must_use]
 pub fn map_key(state: &AppState, key: KeyEvent) -> Option<Action> {
-    // Certains terminaux émettent aussi les relâchements : on ne garde que
-    // les appuis (et les répétitions, pour le défilement maintenu).
+    // Some terminals also emit key releases: we keep only presses (and
+    // repeats, for held-down scrolling).
     if key.kind == KeyEventKind::Release {
         return None;
     }
@@ -24,8 +23,8 @@ pub fn map_key(state: &AppState, key: KeyEvent) -> Option<Action> {
     let running = state.turn == TurnPhase::Running;
 
     if let Some(perm) = state.pending_perms.front() {
-        // Seul le front est répondable : la file déroule dans l'ordre des
-        // demandes (C1).
+        // Only the front is answerable: the queue is drained in request
+        // order (C1).
         let decision = match key.code {
             KeyCode::Char('y') | KeyCode::Enter => Some(PermissionDecision::AllowOnce),
             KeyCode::Char('n') => Some(PermissionDecision::Deny),
@@ -37,8 +36,8 @@ pub fn map_key(state: &AppState, key: KeyEvent) -> Option<Action> {
                 decision,
             });
         }
-        // Les autres touches suivent la navigation globale : Échap et Ctrl+C
-        // interrompent le tour (le réducteur vide alors la file de demandes).
+        // Other keys follow global navigation: Esc and Ctrl+C interrupt the
+        // turn (the reducer then empties the request queue).
     }
 
     if state.overlay.is_some() {
@@ -193,16 +192,16 @@ mod tests {
                 decision: PermissionDecision::AllowOnce
             })
         );
-        // Un caractère quelconque ne répond pas (et la saisie reste bloquée
-        // côté réducteur).
+        // Any other character does not answer (and input stays blocked on
+        // the reducer side).
         assert_eq!(
             map_key(&s, press(KeyCode::Char('q'), KeyModifiers::NONE)),
             Some(Action::Char('q'))
         );
     }
 
-    /// C1 : Échap et Ctrl+C traversent le panneau de permission — la
-    /// navigation globale n'est jamais capturée.
+    /// C1: Esc and Ctrl+C pass through the permission panel — global
+    /// navigation is never captured.
     #[test]
     fn escape_and_ctrl_c_pass_through_while_a_permission_waits() {
         let mut s = running();
@@ -217,8 +216,8 @@ mod tests {
         ));
     }
 
-    /// C1 : avec plusieurs demandes en file, le clavier ne répond qu'au
-    /// front (ordre des seq).
+    /// C1: with several queued requests, the keyboard only answers the
+    /// front (seq order).
     #[test]
     fn only_the_front_permission_is_answered() {
         let mut s = running();
@@ -251,7 +250,7 @@ mod tests {
             map_key(&s, press(KeyCode::Char('c'), KeyModifiers::CONTROL)),
             Some(Action::CancelTurn)
         ));
-        // Même saisie en cours : le tour reste prioritaire.
+        // Same with input being typed: the turn stays top priority.
         let mut typed = running();
         crate::state::reduce(&mut typed, Action::Char('a'));
         assert!(matches!(
@@ -323,7 +322,7 @@ mod tests {
             map_key(&s, press(KeyCode::Char('a'), KeyModifiers::NONE)),
             None
         );
-        // Le défilement ne concerne pas l'écran superposé.
+        // Scrolling does not apply to the overlay screen.
         assert_eq!(
             map_key(&s, press(KeyCode::PageDown, KeyModifiers::NONE)),
             None

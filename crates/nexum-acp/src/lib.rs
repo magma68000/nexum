@@ -1,15 +1,15 @@
-//! Serveur ACP v1 de Nexum (backlog NX-011→014, NX-019).
+//! Nexum's ACP v1 server (backlog NX-011→014, NX-019).
 //!
-//! Sur la crate officielle `agent-client-protocol` : `initialize`,
-//! `session/new`, `session/load` (rejeu en ordre `seq`), `session/prompt`
-//! (un tour, streaming, usage), `session/cancel` (pas une erreur),
-//! `session/request_permission` (voie de vote du gate NX-032).
+//! Built on the official `agent-client-protocol` crate: `initialize`,
+//! `session/new`, `session/load` (replay in `seq` order), `session/prompt`
+//! (one turn, streaming, usage), `session/cancel` (not an error),
+//! `session/request_permission` (voting path of the NX-032 gate).
 //!
-//! Codes d'erreur Nexum (§7.5) : `-32002` session inconnue,
-//! `-32901` budget épuisé, `-32905` session détenue par un autre processus
-//! (lease valide, NX-FU-01), `-32906` session occupée (tour déjà en cours,
-//! C10). `-32800` est produit par le SDK quand une requête est annulée au
-//! niveau JSON-RPC.
+//! Nexum error codes (§7.5): `-32002` unknown session,
+//! `-32901` budget exhausted, `-32905` session held by another process
+//! (valid lease, NX-FU-01), `-32906` session busy (a turn is already running,
+//! C10). `-32800` is produced by the SDK when a request is cancelled at the
+//! JSON-RPC level.
 
 #![cfg_attr(test, allow(unused_crate_dependencies))]
 
@@ -40,11 +40,11 @@ use agent_client_protocol::{
 };
 use futures::FutureExt;
 use nexum_core::{
-    Budgets, Elicit, EngineError, EngineEvent, FsTool, LEASE_HEARTBEAT_MS, LeaseAcquisition,
-    ModelProvider, OrphanRecovery, PermissionAsk, PermissionDecision, PermissionGate, Registry,
-    ShellTool, SqlTool, StopReason as CoreStop, Store, StoredMessage, ToolCall, ToolKind,
-    ToolStatus, TurnConfig, TurnEngine, is_compound_shell, lease_heartbeat, lease_ttl_ms, now_ms,
-    process_owner,
+    Budgets, DEFAULT_PCT, Elicit, EngineError, EngineEvent, FsTool, LEASE_HEARTBEAT_MS,
+    LeaseAcquisition, ModelProvider, OrphanRecovery, PermissionAsk, PermissionDecision,
+    PermissionGate, Registry, SYSTEM_PROMPT, ShellTool, SqlTool, StopReason as CoreStop, Store,
+    StoredMessage, ToolCall, ToolKind, ToolStatus, TurnConfig, TurnEngine, is_compound_shell,
+    lease_heartbeat, lease_ttl_ms, now_ms, process_owner,
 };
 use nexum_store::{Error as StoreError, contains_secret};
 use serde_json::json;
@@ -55,68 +55,66 @@ mod client_tools;
 
 use client_tools::build_registry;
 
-/// Délai de vote d'une `session/request_permission` (NX-015) : à l'issue,
-/// l'agent refuse (deny + contenu explicite du tool refusé) ; un vote tardif
-/// est ignoré (demande déjà résolue).
-pub const PERMISSION_TIMEOUT: Duration = Duration::from_secs(30);
+/// Voting timeout for a `session/request_permission` (NX-015): once elapsed,
+/// the agent denies (deny + explicit content of the refused tool); a late
+/// vote is ignored (request already resolved).
+const PERMISSION_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Délai de réponse d'une elicitation (NX-044) : à l'issue, l'agent applique
-/// le **défaut explicite** (jamais de blocage du tour).
-pub const ELICIT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Elicitation response timeout (NX-044): once elapsed, the agent applies
+/// the **explicit default** (never blocks the turn).
+const ELICIT_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Nom de la propriété de formulaire de l'elicitation « question → option ».
+/// Name of the elicitation form property for "question → option".
 const ELICIT_PROPERTY: &str = "reponse";
 
-/// Codes d'erreur Nexum (§7.5).
+/// Nexum error codes (§7.5).
 pub mod codes {
-    /// Budget épuisé (tours, tokens ou durée).
+    /// Budget exhausted (turns, tokens or duration).
     pub const BUDGET_EXHAUSTED: i32 = -32901;
-    /// Refus de politique (M2 : locks de fichiers, quota).
-    #[allow(dead_code)]
+    /// Policy refusal (M2: file locks, quota).
     pub const POLICY_DENIED: i32 = -32902;
-    /// Conflit de lock de fichier (M2).
-    #[allow(dead_code)]
+    /// File lock conflict (M2).
     pub const FILE_LOCKED: i32 = -32903;
-    /// Provider indisponible.
-    #[allow(dead_code)]
+    /// Provider unavailable.
     pub const PROVIDER_ERROR: i32 = -32904;
-    /// Session détenue par un autre processus actif (lease valide) — le
-    /// client peut réessayer après expiration du TTL (NX-FU-01).
+    /// Session held by another active process (valid lease) — the client can
+    /// retry after the TTL expires (NX-FU-01).
     pub const SESSION_HELD: i32 = -32905;
-    /// Session occupée : un tour est déjà en cours (C10) — le client peut
-    /// l'annuler (`session/cancel`) ou attendre la fin du tour.
+    /// Session busy: a turn is already running (C10) — the client can cancel
+    /// it (`session/cancel`) or wait for the turn to finish.
     pub const SESSION_BUSY: i32 = -32906;
 }
 
-/// Fenêtre de grâce d'un `session/close` (C12) : après annulation du tour
-/// actif, on attend (borné) que le tour finalise ses statuts en store avant
-/// de libérer le lease — sans jamais bloquer la fermeture au-delà de ce délai.
+/// Grace window of a `session/close` (C12): after cancelling the active
+/// turn, it waits (bounded) for the turn to finalize its statuses in the
+/// store before releasing the lease — never blocking the close beyond this
+/// delay.
 const CLOSE_TURN_GRACE: Duration = Duration::from_secs(2);
 
-/// Seuil d'inactivité du sweep (C12) : **généreux volontairement** (5 min).
-/// Une purge n'est pas destructive : les données persistent en store (un
-/// `session/load` réhydraté la session) et le lease est TTL-borné (il expire
-/// de lui-même si le processus meurt). Le sweep ne sert qu'à borner la
-/// mémoire du processus et les renouvellements de lease des sessions
-/// vraiment abandonnées — 5 min est largement au-dessus de toute latence
-/// humaine entre deux prompts, tout en évitant l'accumulation indéfinie.
+/// Inactivity threshold of the sweep (C12): **deliberately generous**
+/// (5 minutes). A purge is not destructive: the data persists in the store
+/// (a `session/load` rehydrates the session) and the lease is TTL-bounded
+/// (it expires on its own if the process dies). The sweep only bounds the
+/// process memory and lease renewals of sessions that were genuinely
+/// abandoned — 5 minutes is well above any human latency between two
+/// prompts, while avoiding indefinite accumulation.
 const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 // --------------------------------------------------------------------------
-// C38-acp : récupération de garde des mutex (poison)
+// C38-acp: guard recovery on mutexes (poison)
 //
-// L'état gardé est structurellement auto-valide : la `HashMap` des sessions et
-// l'`Option<CancellationToken>` d'une entrée ne peuvent pas être corrompus par
-// le panic d'un détenteur du verrou. Un mutex empoisonné est donc récupéré
-// (`PoisonError::into_inner`) avec un `tracing::warn!` qui garde la trace du
-// bug — plutôt qu'un échec silencieux (collect du heartbeat vide, shutdown
-// sans ids, cancel ignoré) ou qu'un faux négatif destructif (`known` faux
-// dans `session/load` → `recover_session` sur une session vivante en
-// mémoire). Les verrouillages qui répondaient « état de session corrompu »
-// disparaissent : le cas n'existe plus par construction.
+// The guarded state is structurally self-validating: the sessions `HashMap`
+// and the `Option<CancellationToken>` of an entry cannot be corrupted by a
+// lock holder panicking. A poisoned mutex is therefore recovered
+// (`PoisonError::into_inner`) with a `tracing::warn!` that keeps the trace of
+// the bug — rather than a silent failure (empty heartbeat collect, shutdown
+// without ids, ignored cancel) or a destructive false negative (`known` false
+// in `session/load` → `recover_session` on a session alive in
+// memory). The lock paths that used to answer "corrupted session state"
+// are gone: the case no longer exists by construction.
 // --------------------------------------------------------------------------
 
-/// Verrouille la map des sessions en récupérant la garde si empoisonnée.
+/// Locks the sessions map, recovering the guard if poisoned.
 fn sessions_lock(
     sessions: &Mutex<HashMap<String, SessionEntry>>,
 ) -> MutexGuard<'_, HashMap<String, SessionEntry>> {
@@ -129,7 +127,7 @@ fn sessions_lock(
     }
 }
 
-/// Verrouille le slot d'annulation d'une session (récupération de garde).
+/// Locks a session's cancel slot (guard recovery).
 fn cancel_lock(
     cancel: &Mutex<Option<CancellationToken>>,
 ) -> MutexGuard<'_, Option<CancellationToken>> {
@@ -142,44 +140,44 @@ fn cancel_lock(
     }
 }
 
-/// Décision pure du sweep d'inactivité (C12, testable sans transport) : une
-/// session est purgée si elle n'a **aucun tour actif** (on ne purge JAMAIS un
-/// tour en cours) et si son inactivité dépasse le seuil.
+/// Pure decision of the inactivity sweep (C12, testable without transport): a
+/// session is purged if it has **no active turn** (NEVER purge a running
+/// turn) and if its inactivity exceeds the threshold.
 fn should_purge(entry: &SessionEntry, now: Instant, threshold: Duration) -> bool {
     let sans_tour = cancel_lock(&entry.cancel).is_none();
     sans_tour && now.duration_since(entry.last_activity) > threshold
 }
 
 // --------------------------------------------------------------------------
-// ACP-1/ACP-2 : cycle de vie du slot d'annulation
+// ACP-1/ACP-2: cancel slot lifecycle
 //
-// Invariant de concurrence : TOUT chemin qui prend les deux verrous les
-// prend dans l'ordre `sessions → cancel` (pose d'un prompt, sweep,
-// session/cancel). Aucun chemin ne prend `cancel` puis `sessions` — pas de
-// cycle, pas de deadlock. La pose du slot est ATOMIQUE sous le verrou
-// `sessions` : entre la lecture de l'entrée et la pose du slot, le sweep
-// ne peut ni observer un slot vide ni retirer la session (il bloque sur
-// `sessions`) — l'ancienne séquence (clone de l'entrée sous `sessions`,
-// puis pose sous le seul verrou `cancel`) laissait au sweep la fenêtre
-// pour purger la session : tour orphelin sur une entrée retirée de la
-// carte et dont le lease venait d'être libéré.
+// Concurrency invariant: EVERY path that takes both locks takes them in the
+// order `sessions → cancel` (prompt setup, sweep, session/cancel). No path
+// takes `cancel` then `sessions` — no cycle, no deadlock. Setting the slot
+// is ATOMIC under the `sessions` lock: between reading the entry and setting
+// the slot, the sweep can neither observe an empty slot nor remove the
+// session (it blocks on `sessions`) — the former sequence (clone the entry
+// under `sessions`, then set under the `cancel` lock alone) left the sweep a
+// window to purge the session: orphaned turn on an entry removed from the
+// map whose lease had just been released.
 // --------------------------------------------------------------------------
 
-/// Issue de la pose atomique du slot d'annulation ([`pose_cancel_slot`]).
+/// Outcome of the atomic cancel slot setup ([`pose_cancel_slot`]).
 enum PoseSlot {
-    /// Slot posé — le tour est réservé ; renvoie le cwd de la session et le
-    /// slot partagé (le nettoyage de fin de tour ou d'échec de spawn
-    /// s'appuie sur ce même `Arc`, même si l'entrée est purgée entre-temps).
+    /// Slot set — the turn is reserved; returns the session cwd and the
+    /// shared slot (end-of-turn or spawn-failure cleanup relies on this same
+    /// `Arc`, even if the entry is purged in between).
     Posed(PathBuf, Arc<Mutex<Option<CancellationToken>>>),
-    /// Session inconnue de la carte (jamais créée, purgée ou close).
+    /// Session unknown to the map (never created, purged or closed).
     Unknown,
-    /// Tour déjà en cours (slot occupé) → `-32906` sans écraser le token.
+    /// Turn already in progress (slot occupied) → `-32906` without
+    /// overwriting the token.
     Busy,
 }
 
-/// Pose ATOMIQUE du slot d'annulation SOUS le verrou `sessions` (ordre de
-/// verrouillage `sessions → cancel`, identique au sweep C12). L'activité de
-/// la session (`last_activity`) est marquée sous le même verrou.
+/// ATOMIC setup of the cancel slot UNDER the `sessions` lock (locking order
+/// `sessions → cancel`, identical to the C12 sweep). The session activity
+/// (`last_activity`) is marked under the same lock.
 fn pose_cancel_slot(
     sessions: &Mutex<HashMap<String, SessionEntry>>,
     session_id: &str,
@@ -198,12 +196,11 @@ fn pose_cancel_slot(
     PoseSlot::Posed(entry.cwd.clone(), Arc::clone(&entry.cancel))
 }
 
-/// Sweep d'inactivité (partie décision + retrait mémoire du tick du
-/// heartbeat, C12) — extraite pour être testable de façon déterministe
-/// (barrières et joints, pas de sleeps arbitraires). Verrouillage
-/// `sessions → cancel` via [`should_purge`]. Retourne les ids purgés ; le
-/// release du lease (owner-scoped) reste dans la closure de production
-/// ([`NexumAgent::run_stdio`]).
+/// Inactivity sweep (decision part + memory removal of the heartbeat tick,
+/// C12) — extracted to be testable deterministically (barriers and joins, no
+/// arbitrary sleeps). Locking order `sessions → cancel` via [`should_purge`].
+/// Returns the purged ids; the lease release (owner-scoped) stays in the
+/// production closure ([`NexumAgent::run_stdio`]).
 fn sweep_inactive(
     sessions: &Mutex<HashMap<String, SessionEntry>>,
     now: Instant,
@@ -221,13 +218,13 @@ fn sweep_inactive(
     purged
 }
 
-/// ACP-2 : nettoyage conditionnel du slot d'annulation — le slot n'est
-/// rendu que s'il contient TOUJOURS le token de CE tour (`PartialEq` sur
-/// `CancellationToken` = `Arc::ptr_eq`). Utilisé en fin de tour ET après
-/// l'échec d'un `cx.spawn` (aucune tâche ne pourra terminer le tour : sans
-/// nettoyage, la session resterait définitivement `-32906`, slot fantôme).
-/// Un slot vide (pris par un `session/cancel`) ou re-rempli par un tour
-/// plus récent n'est jamais touché.
+/// ACP-2: conditional cleanup of the cancel slot — the slot is returned
+/// only if it still holds the token of THIS turn (`PartialEq` on
+/// `CancellationToken` = `Arc::ptr_eq`). Used at end of turn AND after a
+/// `cx.spawn` failure (no task will be able to finish the turn: without
+/// cleanup, the session would stay `-32906` forever, ghost slot). An empty
+/// slot (taken by a `session/cancel`) or one re-filled by a more recent
+/// turn is never touched.
 fn clear_cancel_slot_if_owned(slot: &Mutex<Option<CancellationToken>>, cancel: &CancellationToken) {
     let mut guard = cancel_lock(slot);
     if guard.as_ref() == Some(cancel) {
@@ -235,7 +232,7 @@ fn clear_cancel_slot_if_owned(slot: &Mutex<Option<CancellationToken>>, cancel: &
     }
 }
 
-/// Identifiant court unique (session, tour).
+/// Short unique identifier (session, turn).
 fn new_id(prefix: &str) -> String {
     use std::hash::{Hash, Hasher};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -252,30 +249,30 @@ fn new_id(prefix: &str) -> String {
     format!("{prefix}-{:016x}", hasher.finish())
 }
 
-/// État partagé des sessions actives.
+/// Shared state of the active sessions.
 #[derive(Clone)]
 struct NexumState {
     store: Store,
     provider: Arc<dyn ModelProvider>,
     tools: Arc<Registry>,
     gate: Arc<PermissionGate>,
-    /// Nom du modèle servi.
+    /// Name of the served model.
     model: String,
-    /// Identité du processus (lease des sessions, NX-FU-01) : stable pour la
-    /// vie du processus.
+    /// Process identity (session leases, NX-FU-01): stable for the life of
+    /// the process.
     owner: String,
     sessions: Arc<Mutex<HashMap<String, SessionEntry>>>,
-    /// Capacités client déclarées à `initialize` (NX-016) — une fois fixées.
+    /// Client capabilities declared at `initialize` (NX-016) — set once.
     client_caps: Arc<OnceLock<ClientCapabilities>>,
 }
 
-/// Session active (annulation du tour en cours).
+/// Active session (cancellation of the running turn).
 #[derive(Clone)]
 struct SessionEntry {
     cwd: PathBuf,
     cancel: Arc<Mutex<Option<CancellationToken>>>,
-    /// Dernière activité (prompt accepté ou `session/cancel`) — sweep
-    /// d'inactivité (C12), purgé par le tick du heartbeat existant.
+    /// Last activity (accepted prompt or `session/cancel`) — inactivity
+    /// sweep (C12), purged by the existing heartbeat tick.
     last_activity: Instant,
 }
 
@@ -285,7 +282,7 @@ impl NexumState {
             .data(json!({ "sessionId": id }))
     }
 
-    /// Marque l'activité de la session (sweep d'inactivité, C12).
+    /// Marks the session activity (inactivity sweep, C12).
     fn touch_session(&self, id: &str) {
         if let Some(entry) = sessions_lock(&self.sessions).get_mut(id) {
             entry.last_activity = Instant::now();
@@ -293,15 +290,15 @@ impl NexumState {
     }
 }
 
-/// Agent ACP de Nexum (le wire ACP au-dessus du `TurnEngine`).
+/// Nexum's ACP agent (the ACP wire on top of the `TurnEngine`).
 pub struct NexumAgent {
     state: Arc<NexumState>,
-    /// Délai de vote des permissions (NX-015).
+    /// Permission voting timeout (NX-015).
     permission_timeout: Duration,
 }
 
 impl NexumAgent {
-    /// Construit l'agent sur un store et un provider.
+    /// Builds the agent over a store and a provider.
     #[must_use]
     pub fn new(store: Store, provider: Arc<dyn ModelProvider>, model: &str) -> Self {
         let tools = Arc::new(
@@ -325,22 +322,22 @@ impl NexumAgent {
         }
     }
 
-    /// Délai de vote des `session/request_permission` (défaut
-    /// [`PERMISSION_TIMEOUT`]) — à l'issue, refus + contenu explicite.
+    /// Voting timeout for `session/request_permission` (default
+    /// [`PERMISSION_TIMEOUT`]) — once elapsed, refusal + explicit content.
     #[must_use]
     pub fn with_permission_timeout(mut self, timeout: Duration) -> Self {
         self.permission_timeout = timeout;
         self
     }
 
-    /// Démarrage sur stdio (mode `--acp`).
+    /// Startup on stdio (`--acp` mode).
     ///
-    /// Cycle de vie du lease (NX-FU-01, production seule — le harness de
-    /// test passe par [`Self::serve`]) : reprise des orphelins au démarrage
-    /// du processus, heartbeat de renouvellement pendant la vie du serveur,
-    /// libération des leases à l'arrêt propre.
+    /// Lease lifecycle (NX-FU-01, production only — the test harness goes
+    /// through [`Self::serve`]): orphan recovery at process startup,
+    /// renewal heartbeat during the server's life, lease release on clean
+    /// shutdown.
     pub async fn run_stdio(self) -> Result<()> {
-        // Reprise au démarrage du processus.
+        // Recovery at process startup.
         let report = match self
             .state
             .store
@@ -359,24 +356,24 @@ impl NexumAgent {
         let state = Arc::clone(&self.state);
         let collect_state = Arc::clone(&state);
         let collect = Arc::new(move || {
-            // C12 : le sweep d'inactivité vit dans le tick du heartbeat
-            // EXISTANT (aucune nouvelle tâche périodique) : chaque tick purge
-            // les sessions sans tour actif et inactives au-delà du seuil
-            // (retrait mémoire par [`sweep_inactive`] — verrouillage
-            // `sessions → cancel`, le même ordre que la pose d'un prompt,
-            // ACP-1), puis les leases des purgées sont libérés owner-scoped.
+            // C12: the inactivity sweep lives in the EXISTING heartbeat tick
+            // (no new periodic task): each tick purges sessions with no
+            // active turn and inactive beyond the threshold (memory removal
+            // by [`sweep_inactive`] — locking `sessions → cancel`, the same
+            // order as prompt setup, ACP-1), then the leases of the purged
+            // ones are released owner-scoped.
             let purged = sweep_inactive(
                 &collect_state.sessions,
                 Instant::now(),
                 SESSION_IDLE_TIMEOUT,
             );
-            // Le guard est relâché (fin de `sweep_inactive`) avant tout
-            // `await` (ici : avant les spawns).
+            // The guard is released (end of `sweep_inactive`) before any
+            // `await` (here: before the spawns).
             for id in &purged {
                 tracing::info!(session = %id, "sweep : session inactive purgée");
-                // Release owner-scoped (`release_lease(id, owner)` ne touche
-                // JAMAIS le lease d'un autre processus) ; spawn car la closure
-                // du heartbeat est synchrone (elle tourne dans le runtime).
+                // Owner-scoped release (`release_lease(id, owner)` NEVER
+                // touches another process's lease); spawn because the
+                // heartbeat closure is synchronous (it runs in the runtime).
                 let store = collect_state.store.clone();
                 let owner = collect_state.owner.clone();
                 let id = id.clone();
@@ -384,7 +381,7 @@ impl NexumAgent {
                     let _ = store.release_lease(&id, &owner).await;
                 });
             }
-            // Survivantes : seules elles sont renouvelées.
+            // Survivors: only they are renewed.
             sessions_lock(&collect_state.sessions)
                 .keys()
                 .cloned()
@@ -398,15 +395,15 @@ impl NexumAgent {
             collect,
             interval,
             ttl,
-            // Horloge réelle : l'injection n'est utile qu'aux tests du store (C6).
+            // Real clock: injection is only useful for the store's tests (C6).
             Arc::new(now_ms as fn() -> i64),
         )
         .await;
         let r = self.serve(Stdio::new()).await;
         hb.abort();
-        // C38-acp : garde récupérée si empoisonnée — plus de liste vide qui
-        // laissait des leases non libérés à l'arrêt. Le guard est relâché
-        // avant les `await` (pas de lock tenu à travers un point d'attente).
+        // C38-acp: guard recovered if poisoned — no more empty list that
+        // left leases unreleased at shutdown. The guard is released before
+        // the `await`s (no lock held across an await point).
         let ids: Vec<String> = sessions_lock(&state.sessions).keys().cloned().collect();
         for id in ids {
             let _ = state.store.release_lease(&id, &state.owner).await;
@@ -414,7 +411,7 @@ impl NexumAgent {
         r
     }
 
-    /// Branche l'agent sur un transport (stdio en production, en mémoire en test).
+    /// Wires the agent to a transport (stdio in production, in-memory in tests).
     pub async fn serve(
         &self,
         transport: impl agent_client_protocol::ConnectTo<agent_client_protocol::Agent> + 'static,
@@ -435,9 +432,9 @@ impl NexumAgent {
                                 _cx: agent_client_protocol::v1::ConnectionTo<
                         agent_client_protocol::Client,
                     >| {
-                        // §7.1 : la dernière version supportée (V1), jamais une erreur
-                        // de version — le client se déconnecte s'il ne la supporte pas.
-                        // NX-016 : les capacités client sont mémorisées une fois.
+                        // §7.1: the latest supported version (V1), never a version
+                        // error — the client disconnects if it doesn't support it.
+                        // NX-016: client capabilities are stored once.
                         let _ = state.client_caps.set(req.client_capabilities.clone());
                         responder.respond(
                             InitializeResponse::new(
@@ -449,9 +446,9 @@ impl NexumAgent {
                                     .prompt_capabilities(
                                         PromptCapabilities::new().embedded_context(true),
                                     )
-                                    // C12 : `session/close` supporté — annulation
-                                    // du tour actif, release du lease owner-scoped,
-                                    // retrait de la mémoire du processus.
+                                    // C12: `session/close` supported — cancellation
+                                    // of the active turn, owner-scoped lease release,
+                                    // removal from process memory.
                                     .session_capabilities(
                                         SessionCapabilities::new()
                                             .close(SessionCloseCapabilities::new()),
@@ -481,12 +478,12 @@ impl NexumAgent {
                             .create_session(&session_id, &cwd.to_string_lossy(), &state.model)
                             .await
                             .map_err(|e| Error::internal_error().data(format!("store : {e}")))?;
-                        // NX-FU-01 : le serveur détient le lease de la session
-                        // qu'il a créée, acquis AVANT l'insert en mémoire —
-                        // sur échec d'acquisition, aucune entrée sans lease ne
-                        // persiste. `HeldByOther` est théoriquement impossible
-                        // (id neuf) — un conflit reste une erreur interne
-                        // inattendue.
+                        // NX-FU-01: the server holds the lease of the session
+                        // it created, acquired BEFORE the in-memory insert —
+                        // on acquisition failure, no lease-less entry
+                        // persists. `HeldByOther` is theoretically impossible
+                        // (fresh id) — a conflict remains an unexpected
+                        // internal error.
                         match state
                             .store
                             .acquire_lease(&session_id, &state.owner, lease_ttl_ms(), now_ms())
@@ -500,11 +497,11 @@ impl NexumAgent {
                                 );
                             }
                         }
-                        // C38-acp / ACP-4a : le lock ne peut plus échouer
-                        // (garde récupérée) — il n'existe plus aucun chemin
-                        // d'erreur entre l'acquisition du lease et l'insertion
-                        // (l'insertion dans la `HashMap` est infaillible), le
-                        // lease ne peut plus « pendre ».
+                        // C38-acp / ACP-4a: the lock can no longer fail
+                        // (guard recovered) — there is no longer any error
+                        // path between lease acquisition and insertion
+                        // (insertion into the `HashMap` is infallible), the
+                        // lease can no longer "dangle".
                         sessions_lock(&state.sessions).insert(
                             session_id.clone(),
                             SessionEntry {
@@ -530,11 +527,11 @@ impl NexumAgent {
                         agent_client_protocol::Client,
                     >| {
                         let session_id = req.session_id.to_string();
-                        // C38-acp (fail-open destructif) : la garde est
-                        // récupérée si le mutex est empoisonné — `known` ne
-                        // peut plus être un faux négatif qui déclencherait
-                        // `recover_session` sur une session vivante en mémoire
-                        // (fermeture de son tour en cours dans le store).
+                        // C38-acp (destructive fail-open): the guard is
+                        // recovered if the mutex is poisoned — `known` can
+                        // no longer be a false negative that would trigger
+                        // `recover_session` on a session alive in memory
+                        // (closing its running turn in the store).
                         let known = sessions_lock(&state.sessions).contains_key(&session_id);
                         let messages =
                             state.store.load_messages(&session_id).await.map_err(|e| {
@@ -544,9 +541,9 @@ impl NexumAgent {
                             return responder
                                 .respond_with_error(state.unknown_session(&session_id));
                         }
-                        // NX-FU-01 : la session est détenue par un autre
-                        // processus actif (lease valide) → `-32905`, ni
-                        // insert ni rejeu.
+                        // NX-FU-01: the session is held by another
+                        // active process (valid lease) → `-32905`, neither
+                        // insert nor replay.
                         match state
                             .store
                             .acquire_lease(&session_id, &state.owner, lease_ttl_ms(), now_ms())
@@ -568,16 +565,16 @@ impl NexumAgent {
                                 );
                             }
                         }
-                        // Reprise scopée (architecte M1) : seulement si la
-                        // session n'est PAS déjà en mémoire de CE processus —
-                        // la reprise à chaud ne s'applique qu'à la
-                        // réhydratation inter-processus réelle (le serveur est
-                        // longuement vivant, un processus tiers peut avoir
-                        // crashé depuis le démarrage). Si la session est connue
-                        // ici, son tour éventuel est VIVANT dans ce processus :
-                        // le fermer dans le store (tours `cancelled`, tools
-                        // `failed`) priverait le tour en cours de sa trace et
-                        // casserait son `end_turn`.
+                        // Scoped recovery (M1 architect): only if the
+                        // session is NOT already in THIS process's memory —
+                        // hot recovery applies only to real
+                        // cross-process rehydration (the server is
+                        // long-lived, a third-party process may have
+                        // crashed since startup). If the session is known
+                        // here, its turn (if any) is ALIVE in this process:
+                        // closing it in the store (turns `cancelled`, tools
+                        // `failed`) would deprive the running turn of its
+                        // trace and break its `end_turn`.
                         if !known {
                             let report = match state
                                 .store
@@ -598,9 +595,9 @@ impl NexumAgent {
                                 );
                             }
                         }
-                        // Réhydratation : le store fait foi du cwd de la
-                        // session (un cwd fourni différent n'est qu'un
-                        // avertissement, pas une erreur de protocole).
+                        // Rehydration: the store is authoritative for the
+                        // session's cwd (a different cwd provided is only a
+                        // warning, not a protocol error).
                         let cwd =
                             state.store.session_cwd(&session_id).await.map_err(|e| {
                                 Error::internal_error().data(format!("store : {e}"))
@@ -631,8 +628,8 @@ impl NexumAgent {
                             .iter()
                             .map(|t| (t.id.as_str(), (t.status.as_str(), t.result.as_deref())))
                             .collect();
-                        // Rejeu en ordre `seq` : un message peut produire plusieurs
-                        // updates (texte + tool-calls).
+                        // Replay in `seq` order: a message can produce several
+                        // updates (text + tool-calls).
                         for m in &messages {
                             for update in replay_updates(m, &statuses) {
                                 let _ = cx.send_notification(SessionNotification::new(
@@ -657,34 +654,33 @@ impl NexumAgent {
                                 _cx: agent_client_protocol::v1::ConnectionTo<
                         agent_client_protocol::Client,
                     >| {
-                        // C12 — sémantique close : annuler le travail en cours
-                        // puis libérer les ressources (« MUST cancel any
-                        // ongoing work then free resources » du SDK), répondre
-                        // OK. Idempotent : une session inconnue du processus
-                        // n'a rien à annuler ni libérer — le release est
-                        // owner-scoped (il ne touche JAMAIS le lease d'un
-                        // autre processus), répondre OK est sans effet de
-                        // bord.
+                        // C12 — close semantics: cancel the ongoing work
+                        // then free resources (the SDK's "MUST cancel any
+                        // ongoing work then free resources"), respond
+                        // OK. Idempotent: a session unknown to the process
+                        // has nothing to cancel or release — the release is
+                        // owner-scoped (it NEVER touches another process's
+                        // lease), responding OK is side-effect free.
                         let session_id = req.session_id.to_string();
-                        // C38-acp : le guard est relâché avant les awaits
-                        // (l'entrée est clonée hors du lock).
+                        // C38-acp: the guard is released before the awaits
+                        // (the entry is cloned out of the lock).
                         let entry = sessions_lock(&state.sessions).get(&session_id).cloned();
                         if let Some(entry) = entry {
-                            // 1. Annulation du tour actif : take() du slot
-                            // (un cancel/close ultérieur devient un no-op),
-                            // puis cancel du token.
+                            // 1. Cancellation of the active turn: take() the slot
+                            // (a later cancel/close becomes a no-op),
+                            // then cancel the token.
                             let token = cancel_lock(&entry.cancel).take();
                             if let Some(token) = token {
                                 token.cancel();
-                                // 2. Grâce courte et BORNÉE : le tour annulé
-                                // finalise ses statuts en store (l'engine
-                                // écrit les tool_calls et `end_turn` pendant
-                                // l'arrêt) — on évite de retirer le lease
-                                // sous ses pieds. Un tour qui ne meurt pas
-                                // dans ce délai n'empêche pas la fermeture :
-                                // la finalisation en cours reste owner-scoped
-                                // et sans effet pour le client. Aucun lock
-                                // n'est tenu à travers ces `await`.
+                                // 2. Short and BOUNDED grace: the cancelled turn
+                                // finalizes its statuses in the store (the engine
+                                // writes the tool_calls and `end_turn` during
+                                // shutdown) — we avoid removing the lease
+                                // from under it. A turn that does not die
+                                // within this delay does not prevent the close:
+                                // the in-flight finalization stays owner-scoped
+                                // and has no effect for the client. No lock
+                                // is held across these `await`s.
                                 let deadline = tokio::time::Instant::now() + CLOSE_TURN_GRACE;
                                 while tokio::time::Instant::now() < deadline {
                                     match state.store.in_progress_turns(&session_id).await {
@@ -694,10 +690,10 @@ impl NexumAgent {
                                 }
                             }
                         }
-                        // 3. Release du lease (owner-scoped) + retrait de la
-                        // mémoire du processus. La finalisation éventuelle du
-                        // tour annulé se poursuit en tâche de fond sans cette
-                        // entrée (elle ne dépend que de ses clones Arc).
+                        // 3. Lease release (owner-scoped) + removal from
+                        // process memory. The cancelled turn's eventual
+                        // finalization continues in the background without this
+                        // entry (it depends only on its Arc clones).
                         let _ = state.store.release_lease(&session_id, &state.owner).await;
                         sessions_lock(&state.sessions).remove(&session_id);
                         responder.respond(CloseSessionResponse::new())
@@ -717,8 +713,8 @@ impl NexumAgent {
                         agent_client_protocol::Client,
                     >| {
                         let session_id = req.session_id.to_string();
-                        // Message utilisateur : concaténation des blocs texte. Le
-                        // moteur le persiste après `begin_turn` (unique écrivain,
+                        // User message: concatenation of the text blocks. The
+                        // engine persists it after `begin_turn` (single writer,
                         // NX-009).
                         let user_message: String = req
                             .prompt
@@ -732,21 +728,21 @@ impl NexumAgent {
                         let turn_id = new_id("t");
                         let cancel = CancellationToken::new();
 
-                        // C10 + ACP-1 : pose ATOMIQUE du token sous le verrou
-                        // `sessions` (ordre de verrouillage `sessions → cancel`,
-                        // identique au sweep) — si un tour est déjà en cours
-                        // (slot occupé), refus explicite `-32906` SANS écraser
-                        // le token du tour en cours (l'ancien code écrasait le
-                        // slot : deux tours concurrents, `session/cancel`
-                        // ambigu, réponses entrelacées) ; et le sweep ne peut
-                        // plus purger la session entre la lecture de l'entrée
-                        // et la pose du slot (fenêtre de course fermée —
-                        // l'ancienne séquence clonait l'entrée sous `sessions`
-                        // puis posait le slot sous le seul verrou `cancel`).
-                        // L'activité est marquée sous le même verrou (le sweep
-                        // ne purgera pas une session qui vient d'accepter un
-                        // prompt ; elle est de toute façon protégée : slot
-                        // occupé).
+                        // C10 + ACP-1: ATOMIC setting of the token under the
+                        // `sessions` lock (locking order `sessions → cancel`,
+                        // identical to the sweep) — if a turn is already running
+                        // (slot occupied), explicit refusal `-32906` WITHOUT
+                        // overwriting the running turn's token (the old code
+                        // overwrote the slot: two concurrent turns, ambiguous
+                        // `session/cancel`, interleaved responses); and the sweep
+                        // can no longer purge the session between reading the
+                        // entry and setting the slot (race window closed —
+                        // the old sequence cloned the entry under `sessions`
+                        // then set the slot under the `cancel` lock alone).
+                        // The activity is marked under the same lock (the sweep
+                        // will not purge a session that just accepted a
+                        // prompt; it is protected anyway: slot
+                        // occupied).
                         let (cwd, cancel_slot) =
                             match pose_cancel_slot(&state.sessions, &session_id, &cancel) {
                                 PoseSlot::Posed(cwd, cancel_slot) => (cwd, cancel_slot),
@@ -767,23 +763,23 @@ impl NexumAgent {
                         let cfg = TurnConfig {
                             session_id: session_id.clone(),
                             turn_id: turn_id.clone(),
-                            system_prompt: "Tu es Nexum, un agent de code. Sois concis.".to_owned(),
+                            system_prompt: SYSTEM_PROMPT.to_owned(),
                             model: state.model.clone(),
                             cwd,
                             budgets: Budgets::default(),
                             user_message: Some(user_message),
-                            compact_pct: 0.85,
+                            compact_pct: DEFAULT_PCT,
                             completion: None,
                             lease_owner: Some(state.owner.clone()),
                         };
 
-                        // Un seul canal d'événements : la pompe lit, le tour écrit.
+                        // A single event channel: the pump reads, the turn writes.
                         let (tx, rx) = mpsc::unbounded_channel::<EngineEvent>();
-                        // La pompe signale son vidage : la réponse au prompt n'est
-                        // émise qu'après le dernier `session/update` (NX-010/014).
+                        // The pump signals its drainage: the prompt response is
+                        // emitted only after the last `session/update` (NX-010/014).
                         let (flush_tx, flush_rx) = tokio::sync::oneshot::channel::<()>();
 
-                        // Pompe d'événements : EngineEvent → session/update.
+                        // Event pump: EngineEvent → session/update.
                         if let Err(e) = cx.spawn({
                             let conn = cx.clone();
                             let session_id = session_id.clone();
@@ -803,35 +799,35 @@ impl NexumAgent {
                                 Ok(())
                             }
                         }) {
-                            // ACP-2 : le slot est déjà posé — si le spawn
-                            // échoue, aucune tâche ne pourra le terminer ;
-                            // sans nettoyage la session resterait
-                            // définitivement `-32906` (slot fantôme, plus
-                            // aucun prompt possible). Nettoyage conditionnel
-                            // (jamais le slot d'un autre tour), puis
-                            // propagation de l'erreur initiale sans la
-                            // masquer. `rx` est droppé en sortant : aucun
-                            // canal ne fuit.
+                            // ACP-2: the slot is already set — if the spawn
+                            // fails, no task will be able to finish it;
+                            // without cleanup the session would stay
+                            // `-32906` forever (ghost slot, no
+                            // prompt possible anymore). Conditional cleanup
+                            // (never another turn's slot), then
+                            // propagation of the initial error without
+                            // masking it. `rx` is dropped on exit: no
+                            // channel leaks.
                             clear_cancel_slot_if_owned(&cancel_slot, &cancel);
                             return Err(e);
                         }
 
-                        // Le tour : le responder est consigné ici, une réponse
-                        // (succès ou erreur) est toujours émise.
+                        // The turn: the responder is committed here, a response
+                        // (success or error) is always emitted.
                         if let Err(e) = cx.spawn({
                             let state = state.clone();
                             let conn = cx.clone();
                             let cancel_slot = cancel_slot.clone();
-                            // Clone pour la tâche : même `Arc` interne que le
-                            // token posé (le `PartialEq` = `Arc::ptr_eq` du
-                            // clear conditionnel reste valide), tandis que
-                            // l'original reste disponible dans le handler
-                            // pour le nettoyage ACP-2 après un échec de
-                            // spawn.
+                            // Clone for the task: same inner `Arc` as the
+                            // set token (the `PartialEq` = `Arc::ptr_eq` of
+                            // the conditional clear stays valid), while the
+                            // original stays available in the handler
+                            // for the ACP-2 cleanup after a spawn
+                            // failure.
                             let cancel = cancel.clone();
                             async move {
-                                // NX-016 : les tools sont éventuellement délégués au
-                                // client (capacités déclarées à `initialize`).
+                                // NX-016: tools are optionally delegated to the
+                                // client (capabilities declared at `initialize`).
                                 let tools = build_registry(
                                     &state.tools,
                                     &conn,
@@ -857,34 +853,34 @@ impl NexumAgent {
                                 )
                                 .with_elicit(elicit);
                                 let turn = async {
-                                    // C35 : le FUTURE du tour est enveloppé
-                                    // dans `catch_unwind` — un panic du
-                                    // moteur/provider ne tue pas la tâche :
-                                    // le client reçoit TOUJOURS une réponse
-                                    // explicite (jamais un succès, jamais le
-                                    // payload). Le select avec la cancellation
-                                    // du responder n'est PAS enveloppé.
-                                    // Profil unwind vérifié (aucun
-                                    // `panic = "abort"` dans le workspace) :
-                                    // la garantie disparaîtrait si
-                                    // `panic = "abort"` était introduit.
-                                    // `AssertUnwindSafe` : promesse — aucun
-                                    // état mémoire du tour n'est réutilisé
-                                    // après panic ; on ne fait que répondre au
-                                    // client et clore le tour dans le store.
-                                    // NOTE périmètre : le CLI `run` headless
-                                    // n'a pas de contrat de réponse — un panic
-                                    // y reste un crash franche, acceptable.
+                                    // C35: the turn's FUTURE is wrapped in
+                                    // `catch_unwind` — a panic from the
+                                    // engine/provider does not kill the task:
+                                    // the client ALWAYS receives an explicit
+                                    // response (never a success, never the
+                                    // payload). The select with the responder
+                                    // cancellation is NOT wrapped.
+                                    // Unwind profile verified (no
+                                    // `panic = "abort"` in the workspace):
+                                    // the guarantee would disappear if
+                                    // `panic = "abort"` were introduced.
+                                    // `AssertUnwindSafe`: promise — no
+                                    // in-memory state of the turn is reused
+                                    // after the panic; we only respond to the
+                                    // client and close the turn in the store.
+                                    // NOTE scope: the headless CLI `run`
+                                    // has no response contract — a panic
+                                    // there remains a clean crash, acceptable.
                                     let outcome: Result<PromptResponse, Error> =
                                         match AssertUnwindSafe(engine.run_turn(&cfg, &cancel, tx))
                                             .catch_unwind()
                                             .await
                                         {
                                             Ok(Ok(r)) => prompt_response_for(r),
-                                            // NX-FU-01 : la propriété de la
-                                            // session a été perdue (reprise par
-                                            // un autre processus) → `-32905`,
-                                            // pas une erreur interne.
+                                            // NX-FU-01: ownership of the
+                                            // session was lost (taken over by
+                                            // another process) → `-32905`,
+                                            // not an internal error.
                                             Ok(Err(EngineError::LeaseLost)) => Err(Error::new(
                                                 ErrorCode::new(codes::SESSION_HELD),
                                                 "session perdue : détenu par un autre processus",
@@ -899,22 +895,22 @@ impl NexumAgent {
                                                     .data("erreur interne du moteur"))
                                             }
                                             Err(payload) => {
-                                                // Journalisation du payload en
-                                                // Debug seulement : il ne
-                                                // traverse JAMAIS le fil vers
-                                                // le client (règle 6 — aucun
-                                                // secret dans ce qui est
-                                                // renvoyé au modèle/client).
+                                                // Payload logged in
+                                                // Debug only: it NEVER
+                                                // crosses the wire to the
+                                                // client (rule 6 — no
+                                                // secrets in what is
+                                                // returned to the model/client).
                                                 tracing::error!(
                                                     session = %session_id,
                                                     turn = %turn_id,
                                                     "panic pendant le tour : {payload:?}"
                                                 );
-                                                // Best-effort : clore le tour
-                                                // en store (`error`) —
-                                                // `TurnAlreadyClosed` toléré
-                                                // (le moteur a pu le clore
-                                                // avant le panic).
+                                                // Best-effort: close the turn
+                                                // in the store (`error`) —
+                                                // `TurnAlreadyClosed` tolerated
+                                                // (the engine may have closed
+                                                // it before the panic).
                                                 if let Err(e) =
                                                     state.store.end_turn(&turn_id, "error").await
                                                     && !matches!(
@@ -927,28 +923,28 @@ impl NexumAgent {
                                                         "panic : end_turn en store a échoué : {e}"
                                                     );
                                                 }
-                                                // ACP-3 : réparation de
-                                                // l'historique (C2) après le
-                                                // panic — un assistant portant
-                                                // des tool calls sans réponses
-                                                // (panic entre la persistance
-                                                // de l'assistant et l'append
-                                                // des réponses, chemin mutatif
-                                                // d'outil) rendrait
-                                                // l'historique rejeté par un
-                                                // provider strict. Même
-                                                // réparation que la reprise
-                                                // après crash
+                                                // ACP-3: history repair
+                                                // (C2) after the
+                                                // panic — an assistant carrying
+                                                // tool calls without responses
+                                                // (panic between persisting
+                                                // the assistant and appending
+                                                // the responses, mutating tool
+                                                // path) would leave
+                                                // the history rejected by a
+                                                // strict provider. Same
+                                                // repair as the recovery
+                                                // after crash
                                                 // (`Store::repair_history` —
-                                                // réutilisation stricte :
-                                                // résultats terminés
-                                                // préservés, seules les
-                                                // réponses manquantes sont
-                                                // synthétisées, redaction et
-                                                // idempotence), best-effort :
-                                                // un échec est journalisé sans
-                                                // masquer le panic initial ni
-                                                // la réponse d'erreur ACP.
+                                                // strict reuse:
+                                                // completed results
+                                                // preserved, only the
+                                                // missing responses are
+                                                // synthesized, redaction and
+                                                // idempotency), best-effort:
+                                                // a failure is logged without
+                                                // masking the initial panic nor
+                                                // the ACP error response.
                                                 match state.store.repair_history(&session_id).await
                                                 {
                                                     Ok(0) => {}
@@ -970,29 +966,30 @@ impl NexumAgent {
                                                 })))
                                             }
                                         };
-                                    // C10 : fin de tour — le clear conditionnel
-                                    // (ACP-2, invariant unique
-                                    // `clear_cancel_slot_if_owned`) ne rend que
-                                    // SON token (`PartialEq` sur
+                                    // C10: turn end — the conditional clear
+                                    // (ACP-2, single invariant
+                                    // `clear_cancel_slot_if_owned`) returns only
+                                    // ITS token (`PartialEq` on
                                     // `CancellationToken` = `Arc::ptr_eq`),
-                                    // jamais celui d'un tour plus récent.
-                                    // Fenêtre résiduelle documentée : entre le
-                                    // `slot.take()` d'un `session/cancel` (ou
-                                    // d'un close) et la fin réelle du tour, un
-                                    // nouveau prompt peut reposer un token
-                                    // pendant la finalisation de l'ancien tour ;
-                                    // le clear conditionnel réduit cette
-                                    // fenêtre (l'ancien code clearait
-                                    // inconditionnellement) — acceptable.
+                                    // never that of a newer turn.
+                                    // Documented residual window: between a
+                                    // `session/cancel` `slot.take()` (or a
+                                    // close) and the actual end of the turn, a
+                                    // new prompt may re-pose a token while the
+                                    // previous turn is still finalizing; the
+                                    // conditional clear narrows this window
+                                    // (the old code cleared unconditionally) —
+                                    // acceptable.
                                     clear_cancel_slot_if_owned(&cancel_slot, &cancel);
                                     outcome
                                 };
                                 tokio::pin!(turn);
                                 let cancellation = responder.cancellation();
-                                // L'annulation JSON-RPC (`$/cancel_request`) annule
-                                // aussi le tour (PTY tué, outils arrêtés, statuts
-                                // finaux écrits) ; la réponse est alors `-32800`
-                                // (contrat du SDK), pas un stop reason.
+                                // JSON-RPC cancellation (`$/cancel_request`)
+                                // cancels the turn as well (PTY killed, tools
+                                // stopped, final statuses written); the response
+                                // is then `-32800` (SDK contract), not a stop
+                                // reason.
                                 let outcome: Result<PromptResponse, Error> = tokio::select! {
                                     outcome = &mut turn => outcome,
                                     _ = cancellation.cancelled() => {
@@ -1006,12 +1003,12 @@ impl NexumAgent {
                                 Ok(())
                             }
                         }) {
-                            // ACP-2 : même nettoyage que la pompe — le slot
-                            // est rendu seulement s'il contient toujours le
-                            // token de CE tour, puis l'erreur initiale est
-                            // propagée sans la masquer. La pompe déjà spawnée
-                            // se termine d'elle-même : `tx` est droppé en
-                            // sortant du handler, `rx.recv()` rend `None`.
+                            // ACP-2: same cleanup as the pump — the slot is
+                            // released only if it still holds THIS turn's
+                            // token, then the initial error is propagated
+                            // without masking it. The already-spawned pump
+                            // ends by itself: `tx` is dropped when leaving the
+                            // handler, `rx.recv()` returns `None`.
                             clear_cancel_slot_if_owned(&cancel_slot, &cancel);
                             return Err(e);
                         }
@@ -1025,24 +1022,24 @@ impl NexumAgent {
                     let state = state.clone();
                     async move |notif: CancelNotification, _cx| {
                         let session_id = notif.session_id.to_string();
-                        // C12 : activité marquée (une session qu'on annule
-                        // vient d'être utilisée).
+                        // C12: activity marked (a session being cancelled was
+                        // just used).
                         state.touch_session(&session_id);
-                        // C38-acp : gardes récupérées si empoisonnées —
-                        // l'annulation n'est plus ignorée silencieusement.
-                        // L'absence d'entrée reste un no-op légitime (tour
-                        // déjà terminé, session inconnue ou déjà close).
+                        // C38-acp: guards recovered if poisoned — cancellation
+                        // is no longer silently ignored. A missing entry
+                        // remains a legitimate no-op (turn already finished,
+                        // unknown or already-closed session).
                         //
-                        // ACP-1 : le nesting `sessions → cancel` ci-dessous
-                        // est PORTEUR — la garde `sessions_lock` est un
-                        // temporaire du scrutinee de la let-chain, elle vit
-                        // jusqu'à la fin de l'instruction (donc pendant le
-                        // `cancel_lock(...).take()`). Ce nesting sérialise
-                        // le take du token contre `pose_cancel_slot` : sans
-                        // lui (ex. garde liée à une variable puis relâchée
-                        // avant le take), un take pourrait récupérer le
-                        // token d'un tour PLUS RÉCENT que celui visé. Ne pas
-                        // scinder cette expression en deux instructions.
+                        // ACP-1: the `sessions → cancel` nesting below is
+                        // LOAD-BEARING — the `sessions_lock` guard is a
+                        // temporary of the let-chain scrutinee, it lives until
+                        // the end of the statement (hence through the
+                        // `cancel_lock(...).take()`). This nesting serializes
+                        // the token take against `pose_cancel_slot`: without
+                        // it (e.g. guard bound to a variable then dropped
+                        // before the take), a take could grab the token of a
+                        // NEWER turn than the one intended. Do not split this
+                        // expression into two statements.
                         if let Some(entry) =
                             sessions_lock(&state.sessions).get(&session_id).cloned()
                             && let Some(token) = cancel_lock(&entry.cancel).take()
@@ -1059,12 +1056,11 @@ impl NexumAgent {
     }
 }
 
-/// Mappe la raison d'arrêt du moteur en réponse `session/prompt` (NX-FU-01).
+/// Maps the engine stop reason to a `session/prompt` response (NX-FU-01).
 ///
-/// `Verified` est un **succès** → `end_turn` (plus de `-32603`). C'est le
-/// chemin défensif : `completion` n'est `Some` nulle part en production
-/// (tests core uniquement) — aucune voie (ACP, CLI, TUI) ne configure
-/// aujourd'hui de vérificateur.
+/// `Verified` is a **success** → `end_turn` (no more `-32603`). This is the
+/// defensive path: `completion` is `Some` nowhere in production (core tests
+/// only) — no route (ACP, CLI, TUI) configures a verifier today.
 fn prompt_response_for(reason: CoreStop) -> Result<PromptResponse, Error> {
     match reason {
         CoreStop::EndTurn | CoreStop::Verified => Ok(PromptResponse::new(StopReason::EndTurn)),
@@ -1077,8 +1073,8 @@ fn prompt_response_for(reason: CoreStop) -> Result<PromptResponse, Error> {
     }
 }
 
-/// Rejeu d'un message stocké (NX-012) : un message peut produire plusieurs
-/// updates (texte agent + un ToolCall/ToolCallUpdate par appel d'outil).
+/// Replay of a stored message (NX-012): a message can produce several
+/// updates (agent text + one ToolCall/ToolCallUpdate pair per tool call).
 fn replay_updates(
     m: &StoredMessage,
     statuses: &HashMap<&str, (&str, Option<&str>)>,
@@ -1088,8 +1084,8 @@ fn replay_updates(
             ContentBlock::Text(TextContent::new(m.content.clone())),
         ))],
         "assistant" => {
-            // Fallback texte simple (comme `history_to_chat`) : un contenu
-            // non encodé se rejoue tel quel.
+            // Simple text fallback (like `history_to_chat`): non-encoded
+            // content is replayed as-is.
             let msg = match nexum_core::codec::parse_assistant(&m.content) {
                 Some(msg) => msg,
                 None => {
@@ -1125,8 +1121,8 @@ fn replay_updates(
             }
             out
         }
-        // Les résultats d'outils sont repliés dans les ToolCallUpdate du
-        // message assistant porteur des appels (ci-dessus).
+        // Tool results are folded into the ToolCallUpdates of the assistant
+        // message carrying the calls (above).
         _ => Vec::new(),
     }
 }
@@ -1196,14 +1192,14 @@ fn map_event(ev: &EngineEvent, turn_id: &str, window: u64) -> Option<SessionUpda
             input_tokens + output_tokens,
             window,
         ))),
-        // Seuil warn franchi : notification client via l'usage (donnée, pas
-        // injonction). Le `CompactionUpdate` dédié requis la capacité
-        // `session.compaction` du client (hors M3).
+        // Warn threshold crossed: client notification via usage (data, not
+        // command). The dedicated `CompactionUpdate` requires the client's
+        // `session.compaction` capability (out of scope for M3).
         EngineEvent::ContextWarning { estimated, .. } => Some(SessionUpdate::UsageUpdate(
             UsageUpdate::new(*estimated, window),
         )),
-        // Compaction appliquée : persistée et tracée ; l'update ACP dédié est
-        // conditionné à la capacité client (non émise pour l'instant).
+        // Compaction applied: persisted and traced; the dedicated ACP update
+        // is gated on the client capability (not emitted for now).
         EngineEvent::Compacted { .. } => None,
     }
 }
@@ -1225,12 +1221,12 @@ fn map_core_status(s: ToolStatus) -> ToolCallStatus {
     }
 }
 
-/// Voie de vote du gate sur le fil ACP (`session/request_permission`).
+/// Gate voting path over the ACP wire (`session/request_permission`).
 struct AcpAsk {
     conn: agent_client_protocol::v1::ConnectionTo<agent_client_protocol::Client>,
     session_id: String,
-    /// NX-015 : à l'issue, `deny` (la demande est résolue ; un vote tardif
-    /// est ignoré côté client — déjà résolu).
+    /// NX-015: on expiry, `deny` (the request is resolved; a late vote is
+    /// ignored client-side — already resolved).
     timeout: Duration,
 }
 
@@ -1244,18 +1240,18 @@ impl PermissionAsk for AcpAsk {
         let conn = self.conn.clone();
         let session_id = self.session_id.clone();
         let timeout = self.timeout;
-        // P0-E / C7-ACP : le vote annonce la portée exacte de la règle qui
-        // serait persistée (préfixe = cible de production). Aucune option
-        // « toujours » pour une commande shell composée (`&&`, `||`, `|`,
-        // `;`, `&`, backtick, `$(`, redirections, retour à la ligne), pour
-        // une cible **vide** (M3 : une cible vide donnerait une règle `{}`
-        // = tout le scope en auto-allow), ni pour une cible **contenant un
-        // secret** (règle 6 : on ne persiste jamais une règle d'auto-allow
-        // construite sur une chaîne portant un secret) — forcer Ask ou
-        // AllowOnce ; si un client non conforme répondait quand même
-        // `allow_always`, la garde moteur en nexum-core downgrade en
-        // AllowOnce pour composée/cible vide (défense en profondeur,
-        // vérifiée — non dupliquée ici).
+        // P0-E / C7-ACP: the vote advertises the exact scope of the rule
+        // that would be persisted (prefix = production target). No
+        // "always" option for a compound shell command (`&&`, `||`, `|`,
+        // `;`, `&`, backtick, `$(`, redirections, newline), for an **empty**
+        // target (M3: an empty target would yield a `{}` rule
+        // = the whole scope in auto-allow), nor for a target **containing a
+        // secret** (rule 6: never persist an auto-allow rule built on a
+        // string carrying a secret) — force Ask or
+        // AllowOnce; if a non-conformant client answered `allow_always`
+        // anyway, the engine guard in nexum-core downgrades to
+        // AllowOnce for compound/empty target (defense in depth,
+        // checked — not duplicated here).
         let compound = scope == "shell" && is_compound_shell(target);
         let mut options = vec![PermissionOption::new(
             "allow_once",
@@ -1287,8 +1283,8 @@ impl PermissionAsk for AcpAsk {
             let resp = match tokio::select! {
                 r = pending => r,
                 _ = tokio::time::sleep(timeout) => {
-                    // NX-015 : timeout → deny ; la « notice » est le contenu
-                    // explicite du tool refusé, émis par le moteur.
+                    // NX-015: timeout → deny; the "notice" is the explicit
+                    // content of the denied tool, emitted by the engine.
                     return PermissionDecision::Deny;
                 }
             } {
@@ -1310,12 +1306,12 @@ impl PermissionAsk for AcpAsk {
     }
 }
 
-/// Interprète une réponse d'elicitation (NX-044) : la valeur choisie pour la
-/// propriété, ou le **défaut explicite** en cas de refus/annulation/autre ou
-/// de contenu absent. Fonction pure (testable sans transport).
+/// Interprets an elicitation response (NX-044): the value chosen for the
+/// property, or the **explicit default** on decline/cancel/other or absent
+/// content. Pure function (testable without a transport).
 fn interpret_elicitation(resp: &CreateElicitationResponse, default: &str) -> String {
     let ElicitationAction::Accept(ElicitationAcceptAction { content, .. }) = &resp.action else {
-        // Decline / Cancel / Other → défaut explicite.
+        // Decline / Cancel / Other → explicit default.
         return default.to_owned();
     };
     content
@@ -1332,11 +1328,11 @@ fn interpret_elicitation(resp: &CreateElicitationResponse, default: &str) -> Str
         .unwrap_or_else(|| default.to_owned())
 }
 
-/// Voie d'elicitation sur le fil ACP (`elicitation/create`, NX-044).
+/// Elicitation path over the ACP wire (`elicitation/create`, NX-044).
 ///
-/// Une question avec options est rendue au client (formulaire à choix unique)
-/// et répondue ; l'absence de réponse (refus, annulation, timeout, erreur)
-/// renvoie le défaut explicite.
+/// A question with options is rendered to the client (single-choice form)
+/// and answered; a missing response (decline, cancel, timeout, error)
+/// returns the explicit default.
 struct AcpElicit {
     conn: agent_client_protocol::v1::ConnectionTo<agent_client_protocol::Client>,
     session_id: String,
@@ -1372,7 +1368,7 @@ impl Elicit for AcpElicit {
             let resp = match tokio::select! {
                 r = pending => r,
                 _ = tokio::time::sleep(timeout) => {
-                    // NX-044 : timeout → défaut explicite.
+                    // NX-044: timeout → explicit default.
                     return default;
                 }
             } {
@@ -1398,14 +1394,14 @@ mod elicitation_tests {
         ))
     }
 
-    /// Une réponse acceptée avec la valeur choisie → cette valeur.
+    /// An accepted response with the chosen value → that value.
     #[test]
     fn accept_returns_chosen_value() {
         let resp = resp_accept(ElicitationContentValue::String("option-b".to_owned()));
         assert_eq!(interpret_elicitation(&resp, "défaut"), "option-b");
     }
 
-    /// Refus / annulation → défaut explicite.
+    /// Decline / cancel → explicit default.
     #[test]
     fn decline_and_cancel_return_default() {
         let decline = CreateElicitationResponse::new(ElicitationAction::Decline);
@@ -1414,7 +1410,7 @@ mod elicitation_tests {
         assert_eq!(interpret_elicitation(&cancel, "défaut"), "défaut");
     }
 
-    /// Acceptation sans contenu (ou contenu sans la propriété) → défaut.
+    /// Acceptance without content (or content lacking the property) → default.
     #[test]
     fn accept_without_content_returns_default() {
         let empty = CreateElicitationResponse::new(ElicitationAction::Accept(
@@ -1428,8 +1424,8 @@ mod elicitation_tests {
 mod prompt_tests {
     use super::*;
 
-    /// NX-FU-01 : les cinq raisons moteur → réponse prompt ; `Verified` est
-    /// un succès (`end_turn`, plus de `-32603`), `Budget` → `-32901`,
+    /// NX-FU-01: the five engine reasons → prompt response; `Verified` is a
+    /// success (`end_turn`, no more `-32603`), `Budget` → `-32901`,
     /// `Error` → `-32603`.
     #[test]
     fn prompt_response_for_maps_all_engine_reasons() {
@@ -1458,7 +1454,7 @@ mod prompt_tests {
 mod sweep_tests {
     use super::*;
 
-    /// Entrée de test : `idle_ms` d'inactivité, tour actif ou non.
+    /// Test entry: `idle_ms` of inactivity, active turn or not.
     fn entry(idle_ms: u64, tour_actif: bool) -> SessionEntry {
         SessionEntry {
             cwd: PathBuf::from("."),
@@ -1467,48 +1463,48 @@ mod sweep_tests {
         }
     }
 
-    /// C12 : une session avec un tour actif n'est JAMAIS purgée, même très
-    /// inactive (le tour protège la session).
+    /// C12: a session with an active turn is NEVER purged, even when very
+    /// inactive (the turn protects the session).
     #[test]
     fn active_turn_is_never_purged() {
-        let e = entry(60_000 * 60 * 24, true); // 24 h > seuil
+        let e = entry(60_000 * 60 * 24, true); // 24 h > threshold
         assert!(!should_purge(&e, Instant::now(), SESSION_IDLE_TIMEOUT));
     }
 
-    /// C12 : session sans tour, inactive au-delà du seuil → purgée.
+    /// C12: session without a turn, idle beyond the threshold → purged.
     #[test]
     fn idle_inactive_session_is_purged() {
-        let e = entry(60_000 * 6, false); // 6 min > seuil (5 min)
+        let e = entry(60_000 * 6, false); // 6 min > threshold (5 min)
         assert!(should_purge(&e, Instant::now(), SESSION_IDLE_TIMEOUT));
     }
 
-    /// C12 : session sans tour mais récemment active → conservée.
+    /// C12: session without a turn but recently active → kept.
     #[test]
     fn fresh_inactive_session_is_kept() {
         let e = entry(1_000, false);
         assert!(!should_purge(&e, Instant::now(), SESSION_IDLE_TIMEOUT));
     }
 
-    /// C12 : la comparaison est stricte (`>`), une session inactive à une
-    /// marge près sous le seuil est conservée.
+    /// C12: the comparison is strict (`>`), a session idle just one margin
+    /// under the threshold is kept.
     #[test]
     fn just_under_threshold_is_kept() {
-        let e = entry(300_000 - 1_000, false); // 1 s sous le seuil
+        let e = entry(300_000 - 1_000, false); // 1 s under the threshold
         assert!(!should_purge(&e, Instant::now(), SESSION_IDLE_TIMEOUT));
     }
 }
 
 #[cfg(test)]
 mod lifecycle_tests {
-    //! ACP-1 : cycle de vie du slot d'annulation — pose atomique sous le
-    //! verrou `sessions`, sweep, course prompt/sweep, concurrence.
-    //! Synchronisation déterministe : barrières et canaux, jamais des
-    //! sleeps calés.
+    //! ACP-1: cancel-slot lifecycle — atomic pose under the `sessions`
+    //! lock, sweep, prompt/sweep race, concurrency.
+    //! Deterministic synchronization: barriers and channels, never
+    //! calibrated sleeps.
 
     use super::*;
     use std::sync::Barrier;
 
-    /// Entrée de test : `idle` d'inactivité, tour actif ou non.
+    /// Test entry: `idle` of inactivity, active turn or not.
     fn entry(idle: Duration, tour_actif: bool) -> SessionEntry {
         SessionEntry {
             cwd: PathBuf::from("."),
@@ -1521,9 +1517,9 @@ mod lifecycle_tests {
         sessions_lock(sessions).insert(id.to_owned(), e);
     }
 
-    /// ACP-1 : pose puis sweep — la session avec slot occupé n'est JAMAIS
-    /// purgée (session active protégée), et le cwd/le slot posés sont ceux
-    /// de l'entrée de la carte.
+    /// ACP-1: pose then sweep — the session with an occupied slot is NEVER
+    /// purged (active session protected), and the posed cwd/slot are those
+    /// of the map entry.
     #[test]
     fn pose_then_sweep_keeps_active_session() {
         let sessions = Mutex::new(HashMap::new());
@@ -1537,17 +1533,17 @@ mod lifecycle_tests {
             panic!("la pose doit réussir sur une session connue et libre");
         };
         assert_eq!(cwd, PathBuf::from("."));
-        // Le slot posé est bien celui de l'entrée partagée.
+        // The posed slot is indeed that of the shared entry.
         assert_eq!(cancel_lock(&slot).as_ref(), Some(&token));
-        // Le sweep ne purge pas une session qui vient d'accepter un prompt.
+        // The sweep does not purge a session that just accepted a prompt.
         let purged = sweep_inactive(&sessions, Instant::now(), SESSION_IDLE_TIMEOUT);
         assert!(purged.is_empty(), "session active purgée : {purged:?}");
         assert!(sessions_lock(&sessions).contains_key("s1"));
     }
 
-    /// ACP-1 : sweep puis pose — une session inactive sans tour est purgée,
-    /// et un prompt ultérieur la voit « inconnue » (plus jamais de slot
-    /// fantôme posé sur une entrée orpheline sortie de la carte).
+    /// ACP-1: sweep then pose — an idle session without a turn is purged,
+    /// and a later prompt sees it as "unknown" (no more ghost slot posed on
+    /// an orphaned entry removed from the map).
     #[test]
     fn sweep_purges_idle_session_then_pose_reports_unknown() {
         let sessions = Mutex::new(HashMap::new());
@@ -1565,8 +1561,8 @@ mod lifecycle_tests {
         ));
     }
 
-    /// ACP-1 : session inactive mais avec un tour en cours — jamais purgée
-    /// (le sweep consulte le slot sous le verrou `sessions`).
+    /// ACP-1: idle session but with a turn in flight — never purged
+    /// (the sweep consults the slot under the `sessions` lock).
     #[test]
     fn sweep_spares_session_with_active_turn() {
         let sessions = Mutex::new(HashMap::new());
@@ -1579,9 +1575,9 @@ mod lifecycle_tests {
         assert!(purged.is_empty(), "tour en cours purgé : {purged:?}");
     }
 
-    /// ACP-1 : deux poses concurrentes sur la même session — exactement UNE
-    /// acceptée (l'autre reçoit `Busy`, le slot du premier tour n'est jamais
-    /// écrasé).
+    /// ACP-1: two concurrent poses on the same session — exactly ONE
+    /// accepted (the other gets `Busy`, the first turn's slot is never
+    /// overwritten).
     #[test]
     fn concurrent_pose_only_one_wins() {
         let sessions = Arc::new(Mutex::new(HashMap::new()));
@@ -1614,10 +1610,10 @@ mod lifecycle_tests {
         assert_eq!((posed, busy), (1, 1), "un seul prompt accepté");
     }
 
-    /// ACP-1 : course pose/sweep répétée avec démarrage synchronisé
-    /// (barrière) — l'invariant : une pose acceptée implique une session
-    /// NON purgée dans le même round ; une purge implique une pose
-    /// « inconnue ». Aucun round ne doit montrer les deux.
+    /// ACP-1: repeated pose/sweep race with synchronized start
+    /// (barrier) — the invariant: an accepted pose implies a NON-purged
+    /// session in the same round; a purge implies an "unknown" pose.
+    /// No round should show both.
     #[test]
     fn concurrent_pose_and_sweep_never_orphan_a_posed_session() {
         let sessions = Arc::new(Mutex::new(HashMap::new()));
@@ -1661,14 +1657,14 @@ mod lifecycle_tests {
         }
     }
 
-    /// ACP-1 : absence de deadlock sous concurrence répétée — quatre
-    /// workers enchaînent re-seed → pose → sweep → clear conditionnel sur
-    /// huit sessions ; jointure bornée par un canal + deadline (aucun sleep
-    /// dans les workers). Les entrées sont seedées avec une activité
-    /// FRAÎCHE (non purgeables : idle 0 < seuil) — le sweep reste en
-    /// contention sur le verrou mais ne purgue pas, sinon une purge dans la
-    /// fenêtre seed → pose rendrait l'assertion finale instable (comportement
-    /// légitime d'ACP-1, couvert par le test de course dédié).
+    /// ACP-1: no deadlock under repeated concurrency — four workers chain
+    /// re-seed → pose → sweep → conditional clear over eight sessions;
+    /// join bounded by a channel + deadline (no sleep in the workers).
+    /// Entries are seeded with FRESH activity (not purgeable: idle 0 <
+    /// threshold) — the sweep still contends on the lock but does not purge,
+    /// otherwise a purge in the seed → pose window would make the final
+    /// assertion flaky (legitimate ACP-1 behavior, covered by the dedicated
+    /// race test).
     #[test]
     fn no_deadlock_under_repeated_concurrency() {
         let sessions = Arc::new(Mutex::new(HashMap::new()));
@@ -1679,9 +1675,9 @@ mod lifecycle_tests {
             std::thread::spawn(move || {
                 for i in 0..200 {
                     let id = format!("s{}", (i + w) % 8);
-                    // Re-seed : remplace l'entrée (nouveau slot Arc) — un
-                    // worker détenant l'ancien slot Arc travaille alors sur
-                    // un orphelin, cas réel couvert par le clear conditionnel.
+                    // Re-seed: replaces the entry (new slot Arc) — a worker
+                    // holding the old slot Arc then works on an orphan, a
+                    // real case covered by the conditional clear.
                     seed(&sessions, &id, entry(Duration::ZERO, false));
                     let token = CancellationToken::new();
                     if let PoseSlot::Posed(_, slot) = pose_cancel_slot(&sessions, &id, &token) {
@@ -1701,23 +1697,23 @@ mod lifecycle_tests {
                 "deadlock suspecté : worker non terminé dans le délai"
             );
         }
-        // La carte reste utilisable après le stress (aucune purge : entrées
-        // à activité fraîche).
+        // The map remains usable after the stress (no purge: fresh-activity
+        // entries).
         assert_eq!(sessions_lock(&sessions).len(), 8);
     }
 }
 
 #[cfg(test)]
 mod slot_cleanup_tests {
-    //! ACP-2 : nettoyage conditionnel du slot après échec de `cx.spawn` —
-    //! invariant : clear UNIQUEMENT si le slot courant est toujours le
-    //! token de CE tour.
+    //! ACP-2: conditional slot cleanup after `cx.spawn` failure —
+    //! invariant: clear ONLY if the current slot is still THIS turn's
+    //! token.
 
     use super::*;
 
-    /// ACP-2 : échec de spawn simulé — le slot contient le token du tour
-    /// qui a échoué → nettoyé ; et une nouvelle pose réussit ensuite
-    /// (nouveau prompt possible après l'échec, plus de `-32906` fantôme).
+    /// ACP-2: simulated spawn failure — the slot holds the failed turn's
+    /// token → cleaned; and a new pose then succeeds (new prompt possible
+    /// after the failure, no more ghost `-32906`).
     #[test]
     fn failed_spawn_cleans_owned_slot_and_allows_new_prompt() {
         let sessions = Mutex::new(HashMap::new());
@@ -1731,15 +1727,15 @@ mod slot_cleanup_tests {
             },
         );
         let failed = CancellationToken::new();
-        // État à l'échec du spawn : slot posé (l'échec survient APRÈS la
-        // pose), tâche jamais démarrée.
+        // State at spawn failure: slot posed (the failure happens AFTER the
+        // pose), task never started.
         *cancel_lock(&cancel_slot) = Some(failed.clone());
         clear_cancel_slot_if_owned(&cancel_slot, &failed);
         assert!(
             cancel_lock(&cancel_slot).is_none(),
             "slot fantôme non nettoyé après échec de spawn"
         );
-        // Un nouveau prompt repose son token sans recevoir `-32906`.
+        // A new prompt re-poses its token without getting `-32906`.
         let next = CancellationToken::new();
         assert!(matches!(
             pose_cancel_slot(&sessions, "s1", &next),
@@ -1747,8 +1743,8 @@ mod slot_cleanup_tests {
         ));
     }
 
-    /// ACP-2 : le slot a été remplacé entre-temps (token d'un tour plus
-    /// récent) → préservé, jamais supprimé.
+    /// ACP-2: the slot was replaced in the meantime (a newer turn's token)
+    /// → preserved, never removed.
     #[test]
     fn failed_spawn_preserves_replaced_slot() {
         let failed = CancellationToken::new();
@@ -1762,8 +1758,8 @@ mod slot_cleanup_tests {
         );
     }
 
-    /// ACP-2 : slot déjà vide (pris par un `session/cancel` entre-temps) →
-    /// no-op, sans panic.
+    /// ACP-2: slot already empty (taken by a `session/cancel` in the
+    /// meantime) → no-op, no panic.
     #[test]
     fn failed_spawn_is_noop_on_empty_slot() {
         let failed = CancellationToken::new();
@@ -1772,10 +1768,10 @@ mod slot_cleanup_tests {
         assert!(cancel_lock(&cancel_slot).is_none());
     }
 
-    /// ACP-2 : un clone du token posé reste ptr-égal à l'original (`Clone`
-    /// partage l'`Arc` interne, `PartialEq` = `Arc::ptr_eq`) — le clear
-    /// conditionnel de la tâche (qui reçoit un clone) identifie bien SON
-    /// slot, et un token d'un autre tour ne matche jamais.
+    /// ACP-2: a clone of the posed token stays ptr-equal to the original
+    /// (`Clone` shares the inner `Arc`, `PartialEq` = `Arc::ptr_eq`) — the
+    /// task's conditional clear (which receives a clone) identifies its own
+    /// slot, and a token from another turn never matches.
     #[test]
     fn token_clone_matches_original_but_not_foreign_tokens() {
         let original = CancellationToken::new();
@@ -1791,8 +1787,8 @@ mod slot_cleanup_tests {
 mod poison_tests {
     use super::*;
 
-    /// Panique dans un thread en détenant le verrou (empoisonne le mutex),
-    /// attend la fin du thread.
+    /// Panics in a thread while holding the lock (poisons the mutex), waits
+    /// for the thread to end.
     fn poison_with<T: Send + 'static>(mutex: &Arc<Mutex<T>>) {
         let owned = Arc::clone(mutex);
         let handle = std::thread::spawn(move || {
@@ -1802,8 +1798,8 @@ mod poison_tests {
         assert!(handle.join().is_err(), "le thread doit avoir paniqué");
     }
 
-    /// C38-acp : après empoisonnement, la garde est récupérée — la map reste
-    /// utilisable (insert + lecture), plus de fail-closed silencieux.
+    /// C38-acp: after poisoning, the guard is recovered — the map remains
+    /// usable (insert + read), no more silent fail-closed.
     #[test]
     fn sessions_lock_recovers_after_poison() {
         let sessions = Arc::new(Mutex::new(HashMap::<String, SessionEntry>::new()));
@@ -1817,15 +1813,15 @@ mod poison_tests {
                 last_activity: Instant::now(),
             },
         );
-        // La lecture qui alimente `known` (session/load) est correcte après
-        // poison : plus de faux négatif destructif.
+        // The read feeding `known` (session/load) is correct after poison:
+        // no more destructive false negative.
         assert!(guard.contains_key("s1"));
         let ids: Vec<String> = guard.keys().cloned().collect();
         assert_eq!(ids, vec!["s1".to_owned()]);
     }
 
-    /// C38-acp : après empoisonnement du slot d'annulation, la garde est
-    /// récupérée — set/take du token fonctionnent (cancel plus ignoré).
+    /// C38-acp: after poisoning the cancel slot, the guard is recovered —
+    /// set/take of the token work (cancel no longer ignored).
     #[test]
     fn cancel_lock_recovers_after_poison() {
         let cancel = Arc::new(Mutex::new(None::<CancellationToken>));
@@ -1836,9 +1832,9 @@ mod poison_tests {
         assert!(cancel_lock(&cancel).is_none());
     }
 
-    /// C38-acp : le mutex des sessions d'un état réel (construit via
-    /// `NexumAgent`) récupère la garde — `touch_session` et la lecture
-    /// `known` fonctionnent après poison sur la structure de production.
+    /// C38-acp: the sessions mutex of a real state (built via `NexumAgent`)
+    /// recovers the guard — `touch_session` and the `known` read work after
+    /// poison on the production structure.
     #[tokio::test]
     async fn state_sessions_lock_recovers_after_poison() {
         let dir = std::env::temp_dir().join(format!("nexum-acp-poison-{}", std::process::id()));
@@ -1848,8 +1844,8 @@ mod poison_tests {
             .unwrap_or_else(|e| panic!("store de test : {e}"));
         let agent = NexumAgent::new(store, Arc::new(MockProviderStub), "mock");
         poison_with(&agent.state.sessions);
-        // Insertion équivalente à `session/new` puis lecture `known`
-        // équivalente à `session/load` — les deux passent après poison.
+        // Insertion equivalent to `session/new` then `known` read
+        // equivalent to `session/load` — both pass after poison.
         sessions_lock(&agent.state.sessions).insert(
             "s-poison".to_owned(),
             SessionEntry {
@@ -1863,7 +1859,7 @@ mod poison_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Stub de provider minimal (aucune complétion appelée dans ce test).
+    /// Minimal provider stub (no completion called in this test).
     struct MockProviderStub;
     impl ModelProvider for MockProviderStub {
         fn model_info(&self) -> nexum_model::ModelInfo {

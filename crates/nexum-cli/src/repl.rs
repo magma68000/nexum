@@ -1,19 +1,20 @@
-//! Mode interactif : REPL + `/context` + annulation Ctrl-C (backlog NX-079).
+//! Interactive mode: REPL + `/context` + Ctrl-C cancellation (backlog NX-079).
 //!
-//! Une session unique pour la durée du REPL ; chaque ligne qui n'est pas une
-//! commande devient un tour. `/context` affiche les budgets courants
-//! (plafonds + dépenses). Ctrl-C (ou EOF sur stdin) annule proprement le
-//! tour en cours : le PTY est tué, les statuts finaux sont écrits, et le
-//! REPL se poursuit (EOF : quitte ensuite).
+//! A single session for the life of the REPL; every line that is not a
+//! command becomes a turn. `/context` prints the current budgets
+//! (ceilings + spend). Ctrl-C (or EOF on stdin) cleanly cancels the
+//! in-flight turn: the PTY is killed, the final statuses are written, and
+//! the REPL continues (EOF: then quits).
 
 use std::collections::VecDeque;
 use std::io::Write;
 use std::sync::Arc;
 
 use nexum_core::{
-    Budgets, EngineEvent, FsTool, LEASE_HEARTBEAT_MS, LeaseAcquisition, OrphanRecovery,
-    PermissionDecision, PermissionGate, Registry, ShellTool, StopReason, Store, TurnConfig,
-    TurnEngine, lease_heartbeat, lease_ttl_ms, now_ms, process_owner,
+    Budgets, DEFAULT_PCT, EngineEvent, FsTool, LEASE_HEARTBEAT_MS, LeaseAcquisition,
+    OrphanRecovery, PermissionDecision, PermissionGate, Registry, SYSTEM_PROMPT, ShellTool,
+    StopReason, Store, TurnConfig, TurnEngine, lease_heartbeat, lease_ttl_ms, now_ms,
+    process_owner,
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
@@ -21,10 +22,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::Opts;
 
-const SYSTEM_PROMPT: &str = "Tu es Nexum, un agent de code. Sois concis.";
-
-/// Fait remonter chaque Ctrl-C sur un canal (le futur `ctrl_c` n'est pas
-/// réarmable en place dans un `select!`).
+/// Forwards each Ctrl-C on a channel (the `ctrl_c` future is not
+/// re-armable in place inside a `select!`).
 fn watch_ctrl_c(tx: mpsc::UnboundedSender<()>) {
     tokio::spawn(async move {
         loop {
@@ -36,7 +35,7 @@ fn watch_ctrl_c(tx: mpsc::UnboundedSender<()>) {
     });
 }
 
-/// Affiche les événements d'un tour au fil de l'eau sur stdout.
+/// Prints a turn's events as they stream in on stdout.
 fn print_pump(mut rx: mpsc::UnboundedReceiver<EngineEvent>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(ev) = rx.recv().await {
@@ -57,7 +56,7 @@ fn print_pump(mut rx: mpsc::UnboundedReceiver<EngineEvent>) -> tokio::task::Join
     })
 }
 
-/// Boucle du REPL ; renvoie `true` si on doit quitter.
+/// REPL loop; returns `true` when we should quit.
 async fn repl_loop(
     store: Store,
     engine: TurnEngine,
@@ -85,7 +84,7 @@ async fn repl_loop(
                         return true;
                     }
                 },
-                // Ctrl-C au prompt : on ne fait rien, on re-demande.
+                // Ctrl-C at the prompt: do nothing, ask again.
                 _ = ctrl_rx.recv() => continue,
             }
         };
@@ -119,7 +118,7 @@ async fn repl_loop(
                     cwd: cwd.to_path_buf(),
                     budgets,
                     user_message: Some(other.to_owned()),
-                    compact_pct: 0.85,
+                    compact_pct: DEFAULT_PCT,
                     completion: None,
                     lease_owner: Some(lease_owner.to_owned()),
                 };
@@ -128,13 +127,13 @@ async fn repl_loop(
                 let result = loop {
                     tokio::select! {
                         r = &mut turn => break r,
-                        // Ctrl-C pendant le tour : annulation propre, on continue.
+                        // Ctrl-C during the turn: clean cancellation, we continue.
                         _ = ctrl_rx.recv() => {
                             cancel.cancel();
                             break turn.as_mut().await;
                         }
-                        // Une ligne arrive pendant le tour : elle attend son
-                        // tour (FIFO). L'EOF annule le tour puis quitte.
+                        // A line arrives during the turn: it waits its
+                        // turn (FIFO). EOF cancels the turn then quits.
                         l = lines.next_line() => match l {
                             Ok(Some(s)) => pending.push_back(s),
                             Ok(None) | Err(_) => {
@@ -162,15 +161,15 @@ async fn repl_loop(
     }
 }
 
-/// Mode `repl` (NX-079) : session unique, streaming sur stdout.
+/// `repl` mode (NX-079): single session, streaming on stdout.
 pub async fn run(opts: &Opts) -> std::process::ExitCode {
     let path = crate::store_path(opts);
     let Ok(store) = Store::open(&path).await else {
         eprintln!("ouverture de la base store impossible");
         return std::process::ExitCode::from(1);
     };
-    // NX-FU-01 : reprise au démarrage ; le processus détient la session sous
-    // lease (heartbeat pendant le REPL, libération à la sortie).
+    // NX-FU-01: startup resume; the process holds the session under a
+    // lease (heartbeat during the REPL, release on exit).
     let owner = process_owner();
     let report = match store.recover_orphans(&owner, now_ms()).await {
         Ok(r) => r,
@@ -254,8 +253,8 @@ pub async fn run(opts: &Opts) -> std::process::ExitCode {
         &owner,
     )
     .await;
-    // NX-FU-01 : sortie (quel que soit le motif) → stop du heartbeat +
-    // libération du lease.
+    // NX-FU-01: exit (whatever the reason) → stop the heartbeat +
+    // release the lease.
     hb.abort();
     let _ = store_release.release_lease(&session, &owner).await;
     std::process::ExitCode::SUCCESS

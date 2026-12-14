@@ -1,128 +1,126 @@
-//! État de la TUI et réducteur pur (backlog NX-117).
+//! TUI state and pure reducer (backlog NX-117).
 //!
-//! Boucle `Action → reduce → Command` : le réducteur est pur (aucune I/O),
-//! donc testable sans terminal. L'exécution des commandes (moteur, store,
-//! permissions) vit dans [`crate::run`].
+//! `Action → reduce → Command` loop: the reducer is pure (no I/O), so it is
+//! testable without a terminal. Command execution (engine, store,
+//! permissions) lives in [`crate::run`].
 
 use std::collections::VecDeque;
 
-use nexum_core::{PermissionDecision, ToolKind, ToolStatus};
+use nexum_core::{PermissionDecision, ToolStatus};
 
 use crate::theme::Theme;
 
-/// Défilement d'un pas (PgUp / PgDn, flèches), en lignes.
+/// One-step scroll (PgUp / PgDn, arrows), in lines.
 const SCROLL_STEP: u16 = 4;
 
-/// Écran superposé (aide, contexte, usage).
+/// Overlay screen (help, context, usage).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Overlay {
-    /// Aide : commandes et raccourcis.
+    /// Help: commands and shortcuts.
     Help,
-    /// Contexte injecté au modèle, suivi du budget.
+    /// Context injected into the model, followed by the budget.
     Context(Vec<String>),
-    /// Budgets et consommation.
+    /// Budgets and consumption.
     Usage(Vec<String>),
 }
 
-/// Appel d'outil affiché dans la conversation.
+/// Tool call displayed in the conversation.
 #[derive(Debug, Clone)]
 pub struct ToolEntry {
-    /// Identifiant stable du moteur (NX-010).
+    /// Stable engine identifier (NX-010).
     pub id: String,
-    /// Outil invoqué.
+    /// Invoked tool.
     pub name: String,
-    /// Titre lisible.
+    /// Human-readable title.
     pub title: String,
-    /// Famille (lecture, édition, exécution, requête).
-    pub kind: ToolKind,
-    /// Arguments bruts (JSON).
+    /// Raw arguments (JSON).
     pub raw_input: String,
-    /// Statut final ; `None` tant que l'appel est en cours.
+    /// Final status; `None` while the call is in flight.
     pub status: Option<ToolStatus>,
-    /// Sortie (redactée et tronquée par le moteur).
+    /// Output (redacted and truncated by the engine).
     pub output: String,
-    /// Déplié (`Ctrl+O`).
+    /// Expanded (`Ctrl+O`).
     pub expanded: bool,
 }
 
-/// Élément de la conversation, dans l'ordre d'affichage.
+/// Conversation item, in display order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TransItem {
-    /// Message utilisateur.
+    /// User message.
     User(String),
-    /// Texte du modèle ; croît pendant le streaming.
+    /// Model text; grows during streaming.
     Assistant(String),
-    /// Appel d'outil (index dans [`AppState::tools`]).
+    /// Tool call (index into [`AppState::tools`]).
     Tool(usize),
-    /// Note système (raison d'arrêt, erreur, compaction).
+    /// System note (stop reason, error, compaction).
     Note(String),
 }
 
-/// Demande de permission en attente de réponse.
+/// Permission request awaiting a response.
 #[derive(Debug, Clone)]
 pub struct PendingPerm {
-    /// Séquence croissante : accorde la réponse à la demande.
+    /// Increasing sequence number: matches the response to the request.
     pub seq: u64,
-    /// Outil invoqué.
+    /// Invoked tool.
     pub tool: String,
-    /// Titre lisible.
+    /// Human-readable title.
     pub title: String,
-    /// Portée et cible de la permission.
+    /// Scope and target of the permission.
     pub target: String,
 }
 
-/// Phase du tour.
+/// Turn phase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnPhase {
-    /// Aucun tour en cours.
+    /// No turn in progress.
     Idle,
-    /// Un tour s'exécute.
+    /// A turn is running.
     Running,
 }
 
-/// État complet de la TUI.
+/// Full TUI state.
 #[derive(Debug, Clone)]
 pub struct AppState {
-    /// Thème courant.
+    /// Current theme.
     pub theme: Theme,
-    /// Conversation, dans l'ordre d'affichage.
+    /// Conversation, in display order.
     pub trans: Vec<TransItem>,
-    /// Appels d'outil (référencés par [`TransItem::Tool`]).
+    /// Tool calls (referenced by [`TransItem::Tool`]).
     pub tools: Vec<ToolEntry>,
-    /// Saisie en cours (multiligne).
+    /// Input in progress (multiline).
     pub input: String,
-    /// Lignes remontées depuis le bas de la conversation (0 = bas).
+    /// Lines scrolled up from the bottom of the conversation (0 = bottom).
     pub scroll: u16,
-    /// Écran superposé ouvert.
+    /// Overlay screen open.
     pub overlay: Option<Overlay>,
-    /// Permissions en attente de réponse, dans l'ordre de publication
-    /// (= ordre des seq) ; le front est la demande affichée et répondue.
-    /// Une file évite l'écrasement d'une demande par la suivante, qui
-    /// orphelinait son oneshot et bloquait le tour (C1).
+    /// Permission requests awaiting a response, in order of publication
+    /// (= order of the seqs); the front is the displayed and answered
+    /// request. A queue prevents one request from overwriting the next,
+    /// which would orphan its oneshot and block the turn (C1).
     pub pending_perms: VecDeque<PendingPerm>,
-    /// Phase du tour.
+    /// Turn phase.
     pub turn: TurnPhase,
-    /// Session perdue (`EngineError::LeaseLost`, NX-FU-01) : aucun nouveau
-    /// tour ne démarre tant que le drapeau n'est pas purgé (`/clear`).
+    /// Lost session (`EngineError::LeaseLost`, NX-FU-01): no new turn
+    /// starts until the flag is purged (`/clear`).
     pub lease_lost: bool,
-    /// Nom du modèle.
+    /// Model name.
     pub model: String,
-    /// Mode d'exécution (`default` ; les modes arrivent avec NX-120).
+    /// Execution mode (`default`; modes arrive with NX-120).
     pub mode: &'static str,
-    /// Tokens d'entrée du dernier appel modèle.
+    /// Input tokens of the last model call.
     pub tokens_in: u64,
-    /// Tokens de sortie du dernier appel modèle.
+    /// Output tokens of the last model call.
     pub tokens_out: u64,
-    /// Contexte estimé quand le seuil `warn` est franchi (tokens).
+    /// Estimated context when the `warn` threshold is crossed (tokens).
     pub context_est: Option<u64>,
-    /// Seuil `warn` franchi (tokens).
+    /// Crossed `warn` threshold (tokens).
     pub context_warn: Option<u64>,
-    /// Message éphémère (ligne au-dessus de la saisie).
+    /// Ephemeral message (line above the input).
     pub notice: Option<String>,
 }
 
 impl AppState {
-    /// État initial : conversation vide, aucun tour.
+    /// Initial state: empty conversation, no turn.
     #[must_use]
     pub fn new(model: String, theme: Theme) -> Self {
         Self {
@@ -145,14 +143,12 @@ impl AppState {
         }
     }
 
-    /// `true` si la saisie au clavier modifie le champ de texte (aucun tour,
-    /// aucune permission en attente, aucun écran superposé).
     fn can_edit(&self) -> bool {
         self.turn == TurnPhase::Idle && self.pending_perms.is_empty() && self.overlay.is_none()
     }
 
-    /// Retire le bloc de texte du modèle s'il est encore vide : un appel
-    /// d'outil ou une fin de tour prend sa place dans la conversation.
+    /// Removes the model text block if it is still empty: a tool call or a
+    /// turn end takes its place in the conversation.
     fn drop_empty_assistant(&mut self) {
         if matches!(self.trans.last(), Some(TransItem::Assistant(t)) if t.is_empty()) {
             self.trans.pop();
@@ -160,146 +156,144 @@ impl AppState {
     }
 }
 
-/// Action de la boucle événementielle.
+/// Event loop action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    /// Caractère ajouté à la saisie.
+    /// Character added to the input.
     Char(char),
-    /// Retour arrière en fin de saisie.
+    /// Backspace at the end of the input.
     Backspace,
-    /// Saut de ligne dans la saisie (Maj+Entrée, Ctrl+J).
+    /// Newline in the input (Shift+Enter, Ctrl+J).
     Newline,
-    /// Saut de ligne dans la saisie : le `\` final est retiré.
+    /// Newline in the input: the trailing `\` is removed.
     BackslashNewline,
-    /// Vider la saisie (Échap, Ctrl+C).
+    /// Clear the input (Escape, Ctrl+C).
     ClearInput,
-    /// Envoyer la saisie (Entrée).
+    /// Submit the input (Enter).
     Submit,
-    /// Un tour démarre.
+    /// A turn starts.
     TurnStarted,
-    /// Fragment de texte du modèle.
+    /// Fragment of model text.
     TextDelta(String),
-    /// Début d'un appel d'outil.
+    /// Start of a tool call.
     ToolStarted {
-        /// Identifiant stable.
+        /// Stable identifier.
         id: String,
-        /// Outil invoqué.
+        /// Invoked tool.
         name: String,
-        /// Titre lisible.
+        /// Human-readable title.
         title: String,
-        /// Famille.
-        kind: ToolKind,
-        /// Arguments bruts (JSON).
+        /// Raw arguments (JSON).
         raw_input: String,
     },
-    /// Fin d'un appel d'outil.
+    /// End of a tool call.
     ToolFinished {
-        /// Identifiant stable.
+        /// Stable identifier.
         id: String,
-        /// Statut final.
+        /// Final status.
         status: ToolStatus,
-        /// Sortie (redactée et tronquée).
+        /// Output (redacted and truncated).
         output: String,
     },
-    /// Compteur de tokens du dernier appel modèle.
+    /// Token counters of the last model call.
     Usage {
-        /// Tokens d'entrée.
+        /// Input tokens.
         input: u64,
-        /// Tokens de sortie.
+        /// Output tokens.
         output: u64,
     },
-    /// Le contexte a franchi le seuil `warn`.
+    /// The context crossed the `warn` threshold.
     ContextWarning {
-        /// Contexte estimé (tokens).
+        /// Estimated context (tokens).
         estimated: u64,
-        /// Seuil `warn` (tokens).
+        /// `warn` threshold (tokens).
         warn: u64,
     },
-    /// Un tour se termine ; `detail` est vide pour une fin normale.
+    /// A turn ends; `detail` is empty for a normal end.
     TurnFinished {
-        /// Note affichée dans la conversation (raison d'arrêt, erreur).
+        /// Note displayed in the conversation (stop reason, error).
         detail: String,
     },
-    /// La propriété de la session est perdue (lease expiré ou repris,
-    /// NX-FU-01) : le tour est abandonné, un nouveau tour échouerait pareil —
-    /// `/clear` (nouvelle session) est la sortie.
+    /// Ownership of the session is lost (lease expired or taken over,
+    /// NX-FU-01): the turn is abandoned, a new turn would fail the same way
+    /// — `/clear` (new session) is the way out.
     LeaseLost,
-    /// Le drapeau [`AppState::lease_lost`] est purgé, émis après un
-    /// `CreateSession` réussi.
+    /// The [`AppState::lease_lost`] flag is purged, emitted after a
+    /// successful `CreateSession`.
     ClearLeaseLost,
-    /// Note ajoutée à la conversation (compaction).
+    /// Note added to the conversation (compaction).
     Note(String),
-    /// Le moteur demande une permission : panneau `y`/`n`.
+    /// The engine asks for a permission: `y`/`n` panel.
     PermAsked {
-        /// Séquence croissante.
+        /// Increasing sequence number.
         seq: u64,
-        /// Outil invoqué.
+        /// Invoked tool.
         tool: String,
-        /// Titre lisible.
+        /// Human-readable title.
         title: String,
-        /// Portée et cible.
+        /// Scope and target.
         target: String,
     },
-    /// Réponse à la permission en attente.
+    /// Response to the pending permission.
     PermAnswered {
-        /// Séquence de la permission répondue.
+        /// Sequence of the answered permission.
         seq: u64,
-        /// Décision.
+        /// Decision.
         decision: PermissionDecision,
     },
-    /// Interrompre le tour (Échap, Ctrl+C) ; au repos, vide la saisie.
+    /// Interrupt the turn (Escape, Ctrl+C); at idle, clears the input.
     CancelTurn,
-    /// Ctrl+C au repos et saisie vide : la boucle décide de quitter ou non.
+    /// Ctrl+C at idle with empty input: the loop decides whether to quit.
     CtrlCIdle,
-    /// Déplier ou replier le dernier appel d'outil (Ctrl+O).
+    /// Expand or collapse the last tool call (Ctrl+O).
     ToggleTool,
-    /// Ouvrir un écran superposé.
+    /// Open an overlay screen.
     OpenOverlay(Overlay),
-    /// Fermer l'écran superposé.
+    /// Close the overlay screen.
     CloseOverlay,
-    /// Remonter dans la conversation.
+    /// Scroll up in the conversation.
     ScrollUp,
-    /// Descendre dans la conversation.
+    /// Scroll down in the conversation.
     ScrollDown,
-    /// Revenir en bas de la conversation.
+    /// Go back to the bottom of the conversation.
     ScrollBottom,
-    /// Afficher un message éphémère.
+    /// Show an ephemeral message.
     Notice(String),
-    /// Effacer le message éphémère.
+    /// Clear the ephemeral message.
     ClearNotice,
-    /// Quitter l'application.
+    /// Quit the application.
     Exit,
 }
 
-/// Effet à exécuter par la boucle événementielle.
+/// Effect to be executed by the event loop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// Lancer un tour avec le texte donné.
+    /// Start a turn with the given text.
     StartTurn(String),
-    /// Annuler le tour en cours.
+    /// Cancel the current turn.
     CancelTurn,
-    /// Créer une nouvelle session (`/clear`).
+    /// Create a new session (`/clear`).
     CreateSession,
-    /// Afficher le contexte injecté et le budget (`/context`).
+    /// Show the injected context and the budget (`/context`).
     ShowContext,
-    /// Afficher les budgets et la consommation (`/usage`).
+    /// Show the budgets and the consumption (`/usage`).
     ShowUsage,
-    /// Transmettre la décision à la demande de séquence `seq`.
+    /// Transmit the decision to the request of sequence `seq`.
     PermRespond {
-        /// Séquence de la permission répondue.
+        /// Sequence of the answered permission.
         seq: u64,
-        /// Décision.
+        /// Decision.
         decision: PermissionDecision,
     },
-    /// Refuser toutes les demandes vivantes (émis quand une annulation vide
-    /// la file : chaque oneshot correspondant est résolu par la boucle).
+    /// Deny all living requests (emitted when a cancellation empties the
+    /// queue: each corresponding oneshot is resolved by the loop).
     PermDenyAll,
-    /// Quitter l'application.
+    /// Quit the application.
     ExitApp,
 }
 
-/// Réducteur pur : applique `action` à `state` et renvoie l'effet à exécuter
-/// (`None` quand l'action n'a que des effets d'état).
+/// Pure reducer: applies `action` to `state` and returns the effect to
+/// execute (`None` when the action only has state effects).
 pub fn reduce(state: &mut AppState, action: Action) -> Option<Command> {
     let can_edit = state.can_edit();
     match action {
@@ -331,8 +325,8 @@ pub fn reduce(state: &mut AppState, action: Action) -> Option<Command> {
         Action::Submit => submit(state),
         Action::TurnStarted => {
             state.turn = TurnPhase::Running;
-            // Défense en profondeur : un tour ne peut démarrer qu'après une
-            // session re-créée, le drapeau de perte de lease est purgé.
+            // Defense in depth: a turn can only start after a session is
+            // re-created; the lease-lost flag is purged.
             state.lease_lost = false;
             state.trans.push(TransItem::Assistant(String::new()));
             state.scroll = 0;
@@ -351,7 +345,6 @@ pub fn reduce(state: &mut AppState, action: Action) -> Option<Command> {
             id,
             name,
             title,
-            kind,
             raw_input,
         } => {
             state.drop_empty_assistant();
@@ -360,7 +353,6 @@ pub fn reduce(state: &mut AppState, action: Action) -> Option<Command> {
                 id,
                 name,
                 title,
-                kind,
                 raw_input,
                 status: None,
                 output: String::new(),
@@ -390,8 +382,8 @@ pub fn reduce(state: &mut AppState, action: Action) -> Option<Command> {
         }
         Action::TurnFinished { detail } => {
             state.turn = TurnPhase::Idle;
-            // Fin de tour : toute demande encore en file est morte (la
-            // boucle résout ses oneshots en refus au même signal).
+            // Turn end: any request still in the queue is dead (the loop
+            // resolves its oneshots as deny on the same signal).
             state.pending_perms.clear();
             state.drop_empty_assistant();
             if !detail.is_empty() {
@@ -428,9 +420,9 @@ pub fn reduce(state: &mut AppState, action: Action) -> Option<Command> {
             title,
             target,
         } => {
-            // File : une demande n'écrase jamais la précédente (l'oneshot de
-            // la demande écrasée ne serait jamais résolu et bloquerait le
-            // tour — C1).
+            // Queue: one request never overwrites the previous one (the
+            // oneshot of an overwritten request would never be resolved and
+            // would block the turn — C1).
             state.pending_perms.push_back(PendingPerm {
                 seq,
                 tool,
@@ -440,8 +432,8 @@ pub fn reduce(state: &mut AppState, action: Action) -> Option<Command> {
             None
         }
         Action::PermAnswered { seq, decision } => {
-            // Seul le front est répondable (ordre d'affichage = ordre des
-            // seq) : une réponse périmée est ignorée.
+            // Only the front is answerable (display order = order of the
+            // seqs): a stale response is ignored.
             if state.pending_perms.front().is_some_and(|p| p.seq == seq) {
                 state.pending_perms.pop_front();
                 Some(Command::PermRespond { seq, decision })
@@ -451,9 +443,9 @@ pub fn reduce(state: &mut AppState, action: Action) -> Option<Command> {
         }
         Action::CancelTurn => {
             if !state.pending_perms.is_empty() {
-                // Des demandes affichées : elles sortent toutes de la file et
-                // la boucle résoudra leurs oneshots en refus — la navigation
-                // globale (Échap, Ctrl+C) n'est jamais capturée.
+                // Displayed requests: they all leave the queue and the loop
+                // will resolve their oneshots as deny — global navigation
+                // (Escape, Ctrl+C) is never captured.
                 state.pending_perms.clear();
                 Some(Command::PermDenyAll)
             } else if state.turn == TurnPhase::Running {
@@ -507,7 +499,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Option<Command> {
     }
 }
 
-/// Applique `Submit` : commande `/` ou lancement d'un tour.
+/// Applies `Submit`: a `/` command or starting a turn.
 fn submit(state: &mut AppState) -> Option<Command> {
     if state.overlay.is_some() {
         state.overlay = None;
@@ -528,8 +520,8 @@ fn submit(state: &mut AppState) -> Option<Command> {
         return slash_command(state, cmd.trim());
     }
     if state.lease_lost {
-        // Session perdue : tout tour échouerait au contrôle de lease (NX-FU-01).
-        // Les commandes slash restent accessibles, un prompt ne démarre rien.
+        // Lost session: any turn would fail the lease check (NX-FU-01).
+        // Slash commands stay accessible, a prompt starts nothing.
         state.notice = Some(
             "tour impossible : session perdue — /clear pour une nouvelle conversation".to_owned(),
         );
@@ -539,7 +531,7 @@ fn submit(state: &mut AppState) -> Option<Command> {
     Some(Command::StartTurn(text))
 }
 
-/// Applique une commande `/` (la saisie est déjà vidée).
+/// Applies a `/` command (the input has already been cleared).
 fn slash_command(state: &mut AppState, cmd: &str) -> Option<Command> {
     match cmd {
         "help" | "?" => {
@@ -591,7 +583,6 @@ mod tests {
                 id: id.to_owned(),
                 name: "fs".to_owned(),
                 title: "read a.txt".to_owned(),
-                kind: ToolKind::Read,
                 raw_input: "{\"op\":\"read\"}".to_owned(),
             },
         );
@@ -638,7 +629,7 @@ mod tests {
         assert_eq!(reduce(&mut s, Action::Submit), None);
         assert_eq!(s.overlay, Some(Overlay::Help));
 
-        // L'aide ouverte, Échap referme avant la commande suivante.
+        // Help open, Escape closes it before the next command.
         reduce(&mut s, Action::CloseOverlay);
         type_text(&mut s, "/context");
         assert_eq!(reduce(&mut s, Action::Submit), Some(Command::ShowContext));
@@ -744,7 +735,7 @@ mod tests {
         assert_eq!(s.tools[0].status, Some(ToolStatus::Failed));
         assert_eq!(s.tools[0].output, "introuvable");
 
-        // Un identifiant inconnu ne crée rien.
+        // An unknown identifier creates nothing.
         reduce(
             &mut s,
             Action::ToolFinished {
@@ -781,8 +772,8 @@ mod tests {
         assert!(!s.tools[1].expanded);
     }
 
-    /// C1 : les demandes se mettent en file (front = seq 7 puis 9) ; seules
-    /// les réponses au front sont acceptées, dans l'ordre.
+    /// C1: requests queue up (front = seq 7 then 9); only responses to the
+    /// front are accepted, in order.
     #[test]
     fn concurrent_permissions_queue_up_and_answer_only_in_order() {
         let ask = |s: &mut AppState, seq: u64, title: &str| {
@@ -802,7 +793,7 @@ mod tests {
         assert_eq!(s.pending_perms.len(), 2);
         assert_eq!(s.pending_perms.front().map(|p| p.seq), Some(7));
 
-        // Réponse hors-front (seq 9 alors que le front est 7) : ignorée.
+        // Off-front response (seq 9 while the front is 7): ignored.
         assert_eq!(
             reduce(
                 &mut s,
@@ -815,7 +806,7 @@ mod tests {
         );
         assert_eq!(s.pending_perms.front().map(|p| p.seq), Some(7));
 
-        // Le front est répondu : il sort de la file, la suite reste en attente.
+        // The front is answered: it leaves the queue, the rest stays pending.
         assert_eq!(
             reduce(
                 &mut s,
@@ -834,7 +825,7 @@ mod tests {
             [9]
         );
 
-        // Dernière demande : la file se vide.
+        // Last request: the queue empties.
         assert_eq!(
             reduce(
                 &mut s,
@@ -851,8 +842,8 @@ mod tests {
         assert!(s.pending_perms.is_empty());
     }
 
-    /// C1 : une annulation avec des demandes affichées vide la file et
-    /// renvoie un refuse-all (la boucle résoudra les oneshots en Deny).
+    /// C1: a cancellation with displayed requests empties the queue and
+    /// returns a deny-all (the loop will resolve the oneshots as Deny).
     #[test]
     fn cancelling_with_pending_permissions_denies_all_of_them() {
         let mut s = state();
@@ -873,8 +864,8 @@ mod tests {
             Some(Command::PermDenyAll)
         );
         assert!(s.pending_perms.is_empty());
-        // Le tour est toujours « en cours » : la boucle annule le token en
-        // réponse à PermDenyAll.
+        // The turn is still "running": the loop cancels the token in
+        // response to PermDenyAll.
         assert_eq!(s.turn, TurnPhase::Running);
     }
 
@@ -897,11 +888,11 @@ mod tests {
     #[test]
     fn lease_lost_blocks_new_turns_until_a_successful_clear() {
         let mut s = state();
-        // Tour démarré, bloc assistant encore vide (rien n'a été streamé).
+        // Turn started, assistant block still empty (nothing has been streamed).
         reduce(&mut s, Action::TurnStarted);
         reduce(&mut s, Action::LeaseLost);
-        // Le tour est remis à Idle, le bloc assistant vide est retiré, la
-        // note dédiée est affichée et le drapeau est posé.
+        // The turn is reset to Idle, the empty assistant block is removed,
+        // the dedicated note is shown and the flag is set.
         assert_eq!(s.turn, TurnPhase::Idle);
         assert!(s.lease_lost);
         assert!(
@@ -915,8 +906,8 @@ mod tests {
                 .all(|t| !matches!(t, TransItem::Assistant(_)))
         );
 
-        // Un prompt est bloqué : ni message utilisateur ni StartTurn, une
-        // notice explicite renvoie vers /clear.
+        // A prompt is blocked: no user message, no StartTurn; an explicit
+        // notice points to /clear.
         type_text(&mut s, "encore");
         assert_eq!(reduce(&mut s, Action::Submit), None);
         assert!(s.trans.iter().all(|t| !matches!(t, TransItem::User(_))));
@@ -926,12 +917,12 @@ mod tests {
             s.notice
         );
 
-        // Les slash-commands restent accessibles : /clear demande une
-        // nouvelle session (la boucle émettra ClearLeaseLost au succès).
+        // Slash commands stay accessible: /clear asks for a new session
+        // (the loop will emit ClearLeaseLost on success).
         type_text(&mut s, "/clear");
         assert_eq!(reduce(&mut s, Action::Submit), Some(Command::CreateSession));
 
-        // Session re-créée : un nouveau tour repart normalement.
+        // Session re-created: a new turn resumes normally.
         reduce(&mut s, Action::ClearLeaseLost);
         type_text(&mut s, "reprise");
         assert_eq!(
@@ -946,7 +937,7 @@ mod tests {
         let mut s = state();
         reduce(&mut s, Action::LeaseLost);
         assert!(s.lease_lost);
-        // Défense en profondeur : un tour démarré purge le drapeau.
+        // Defense in depth: a started turn purges the flag.
         reduce(&mut s, Action::TurnStarted);
         assert!(!s.lease_lost);
     }

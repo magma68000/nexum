@@ -1,8 +1,8 @@
-//! `nexum-context` : carte AGENTS.md, mémoire, skills, repo map (M3, E6).
+//! `nexum-context`: AGENTS.md map, memory, skills, repo map (M3, E6).
 //!
-//! Ces sources de contexte sont injectées **en début de tour** (FR-6). Le
-//! crate ne dépend que de `nexum-store` (spec §5.2) ; les primitives sont
-//! pures ou bornées, le moteur orchestre l'injection.
+//! These context sources are injected **at the start of the turn** (FR-6).
+//! The crate depends only on `nexum-store` (spec §5.2); the primitives are
+//! pure or bounded, the engine orchestrates the injection.
 
 pub mod agents_md;
 pub mod memory;
@@ -16,26 +16,26 @@ pub use repo_map::{RepoMap, RepoSymbol, build as build_repo_map};
 pub use skills::{Skill, list as list_skills, load as load_skill};
 use std::path::Path;
 
-/// Nombre max de symboles injectés dans le contexte (repo map compacte).
+/// Maximum number of symbols injected into the context (compact repo map).
 const REPO_MAP_CAP: usize = 150;
 
-/// Bloc de contexte injecté **en début de tour** (FR-6) : mémoires du
-/// workspace, AGENTS.md de racine et repo map compacte.
+/// Context block injected **at the start of the turn** (FR-6): memories of
+/// the workspace, root AGENTS.md and compact repo map.
 ///
-/// `None` s'il n'y a rien à injecter. Ne lève pas d'erreur : une source
-/// indisponible est simplement omise (le contexte est un plus, pas un
-/// prérequis du tour).
+/// `None` if there is nothing to inject. Does not raise an error: an
+/// unavailable source is simply omitted (the context is a plus, not a
+/// prerequisite of the turn).
 #[must_use]
 pub async fn context_block(store: &Store, root: &Path) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
 
-    // 1. Mémoires du workspace (injection au tour suivant — NX-042).
+    // 1. Workspace memories (injection at the next turn — NX-042).
     if let Some(block) = Memory::new(store.clone()).injection_block().await {
         parts.push(block);
     }
 
-    // 2. AGENTS.md de racine (la carte hiérarchique complète reste disponible
-    //    via [`collect_agents_md`] quand un fichier est ciblé — NX-040).
+    // 2. Root AGENTS.md (the full hierarchical map stays available via
+    //    [`collect_agents_md`] when a file is targeted — NX-040).
     let agents = root.join(agents_md::FILE_NAME);
     if let Ok(content) = std::fs::read_to_string(&agents)
         && !content.trim().is_empty()
@@ -43,7 +43,7 @@ pub async fn context_block(store: &Store, root: &Path) -> Option<String> {
         parts.push(format!("AGENTS.md (racine du workspace) :\n{content}"));
     }
 
-    // 3. Repo map compacte (NX-041) : donne une vue d'ensemble sans LSP.
+    // 3. Compact repo map (NX-041): gives an overview without LSP.
     let map = repo_map::build(root);
     if !map.symbols.is_empty() {
         let mut block = format!("Repo map ({} fichiers) :\n", map.file_count);
@@ -70,7 +70,7 @@ pub async fn context_block(store: &Store, root: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// FR-6 : le bloc d'injection rassemble mémoire + AGENTS.md + repo map.
+    /// FR-6: the injection block gathers memory + AGENTS.md + repo map.
     #[tokio::test]
     async fn context_block_aggregates_sources() {
         let base = std::env::temp_dir().join(format!("nexum-ctx-{}", std::process::id()));
@@ -94,8 +94,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// Rien à injecter (pas de store mémoire, pas d'AGENTS.md, pas de .rs) :
-    /// `None`.
+    /// Nothing to inject (no memory store, no AGENTS.md, no .rs): `None`.
     #[tokio::test]
     async fn context_block_empty_when_nothing() {
         let base = std::env::temp_dir().join(format!("nexum-ctx-empty-{}", std::process::id()));

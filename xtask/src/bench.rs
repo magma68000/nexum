@@ -1,23 +1,23 @@
-//! Gate de bench (NX-077) : baseline `bench/baseline.json` à la racine.
+//! Bench gate (NX-077): baseline `bench/baseline.json` at the root.
 //!
-//! Au M0 aucun benchmark n'est enregistré : la baseline est vide. Les
-//! premiers benchmarks arrivent avec NX-030 (search), NX-041 (repo map)
-//! et NX-077 (gate de non-régression ±5 %).
+//! At M0 no benchmark is registered: the baseline is empty. The first
+//! benchmarks arrive with NX-030 (search), NX-041 (repo map) and NX-077
+//! (±5 % non-regression gate).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// Racine du workspace (parent du répertoire de ce crate).
-pub fn workspace_root() -> Option<PathBuf> {
+/// Workspace root (parent of this crate's directory).
+fn workspace_root() -> Option<PathBuf> {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .map(Path::to_path_buf)
 }
 
-/// Benchmarks enregistrés (vide au M0).
+/// Registered benchmarks (empty at M0).
 const BENCHMARKS: &[&str] = &[];
 
-/// Exécute la baseline de bench : la crée si absente, la valide sinon.
+/// Runs the bench baseline: creates it if missing, validates it otherwise.
 pub fn run() -> ExitCode {
     let Some(root) = workspace_root() else {
         eprintln!("erreur : racine du workspace introuvable");

@@ -1,8 +1,8 @@
-//! Evals headless (NX-072/NX-073) — corpus de 10 scénarios rejoués 10 fois.
+//! Headless evals (NX-072/NX-073) — corpus of 10 scenarios replayed 10 times.
 //!
-//! Les scénarios sont déterministes (provider mock) ; la répétation ×10
-//! prouve l'absence de flakiness (gate M2). Le code de sortie est la gate
-//! CI : `0` si tout est vert, `1` sinon.
+//! The scenarios are deterministic (mock provider); the ×10 repetition
+//! proves the absence of flakiness (M2 gate). The exit code is the CI
+//! gate: `0` if everything is green, `1` otherwise.
 
 use std::process::ExitCode;
 
@@ -267,11 +267,11 @@ fn corpus() -> Vec<Box<dyn Eval>> {
     ]
 }
 
-/// Rapport JSON (machine) : `target/eval/report.json`.
+/// JSON (machine) report: `target/eval/report.json`.
 fn write_report(outcomes: &[EvalOutcome], ok: bool) {
     let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .expect("racine du workspace");
+        .expect("workspace root");
     let report = json!({
         "generated_at": std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -287,20 +287,20 @@ fn write_report(outcomes: &[EvalOutcome], ok: bool) {
         })).collect::<Vec<_>>(),
     });
     let eval_dir = workspace.join("target/eval");
-    std::fs::create_dir_all(&eval_dir).expect("crée target/eval");
+    std::fs::create_dir_all(&eval_dir).expect("create target/eval");
     std::fs::write(
         eval_dir.join("report.json"),
-        serde_json::to_string_pretty(&report).expect("sérialise le rapport"),
+        serde_json::to_string_pretty(&report).expect("serialize the report"),
     )
-    .expect("écrit le rapport JSON");
+    .expect("write the JSON report");
 }
 
-/// Lance les evals (NX-072/NX-073). Gate CI : `0` si tout est vert.
+/// Runs the evals (NX-072/NX-073). CI gate: `0` if everything is green.
 pub fn run() -> ExitCode {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .expect("runtime tokio");
+        .expect("tokio runtime");
     let mut outcomes = Vec::new();
     for eval in corpus() {
         eprintln!("eval : {} …", eval.name());

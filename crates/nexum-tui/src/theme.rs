@@ -1,23 +1,23 @@
-//! Thèmes de la TUI (backlog NX-117) : Dark, Solarized Dark, Solarized Light
-//! et défaut du terminal.
+//! TUI themes (backlog NX-117): Dark, Solarized Dark, Solarized Light and
+//! the terminal default.
 
 use ratatui::style::Color;
 
-/// Thème sélectionné.
+/// Selected theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Theme {
-    /// Fond sombre neutre, accent bleu.
+    /// Neutral dark background, blue accent.
     Dark,
-    /// Solarized sombre (base03).
+    /// Solarized dark (base03).
     SolarizedDark,
-    /// Solarized clair (base3).
+    /// Solarized light (base3).
     SolarizedLight,
-    /// Couleurs du terminal (aucune couleur forcée).
+    /// Terminal colors (no forced color).
     Terminal,
 }
 
 impl Theme {
-    /// Tous les thèmes, dans l'ordre de `/theme`.
+    /// All themes, in `/theme` order.
     pub const ALL: [Theme; 4] = [
         Theme::Dark,
         Theme::SolarizedDark,
@@ -25,7 +25,7 @@ impl Theme {
         Theme::Terminal,
     ];
 
-    /// Nom court (message de `/theme`, option `--theme`).
+    /// Short name (`/theme` message, `--theme` option).
     #[must_use]
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -36,7 +36,7 @@ impl Theme {
         }
     }
 
-    /// Thème suivant dans le cycle de `/theme`.
+    /// Next theme in the `/theme` cycle.
     #[must_use]
     pub fn next(&self) -> Self {
         let rank = Self::ALL
@@ -46,15 +46,15 @@ impl Theme {
         Self::ALL[rank]
     }
 
-    /// Reconstruit un thème depuis son nom (`--theme`) ; `-` et `_` sont
-    /// équivalents, la casse est ignorée.
+    /// Rebuilds a theme from its name (`--theme`); `-` and `_` are
+    /// equivalent, case is ignored.
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
         let wanted = name.trim().to_ascii_lowercase().replace('_', "-");
         Self::ALL.into_iter().find(|t| t.as_str() == wanted)
     }
 
-    /// Palette du thème.
+    /// The theme's palette.
     #[must_use]
     pub fn palette(&self) -> Palette {
         match self {
@@ -98,22 +98,22 @@ impl Theme {
     }
 }
 
-/// Jeu de couleurs d'un thème.
+/// A theme's color set.
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
-    /// Fond de l'écran.
+    /// Screen background.
     pub bg: Color,
-    /// Texte courant.
+    /// Current text.
     pub fg: Color,
-    /// Accent (saisie, outil en cours, sélections).
+    /// Accent (input, running tool, selections).
     pub accent: Color,
-    /// Texte atténué (statut, détails d'outil).
+    /// Dimmed text (status, tool details).
     pub dim: Color,
-    /// Réussite.
+    /// Success.
     pub ok: Color,
-    /// Avertissement, refus, note système.
+    /// Warning, denial, system note.
     pub warn: Color,
-    /// Échec.
+    /// Failure.
     pub err: Color,
 }
 

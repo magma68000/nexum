@@ -1,9 +1,9 @@
-//! Tool `sql` : requêtes de **lecture** sur la base de session (spec §8, §10.2).
+//! `sql` tool: **read** queries on the session database (spec §8, §10.2).
 //!
-//! Le board, les messages, les locks et les membres sont interrogés en
-//! `SELECT` / `WITH`. Les écritures des tables d'état passent par l'API
-//! interne (jamais par ce tool) — toute autre instruction est refusée.
-//! Le handler capture le `Store` de la session à la construction.
+//! The board, messages, locks and members are queried with `SELECT` /
+//! `WITH`. Writes to the state tables go through the internal API (never
+//! through this tool) — any other statement is refused. The handler
+//! captures the session's `Store` at construction.
 
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ use super::ToolCtx;
 use super::registry::ToolHandler;
 use super::registry::{SideEffect, Tool, ToolError, ToolKind, ToolResult};
 
-/// Corps du tool `sql` : exécute la requête sur le store capturé.
+/// Body of the `sql` tool: executes the query on the captured store.
 struct SqlHandler {
     store: Arc<Store>,
 }
@@ -42,10 +42,10 @@ impl ToolHandler for SqlHandler {
         })
     }
 
-    /// NX-FU-02 (post P0-D) : `SideEffect::None` est le contrat **réel** —
-    /// `Store::query` n'exécute que des requêtes readonly garanties
-    /// (`stmt.readonly()` vérifié côté store, lot P0-D) ; l'outil `sql` ne
-    /// mute rien, les écritures d'état passent par l'API interne.
+    /// NX-FU-02 (post P0-D): `SideEffect::None` is the **real** contract —
+    /// `Store::query` only executes guaranteed readonly queries
+    /// (`stmt.readonly()` verified on the store side, lot P0-D); the `sql`
+    /// tool mutates nothing, state writes go through the internal API.
     fn side_effect(&self, _args: &Value) -> SideEffect {
         SideEffect::None
     }
@@ -66,11 +66,11 @@ impl ToolHandler for SqlHandler {
     }
 }
 
-/// Outil `sql`.
+/// `sql` tool.
 pub struct SqlTool;
 
 impl SqlTool {
-    /// Outil prêt à l'enregistrement, lié au store de session.
+    /// Tool ready for registration, bound to the session store.
     #[must_use]
     pub fn tool(store: Arc<Store>) -> Tool {
         let schema = json!({
@@ -106,7 +106,7 @@ mod tests {
         (store, dir)
     }
 
-    /// Le board est interrogeable via le tool `sql` (NX-052/054).
+    /// The board is queryable via the `sql` tool (NX-052/054).
     #[tokio::test]
     async fn sql_tool_queries_board() {
         let (store, dir) = temp_store().await;
@@ -143,7 +143,7 @@ mod tests {
         );
     }
 
-    /// Le tool `sql` refuse toute écriture (lecture seule, spec §10.2).
+    /// The `sql` tool refuses any write (read-only, spec §10.2).
     #[tokio::test]
     async fn sql_tool_rejects_writes() {
         let (store, dir) = temp_store().await;
@@ -157,8 +157,8 @@ mod tests {
         assert!(res.output.contains("lecture"));
     }
 
-    /// P0-D : un DML derrière un CTE (`WITH`) est refusé par le tool `sql`
-    /// (lecture seule, spec §10.2) — le board reste inchangé.
+    /// P0-D: a DML behind a CTE (`WITH`) is refused by the `sql` tool
+    /// (read-only, spec §10.2) — the board remains unchanged.
     #[tokio::test]
     async fn sql_tool_rejects_cte_write() {
         let (store, dir) = temp_store().await;

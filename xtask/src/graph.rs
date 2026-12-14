@@ -1,19 +1,18 @@
-//! Vérification du graphe de dépendances internes (spec §5.2).
+//! Verification of the internal dependency graph (spec §5.2).
 //!
-//! Test de build : toute arête interne hors liste, ou toute dépendance
-//! interne d'une feuille, fait échouer la CI. La liste d'arêtes étant
-//! acyclique par construction, la contrainte d'arêtes suffit à garantir
-//! l'acyclicité.
+//! Build test: any internal edge not on the list, or any internal
+//! dependency of a leaf, fails the CI. The edge list being acyclic by
+//! construction, the edge constraint alone guarantees acyclicity.
 
 #[cfg(test)]
 mod tests {
     use std::process::Command;
 
-    /// Arêtes internes autorisées (spec §5.2). La liste reflète les deps de
-    /// production réelles des Cargo.toml ; le test réel vérifie pour chaque
-    /// paquet listé que le décompte détecté est exactement celui autorisé
-    /// (anti-vacuité) : une arête non déclarée côté manifest fait échouer
-    /// la gate, et un filtre qui cesserait de détecter aussi.
+    /// Allowed internal edges (spec §5.2). The list mirrors the real
+    /// production deps of the Cargo.toml files; the real test verifies for
+    /// each listed package that the detected count is exactly the allowed
+    /// one (anti-vacuity): an edge not declared in the manifest fails the
+    /// gate, and a filter that would stop detecting would too.
     const ALLOWED_EDGES: &[(&str, &[&str])] = &[
         ("nexum-tools", &["nexum-store"]),
         ("nexum-context", &["nexum-store"]),
@@ -28,15 +27,15 @@ mod tests {
             ],
         ),
         ("nexum-swarm", &["nexum-store"]),
-        // nexum-verify : aucune dep interne réelle ; toute nouvelle arête
-        // serait donc interdite par la gate.
+        // nexum-verify: no real internal dep; any new edge would thus be
+        // forbidden by the gate.
         ("nexum-verify", &[]),
         ("nexum-eval", &["nexum-core"]),
-        // nexum-acp : dépend aussi du store depuis la mission de
-        // stabilisation — `contains_secret` (C7 : gating de l'option
-        // « toujours » sur cible à secret) et `StoreError::TurnAlreadyClosed`
-        // (C35 : clôture best-effort après panic), plutôt que de re-threader
-        // ces symboles via nexum-core.
+        // nexum-acp: also depends on the store since the stabilization
+        // mission — `contains_secret` (C7: gating of the "always" option
+        // on a secret target) and `StoreError::TurnAlreadyClosed`
+        // (C35: best-effort close after a panic), rather than re-threading
+        // these symbols through nexum-core.
         ("nexum-acp", &["nexum-core", "nexum-store"]),
         ("nexum-tui", &["nexum-core"]),
         (
@@ -61,18 +60,18 @@ mod tests {
         ),
     ];
 
-    /// Feuilles : aucune dépendance interne.
+    /// Leaves: no internal dependency.
     const LEAVES: &[&str] = &["nexum-store", "nexum-model", "nexum-compact"];
 
     fn is_internal(name: &str) -> bool {
         name.starts_with("nexum-") || name == "xtask"
     }
 
-    /// Dépendances internes de production d'un paquet `cargo metadata`.
+    /// Production internal dependencies of a package from `cargo metadata`.
     ///
-    /// Contrat : seules les deps de production comptent (spec §5.2).
-    /// `kind: null` (deps normales) ou champ absent → comptée ;
-    /// `kind: "dev"`/`"build"` → exclues (squelette de test, pas du couplage).
+    /// Contract: only production deps count (spec §5.2).
+    /// `kind: null` (normal deps) or field absent → counted;
+    /// `kind: "dev"`/`"build"` → excluded (test scaffolding, not coupling).
     fn internal_deps_of(pkg: &serde_json::Value) -> Vec<String> {
         let deps = pkg
             .get("dependencies")
@@ -91,7 +90,7 @@ mod tests {
             .collect()
     }
 
-    /// Vérifie le paquet `name` contre les feuilles et ALLOWED_EDGES.
+    /// Checks the package `name` against the leaves and ALLOWED_EDGES.
     fn check_edges(name: &str, internal_deps: &[String]) -> Result<(), String> {
         if LEAVES.contains(&name) && !internal_deps.is_empty() {
             return Err(format!(
@@ -144,10 +143,10 @@ mod tests {
                 continue;
             }
             let internal_deps = internal_deps_of(pkg);
-            // Anti-vacuité : pour chaque paquet autorisé, le décompte détecté
-            // doit être exactement celui de la liste — si le filtre cesse de
-            // détecter (len == 0), l'égalité échoue et la gate ne repasse pas
-            // silencieusement au vert.
+            // Anti-vacuity: for each allowed package, the detected count
+            // must be exactly the one in the list — if the filter stops
+            // detecting (len == 0), the equality fails and the gate does
+            // not silently go back green.
             if let Some((_, allowed)) = ALLOWED_EDGES.iter().find(|(n, _)| *n == name) {
                 assert_eq!(
                     internal_deps.len(),
@@ -167,9 +166,9 @@ mod tests {
         }
     }
 
-    /// Méta-test (sans cargo) : le filtre ne compte que les deps internes de
-    /// production — `kind` null ou absent comptées, `"dev"`/`"build"` et
-    /// externes exclues.
+    /// Meta-test (no cargo): the filter only counts production internal
+    /// deps — `kind` null or absent counted, `"dev"`/`"build"` and
+    /// external deps excluded.
     #[test]
     fn meta_filter_counts_normal_deps_only() {
         let pkg = serde_json::json!({
@@ -188,8 +187,8 @@ mod tests {
         );
     }
 
-    /// Méta-test (sans cargo) : un paquet conforme (deps internes dans
-    /// ALLOWED_EDGES) passe.
+    /// Meta-test (no cargo): a conforming package (internal deps in
+    /// ALLOWED_EDGES) passes.
     #[test]
     fn meta_conforming_package_passes() {
         let pkg = serde_json::json!({
@@ -204,7 +203,7 @@ mod tests {
         assert_eq!(check_edges("nexum-acp", &deps), Ok(()));
     }
 
-    /// Méta-test (sans cargo) : une dep interne hors ALLOWED_EDGES échoue.
+    /// Meta-test (no cargo): an internal dep outside ALLOWED_EDGES fails.
     #[test]
     fn meta_forbidden_edge_fails() {
         let pkg = serde_json::json!({
@@ -220,7 +219,7 @@ mod tests {
         assert!(err.contains("nexum-acp -> nexum-tui"), "message : {err}");
     }
 
-    /// Méta-test (sans cargo) : une feuille avec dep interne échoue.
+    /// Meta-test (no cargo): a leaf with an internal dep fails.
     #[test]
     fn meta_leaf_with_internal_dep_fails() {
         let pkg = serde_json::json!({

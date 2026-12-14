@@ -1,12 +1,12 @@
-//! E2E de la TUI : le binaire `nexum` est piloté dans un pseudo-terminal via
-//! le harnais partagé `support/` (portable-pty direct, paire PTY conservée
-//! en vie — correctif C23 du piège ConPTY de l'ancien harnais testty).
+//! TUI E2E: the `nexum` binary is driven in a pseudo-terminal via the
+//! shared `support/` harness (direct portable-pty, PTY pair kept alive —
+//! C23 fix for the ConPTY pitfall of the old testty harness).
 //!
-//! - `e2e_mock_full_session` : comportement entier sans API (provider mock) —
-//!   tourne dans la suite normale.
-//! - `e2e_real_model_full_session` : session complète (texte + outil +
-//!   permission + compteurs) contre le vrai modèle configuré dans
-//!   l'environnement — ignorée par défaut (coût API). Lancer avec :
+//! - `e2e_mock_full_session`: full behavior with no API (mock provider) —
+//!   runs in the normal suite.
+//! - `e2e_real_model_full_session`: complete session (text + tool +
+//!   permission + counters) against the real model configured in the
+//!   environment — ignored by default (API cost). Run with:
 //!   `cargo test -p nexum-cli --test e2e -- --ignored real`
 
 #![allow(unused_crate_dependencies)]
@@ -17,12 +17,11 @@ use std::time::{Duration, Instant};
 
 use support::{SCREEN_TIMEOUT, STORE_FILE, spawn, spawn_in, tmp};
 
-/// Délai d'un appel au vrai modèle (génération + outils).
+/// Delay for one call to the real model (generation + tools).
 const MODEL: Duration = Duration::from_secs(180);
 
-/// Comportement entier de la TUI, sans API : streaming, appel d'outil avec
-/// panneau de permission, multi-tours, `/context`, `/usage`, `/clear`,
-/// `/exit` propre.
+/// Full TUI behavior, no API: streaming, tool call with the permission
+/// panel, multi-turn, `/context`, `/usage`, `/clear`, clean `/exit`.
 #[test]
 fn e2e_mock_full_session() {
     let script = r#"[
@@ -32,14 +31,14 @@ fn e2e_mock_full_session() {
     ]"#;
     let (mut screen, dir) = spawn("e2e", "mock", script, false);
 
-    // 1. Démarrage : barre de statut.
+    // 1. Startup: status bar.
     assert!(screen.wait_for("mode:default"), "{}", screen.report());
     assert!(
         !screen.text().trim().is_empty(),
-        "écran initial non vide attendu"
+        "expected a non-empty initial screen"
     );
 
-    // 2. Tour 1 : appel d'outil fs, permission demandée puis acceptée.
+    // 2. Turn 1: fs tool call, permission requested then accepted.
     screen.send("ecris out.txt\r");
     assert!(screen.wait_for("[y] accepter"), "{}", screen.report());
     screen.send("y");
@@ -53,17 +52,17 @@ fn e2e_mock_full_session() {
         "écrit"
     );
 
-    // 3. Tour 2 : la conversation continue sur le même script.
+    // 3. Turn 2: the conversation continues on the same script.
     screen.send("continue\r");
     assert!(screen.wait_for("deuxième tour"), "{}", screen.report());
 
-    // 4. /context : le bloc AGENTS.md est visible, Échap referme.
+    // 4. /context: the AGENTS.md block is visible, Escape closes it.
     std::fs::write(dir.join("AGENTS.md"), "# Regles\n\nMarque-e2e-CTX.\n").unwrap();
     screen.send("/context\r");
     assert!(screen.wait_for("Marque-e2e-CTX"), "{}", screen.report());
     screen.escape();
 
-    // 5. /usage : budgets et seuils de compaction.
+    // 5. /usage: budgets and compaction thresholds.
     screen.send("/usage\r");
     assert!(
         screen.wait_for("compaction automatique"),
@@ -72,7 +71,7 @@ fn e2e_mock_full_session() {
     );
     screen.escape();
 
-    // 6. /clear : nouvelle conversation.
+    // 6. /clear: new conversation.
     screen.send("/clear\r");
     assert!(
         screen.wait_for("nouvelle conversation"),
@@ -80,30 +79,30 @@ fn e2e_mock_full_session() {
         screen.report()
     );
 
-    // 7. /exit : sortie propre (code 0).
+    // 7. /exit: clean exit (code 0).
     screen.send("/exit\r");
     assert_eq!(
         screen.exit_code(),
         Some(0),
-        "sortie attendue avec code 0 : {}",
+        "exit expected with code 0: {}",
         screen.report()
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Session complète contre le VRAI modèle configuré (`NEXUM_MODEL`,
-/// `NEXUM_OPENAI_BASE_URL`, `NEXUM_OPENAI_API_KEY`) : tour texte, tour agent
-/// (appel d'outil fs + permission + fichier écrit), compteurs d'usage, sortie
-/// propre, et persistance dans la base de session.
+/// Complete session against the REAL configured model (`NEXUM_MODEL`,
+/// `NEXUM_OPENAI_BASE_URL`, `NEXUM_OPENAI_API_KEY`): text turn, agent turn
+/// (fs tool call + permission + file written), usage counters, clean exit,
+/// and persistence in the session database.
 #[tokio::test]
-#[ignore = "appelle le vrai modèle configuré (coût API)"]
+#[ignore = "calls the real configured model (API cost)"]
 async fn e2e_real_model_full_session() {
     let model = std::env::var("NEXUM_MODEL")
-        .expect("NEXUM_MODEL doit être défini pour ce test (nexum-setup.ps1)");
+        .expect("NEXUM_MODEL must be defined for this test (nexum-setup.ps1)");
     let dir = tmp("e2e", "real");
     let (mut screen, dir) = spawn_in(&dir, vec![String::from("--model"), model.clone()]);
 
-    // 1. Statut : le modèle configuré est bien celui servi.
+    // 1. Status: the configured model is the one actually served.
     assert!(
         screen.wait_for_with("mode:default", MODEL),
         "{}",
@@ -111,7 +110,7 @@ async fn e2e_real_model_full_session() {
     );
     assert!(screen.text().contains(&model), "{}", screen.report());
 
-    // 2. Tour texte : le modèle produit un jeton absent de la question.
+    // 2. Text turn: the model produces a token absent from the question.
     screen.send(
         "Réponds uniquement par le mot POMME suivi immédiatement du nombre 42, \
          sans espace ni ponctuation.\r",
@@ -122,8 +121,8 @@ async fn e2e_real_model_full_session() {
         screen.report()
     );
 
-    // 3. Tour agent : l'outil fs écrit un fichier derrière le panneau de
-    //    permission, puis le modèle conclut.
+    // 3. Agent turn: the fs tool writes a file behind the permission
+    //    panel, then the model concludes.
     screen.send(
         "Utilise l'outil fs avec l'opération write pour écrire exactement \
          BONJOUR dans le fichier proof.txt, puis réponds uniquement par le \
@@ -135,15 +134,15 @@ async fn e2e_real_model_full_session() {
         screen.report()
     );
     screen.send("y");
-    // Le fichier prouve l'exécution de l'outil, indépendamment du texte
-    // (la lecture PTY tourne en tâche de fond dans le harnais).
+    // The file proves the tool ran, independently of the text
+    // (the PTY read runs in the background inside the harness).
     let limit = Instant::now() + MODEL;
     while !dir.join("proof.txt").exists() && Instant::now() < limit {
         std::thread::sleep(Duration::from_millis(200));
     }
     assert!(
         dir.join("proof.txt").exists(),
-        "proof.txt absent après acceptation de la permission"
+        "proof.txt missing after the permission was accepted"
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("proof.txt")).unwrap(),
@@ -155,7 +154,7 @@ async fn e2e_real_model_full_session() {
         screen.report()
     );
 
-    // 4. /usage : les budgets de la session sont visibles.
+    // 4. /usage: the session's budgets are visible.
     screen.send("/usage\r");
     assert!(
         screen.wait_for("compaction automatique"),
@@ -164,19 +163,19 @@ async fn e2e_real_model_full_session() {
     );
     screen.escape();
 
-    // 5. Sortie propre (code 0).
+    // 5. Clean exit (code 0).
     screen.send("/exit\r");
     assert_eq!(
         screen.exit_code(),
         Some(0),
-        "sortie attendue avec code 0 : {}",
+        "exit expected with code 0: {}",
         screen.report()
     );
 
-    // 6. Base de session : usage réel compté, dernier message assistant persisté.
+    // 6. Session database: real usage counted, last assistant message persisted.
     let store = nexum_store::Store::open(dir.join(STORE_FILE))
         .await
-        .expect("base de session");
+        .expect("session database");
     let rows = store
         .query(
             "SELECT spent_tokens, \
@@ -184,20 +183,20 @@ async fn e2e_real_model_full_session() {
              FROM budgets",
         )
         .await
-        .expect("requête budget");
+        .expect("budget query");
     let row = rows
         .as_array()
-        .expect("tableau de lignes")
+        .expect("array of rows")
         .first()
-        .expect("une ligne de budget");
+        .expect("one budget row");
     assert!(
         row["spent_tokens"].as_i64().unwrap_or(0) > 0,
-        "usage réel attendu, obtenu {}",
+        "real usage expected, got {}",
         row["spent_tokens"]
     );
     assert!(
         row["last"].as_str().unwrap_or("").contains("VALISE7"),
-        "dernier message assistant persisté : {:?}",
+        "last assistant message persisted: {:?}",
         row["last"]
     );
     let _ = std::fs::remove_dir_all(&dir);

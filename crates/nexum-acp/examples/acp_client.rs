@@ -1,13 +1,16 @@
-//! Client ACP minimal pour Nexum (extrait documenté, `NX-084`).
+//! Minimal ACP client for Nexum (documented extract, `NX-084`).
 //!
-//! Montre comment un client ACP se connecte à l'agent Nexum et pilote un tour
-//! complet : `initialize` → `session/new` → `session/prompt` → lecture des
-//! `session/update` → réponse finale. Utilise un provider **mock**
-//! déterministe (aucune clé API) sur une connexion **en mémoire** — même
-//! pattern que le TCK.
+//! Shows how an ACP client connects to the Nexum agent and drives a full
+//! turn: `initialize` → `session/new` → `session/prompt` → reading the
+//! `session/update` → final response. Uses a **mock** deterministic provider
+//! (no API key) over an **in-memory** connection — same pattern as the TCK.
 //!
-//! Exécution : `cargo run -p nexum-acp --example acp_client`
+//! Run      : `cargo run -p nexum-acp --example acp_client`
 //! Test     : `cargo test -p nexum-acp --example acp_client`
+// `unused_crate_dependencies` is allowed for this example target only: it
+// uses a subset of the crate dependencies — `nexum-store`, `tokio-util` and
+// `tracing` serve the library target, not this example.
+#![allow(unused_crate_dependencies)]
 
 use std::io;
 use std::sync::Arc;
@@ -29,11 +32,10 @@ use tokio::time::timeout;
 const TIMEOUT: Duration = Duration::from_secs(10);
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Client ACP minimal sur une connexion en mémoire (mêmes `Lines` que le TCK).
+/// Minimal ACP client on an in-memory connection (same `Lines` as the TCK).
 struct Client {
     incoming: mpsc::UnboundedSender<io::Result<String>>,
     outgoing: mpsc::UnboundedReceiver<String>,
-    task: tokio::task::JoinHandle<Result<(), agent_client_protocol::Error>>,
 }
 
 impl Client {
@@ -42,12 +44,13 @@ impl Client {
         let (incoming, incoming_rx) = mpsc::unbounded::<io::Result<String>>();
         let (outgoing_tx, outgoing) = mpsc::unbounded::<String>();
         let lines = Lines::new(outgoing_tx.sink_map_err(io::Error::other), incoming_rx);
-        let task = tokio::spawn(async move { agent.serve(lines).await });
-        Self {
-            incoming,
-            outgoing,
-            task,
-        }
+        // The agent task runs in the background; the client only needs the
+        // channels, not the `JoinHandle` (never joined). Dropping the handle
+        // does not abort the task, so the agent keeps serving. `std::mem::drop`
+        // (rather than `let _ =`) keeps clippy's `let_underscore_future` quiet,
+        // since a `JoinHandle` is itself a future.
+        std::mem::drop(tokio::spawn(async move { agent.serve(lines).await }));
+        Self { incoming, outgoing }
     }
 
     fn send(&self, msg: &Value) {
@@ -56,7 +59,7 @@ impl Client {
             .expect("l'agent lit encore le fil");
     }
 
-    /// Un message de la connexion, en JSON.
+    /// A message from the connection, as JSON.
     async fn next(&mut self) -> Value {
         let line = timeout(TIMEOUT, self.outgoing.next())
             .await
@@ -65,7 +68,7 @@ impl Client {
         serde_json::from_str(&line).expect("l'agent n'écrit pas du JSON")
     }
 
-    /// La réponse à la requête d'`id` (les notifications intercalées sautées).
+    /// The response for the `id` request (interleaved notifications skipped).
     async fn recv_response(&mut self, id: i64) -> Value {
         loop {
             let msg = self.next().await;
@@ -76,7 +79,7 @@ impl Client {
     }
 }
 
-/// Un store temporaire dédié (chemin unique, nettoyage préalable).
+/// A dedicated temporary store (unique path, cleaned up beforehand).
 async fn fresh_store() -> Store {
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
@@ -89,10 +92,10 @@ async fn fresh_store() -> Store {
     Store::open(&path).await.expect("ouvre le store temporaire")
 }
 
-/// Pilote un tour complet ; renvoie `(réponse finale, texte produit)`.
+/// Drives a full turn; returns `(final response, produced text)`.
 async fn drive_turn() -> (Value, String) {
-    // cwd vide dédié : `repo_map` ne scanne pas le répertoire temporaire
-    // partagé (lent) et la session reste isolée.
+    // Dedicated empty cwd: `repo_map` does not scan the shared (slow)
+    // temporary directory, and the session stays isolated.
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let cwd =
         std::env::temp_dir().join(format!("nexum-acp-example-cwd-{}-{n}", std::process::id()));
@@ -133,7 +136,7 @@ async fn drive_turn() -> (Value, String) {
         &json!({ "jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": prompt_params }),
     );
 
-    // 4. Lire les `session/update` jusqu'à la réponse finale (id 3).
+    // 4. Read the `session/update` until the final response (id 3).
     let mut text = String::new();
     loop {
         let msg = client.next().await;
@@ -164,7 +167,7 @@ async fn main() {
 mod tests {
     use super::drive_turn;
 
-    /// Le client minimal se connecte et pilote un tour complet (NX-084).
+    /// The minimal client connects and drives a full turn (NX-084).
     #[tokio::test]
     async fn client_drives_a_full_turn() {
         let (resp, text) = drive_turn().await;

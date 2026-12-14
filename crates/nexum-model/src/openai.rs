@@ -1,11 +1,12 @@
-//! Backend `openai`-compatible : `/chat/completions` en streaming SSE (backlog NX-021).
+//! `openai`-compatible backend: `/chat/completions` in SSE streaming
+//! (backlog NX-021).
 //!
-//! Compatible OpenAI et tout endpoint `/v1/chat/completions` conforme
-//! (llama.cpp, vLLM, LM Studio, ...). Configuration par variables
-//! d'environnement : `NEXUM_OPENAI_BASE_URL`, `NEXUM_OPENAI_API_KEY` (à
-//! défaut `OPENAI_API_KEY`).
+//! Compatible with OpenAI and any conforming `/v1/chat/completions`
+//! endpoint (llama.cpp, vLLM, LM Studio, ...). Configuration by
+//! environment variables: `NEXUM_OPENAI_BASE_URL`, `NEXUM_OPENAI_API_KEY`
+//! (falling back to `OPENAI_API_KEY`).
 //!
-//! Règle 6 : les erreurs ne portent ni clé API ni corps de réponse.
+//! Rule 6: the errors carry neither API key nor response body.
 
 use super::{
     ChatMessage, FinishReason, MessageRole, ModelError, ModelEvent, ModelInfo, ModelProvider,
@@ -17,22 +18,23 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-/// Flux de bytes du corps HTTP (alias local, `reqwest` n'expose pas le type).
+/// Stream of bytes of the HTTP body (local alias, `reqwest` does not
+/// expose the type).
 type ByteStream = Pin<Box<dyn Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send>>;
 
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 
-/// Provider compatible OpenAI.
+/// OpenAI-compatible provider.
 ///
-/// Le [`std::fmt::Debug`] est écrit à la main (règle 6 : jamais de clé API en
-/// Debug — le derive l'aurait exposée en clair) ; `client` est omis.
+/// The [`std::fmt::Debug`] is hand-written (rule 6: never an API key in
+/// Debug — the derive would have exposed it in clear); `client` is omitted.
 pub struct OpenAiProvider {
     client: reqwest::Client,
-    /// Racine de l'API (ex. `https://api.openai.com/v1`).
+    /// Root of the API (e.g. `https://api.openai.com/v1`).
     base_url: String,
-    /// Clé API (mémoire uniquement, jamais sérialisée ni loguée).
+    /// API key (memory only, never serialized or logged).
     api_key: String,
-    /// Nom du modèle servi.
+    /// Name of the served model.
     model: String,
     info: ModelInfo,
 }
@@ -49,7 +51,7 @@ impl std::fmt::Debug for OpenAiProvider {
 }
 
 impl OpenAiProvider {
-    /// Construit le provider explicitement (tests VCR, injection).
+    /// Explicitly builds the provider (VCR tests, injection).
     #[must_use]
     pub fn new(
         base_url: impl Into<String>,
@@ -66,12 +68,12 @@ impl OpenAiProvider {
         }
     }
 
-    /// Construit le provider depuis l'environnement.
+    /// Builds the provider from the environment.
     ///
-    /// - `NEXUM_OPENAI_BASE_URL` (défaut : `https://api.openai.com/v1`)
-    /// - `NEXUM_OPENAI_API_KEY`, à défaut `OPENAI_API_KEY` (requis) : la
-    ///   variable propre à Nexum l'emporte, pour ne pas hériter de la clé
-    ///   d'un autre endpoint configurée pour d'autres outils.
+    /// - `NEXUM_OPENAI_BASE_URL` (default: `https://api.openai.com/v1`)
+    /// - `NEXUM_OPENAI_API_KEY`, falling back to `OPENAI_API_KEY` (required):
+    ///   the Nexum-specific variable wins, to not inherit the key of another
+    ///   endpoint configured for other tools.
     pub fn from_env(model: impl Into<String>) -> Result<Self, ModelError> {
         let model = model.into();
         let base_url =
@@ -135,7 +137,8 @@ impl OpenAiProvider {
     }
 }
 
-/// Accumulateur des chunks SSE `delta.tool_calls` (index → id / nom / arguments).
+/// Accumulator of the SSE chunks `delta.tool_calls` (index → id / name /
+/// arguments).
 #[derive(Default)]
 struct ToolCallAcc {
     ids: Vec<Option<String>>,
@@ -174,7 +177,7 @@ impl ToolCallAcc {
     }
 }
 
-/// Parseur d'un flux SSE `chat/completions`.
+/// Parser of a SSE stream `chat/completions`.
 struct SseParser {
     buffer: String,
     content: String,
@@ -194,12 +197,12 @@ impl SseParser {
         }
     }
 
-    /// Événement final (fin de flux ou `finish_reason`).
+    /// Final event (end of stream or `finish_reason`).
     ///
-    /// Le contenu est cloné, non consommé : selon le provider, le chunk
-    /// d'usage arrive après le chunk `finish_reason` ; le moteur retient le
-    /// dernier `Final`, qui doit donc porter le contenu complet et l'usage
-    /// définitif.
+    /// The content is cloned, not consumed: depending on the provider, the
+    /// usage chunk arrives after the `finish_reason` chunk; the engine keeps
+    /// the last `Final`, which must therefore carry the full content and the
+    /// definitive usage.
     fn final_event(&mut self) -> ModelEvent {
         ModelEvent::Final {
             content: self.content.clone(),
@@ -209,7 +212,7 @@ impl SseParser {
         }
     }
 
-    /// Traite une ligne SSE complète ; renvoie un événement s'il y en a un.
+    /// Processes a complete SSE line; returns an event if there is one.
     fn on_line(&mut self, line: &str) -> Option<Result<ModelEvent, ModelError>> {
         let payload = line.trim().strip_prefix("data:")?;
         let payload = payload.trim();
@@ -231,7 +234,9 @@ impl SseParser {
                 .unwrap_or(0) as u32;
         }
 
-        let delta = value.pointer("/choices/0/delta").cloned()?;
+        // Borrow (no clone): `value` is local and lives for the whole chunk.
+        // `?` on the `Option` keeps the current behavior: no delta → no event.
+        let delta = value.pointer("/choices/0/delta")?;
         if let Some(text) = delta.get("content").and_then(Value::as_str)
             && !text.is_empty()
         {
@@ -269,17 +274,17 @@ impl SseParser {
     }
 }
 
-/// Flux SSE câblé sur l'annulation du tour : émet `Aborted` si le token est
-/// annulé avant la fin de la complétion.
+/// SSE stream wired to the turn cancellation: emits `Aborted` if the token
+/// is cancelled before the end of the completion.
 struct SseStream {
     bytes: ByteStream,
     parser: SseParser,
-    /// Future `cancelled()` du token, pinnée pour être polled entre deux
-    /// `poll_next` (la future n'est pas `Unpin`).
+    /// `cancelled()` future of the token, pinned to be polled between two
+    /// `poll_next` (the future is not `Unpin`).
     cancel: Pin<Box<dyn Future<Output = ()> + Send>>,
-    /// Flux d'octets terminé.
+    /// Byte stream finished.
     eof: bool,
-    /// L'événement final d'EOF a été émis : le flux est terminé.
+    /// The final EOF event has been emitted: the stream is done.
     done: bool,
 }
 
@@ -297,7 +302,7 @@ impl Stream for SseStream {
         if this.done {
             return Poll::Ready(None);
         }
-        // Octets entrants (le tampon peut déjà contenir des lignes à traiter).
+        // Incoming bytes (the buffer may already contain lines to process).
         if !this.eof {
             match Pin::as_mut(&mut this.bytes).poll_next(cx) {
                 Poll::Pending => {}
@@ -312,17 +317,17 @@ impl Stream for SseStream {
                 }
             }
         }
-        // Lignes tamponnées : un événement par poll.
+        // Buffered lines: one event per poll.
         if let Some(pos) = this.parser.buffer.find('\n') {
             let line: String = this.parser.buffer.drain(..=pos).collect();
             if let Some(event) = this.parser.on_line(&line) {
                 return Poll::Ready(Some(event));
             }
-            // Ligne sans événement (vide, commentaire) : on re-polle aussitôt.
+            // Line without event (empty, comment): re-poll immediately.
             cx.waker().wake_by_ref();
             return Poll::Pending;
         }
-        // Plus de ligne complète dans le tampon.
+        // No more complete line in the buffer.
         if this.eof {
             this.done = true;
             return Poll::Ready(Some(Ok(this.parser.final_event())));
@@ -353,10 +358,8 @@ impl ModelProvider for OpenAiProvider {
             }
 
             let url = format!("{}/chat/completions", self.base_url);
-            let path = url
-                .strip_prefix(&self.base_url)
-                .unwrap_or("/chat/completions")
-                .to_owned();
+            // `url` is built right above: the path is always this one.
+            let path = "/chat/completions".to_owned();
 
             if request.cancel.is_cancelled() {
                 return Err(ModelError::Aborted);
@@ -384,8 +387,8 @@ impl ModelProvider for OpenAiProvider {
                 });
             }
 
-            // Le token est cloné : la future `cancelled()` doit être `'static`
-            // (le flux survit à la demande).
+            // The token is cloned: the `cancelled()` future must be
+            // `'static` (the stream outlives the request).
             let cancel_token = request.cancel.clone();
             let stream: ModelStream = Box::pin(SseStream {
                 bytes: Box::pin(response.bytes_stream()),
@@ -451,8 +454,9 @@ mod tests {
         }
     }
 
-    /// `finish_reason = length` est mappé sur [`FinishReason::MaxTokens`]
-    /// (base du NOOP de résumé, spec §7.3). Émis à l'EOF, pas sur la ligne.
+    /// `finish_reason = length` is mapped to [`FinishReason::MaxTokens`]
+    /// (basis of the NOOP summary, spec §7.3). Emitted at EOF, not on the
+    /// line.
     #[test]
     fn sse_maps_length_to_max_tokens() {
         let mut parser = SseParser::new();
@@ -466,7 +470,8 @@ mod tests {
             "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n",
         ));
         events.extend(feed(&mut parser, "data: [DONE]\n"));
-        // `length` ne déclenche pas le Final sur la ligne : il est émis à l'EOF.
+        // `length` does not trigger the Final on the line: it is emitted
+        // at EOF.
         let final_event = parser.final_event();
         match final_event {
             ModelEvent::Final { finish_reason, .. } => {
@@ -474,7 +479,7 @@ mod tests {
             }
             other => panic!("attendu Final, obtenu {other:?}"),
         }
-        // Et le parser a bien capturé le delta avant la troncature.
+        // And the parser did capture the delta before the truncation.
         assert!(
             events
                 .iter()
@@ -482,7 +487,7 @@ mod tests {
         );
     }
 
-    /// Les autres valeurs de `finish_reason` sont mappées proprement.
+    /// The other values of `finish_reason` are mapped cleanly.
     #[test]
     fn finish_reason_from_api_mapping() {
         assert_eq!(FinishReason::from_api("stop"), FinishReason::Stop);
@@ -531,10 +536,10 @@ mod tests {
         }
     }
 
-    /// Le chunk d'usage peut arriver après le chunk `finish_reason`
-    /// (Mammouth, certaines conversions OpenAI-compatibles). Le moteur retient
-    /// le dernier `Final` : il doit porter le contenu complet et l'usage
-    /// définitif, pas un contenu vidé par un `Final` antérieur.
+    /// The usage chunk can arrive after the `finish_reason` chunk
+    /// (Mammouth, some OpenAI-compatible conversions). The engine keeps
+    /// the last `Final`: it must carry the full content and the definitive
+    /// usage, not a content emptied by an earlier `Final`.
     #[test]
     fn sse_late_usage_keeps_content_in_last_final() {
         let mut parser = SseParser::new();
@@ -570,13 +575,13 @@ mod tests {
 
     #[test]
     fn sse_handles_lines_split_across_chunks() {
-        // Une ligne SSE coupée en deux chunks (sans saut de ligne au milieu)
-        // doit être reconstituée sans perte.
+        // A SSE line cut in two chunks (without a newline in the middle)
+        // must be reconstituted without loss.
         let mut parser = SseParser::new();
         let line = "data: {\"choices\":[{\"delta\":{\"content\":\"moi\"}}]}";
         let mid = line.len() / 2;
         let mut events = feed(&mut parser, &line[..mid]);
-        // Pas encore de saut de ligne : aucun événement, tampon conservé.
+        // No newline yet: no event, buffer kept.
         assert!(events.is_empty());
         assert!(!parser.buffer.is_empty());
         events.extend(feed(&mut parser, format!("{}\n", &line[mid..]).as_str()));
@@ -589,8 +594,8 @@ mod tests {
 
     #[tokio::test]
     async fn sse_stream_terminates_after_eof() {
-        // Régression : après l'EOF du flux d'octets, le flux doit se
-        // terminer (avant la correction, `Final` était ré-émis à l'infini).
+        // Regression: after the EOF of the byte stream, the stream must
+        // terminate (before the fix, `Final` was re-emitted infinitely).
         let payload = "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\ndata: [DONE]\n\n";
         let bytes = Box::pin(futures::stream::iter(vec![bytes::Bytes::from(payload)]).map(Ok))
             as ByteStream;
@@ -640,8 +645,8 @@ mod tests {
         assert_eq!(wire[3]["tool_call_id"], "c1");
     }
 
-    /// Règle 6 : le Debug du provider n'expose jamais la clé API (marqueur
-    /// synthétique absent, `[redacted]` présent).
+    /// Rule 6: the Debug of the provider never exposes the API key
+    /// (synthetic marker absent, `[redacted]` present).
     #[test]
     fn debug_never_exposes_api_key() {
         let provider = OpenAiProvider::new(

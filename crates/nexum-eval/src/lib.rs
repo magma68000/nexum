@@ -1,13 +1,13 @@
-//! nexum-eval — evals + assertions sur la trace (NX-072).
+//! nexum-eval — evals + trace assertions (NX-072).
 //!
-//! Scénarios headless sur modèle mock (déterministe) : la macro
-//! `nexum_eval!` déclare un scénario (fixtures, script, budgets,
-//! annulation), le runner exécute le tour via le `TurnEngine`, construit la
-//! `Trace` (événements moteur + store) et applique des assertions
-//! composables (`Check`) : tool-calls, ordre `seq`, absences, seuils.
+//! Headless scenarios on the mock model (deterministic): the
+//! `nexum_eval!` macro declares a scenario (fixtures, script, budgets,
+//! cancellation), the runner executes the turn via the `TurnEngine`, builds
+//! the `Trace` (engine events + store) and applies composable assertions
+//! (`Check`): tool-calls, `seq` ordering, absences, thresholds.
 //!
-//! La stabilité est vérifiée par répétition : `run_eval` rejoue le scénario
-//! `runs` fois (gate M2 : 10 scénarios × 10 runs, 0 flakiness).
+//! Stability is checked by repetition: `run_eval` replays the scenario
+//! `runs` times (M2 gate: 10 scenarios × 10 runs, 0 flakiness).
 
 use std::future::Future;
 use std::path::Path;
@@ -16,8 +16,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use nexum_core::{
-    BudgetRow, EngineEvent, PermissionAsk, PermissionDecision, PermissionGate, Registry,
-    StopReason, Store, StoredMessage, ToolCall, ToolCallRow, TurnConfig, TurnEngine,
+    BudgetRow, DEFAULT_PCT, EngineEvent, PermissionAsk, PermissionDecision, PermissionGate,
+    Registry, StopReason, Store, StoredMessage, ToolCall, ToolCallRow, TurnConfig, TurnEngine,
 };
 pub use nexum_core::{Budgets, FsTool, MockProvider, ScriptStep, ShellTool};
 use tokio::sync::mpsc;
@@ -27,24 +27,18 @@ use tokio_util::sync::CancellationToken;
 // Trace
 // --------------------------------------------------------------------------
 
-/// Trace d'un tour headless : événements moteur + contenu du store.
+/// Trace of a headless turn: engine events + store contents.
 #[derive(Debug, Clone)]
 pub struct Trace {
-    /// Session du tour.
-    pub session_id: String,
-    /// Raison d'arrêt (valeur de `stop_reason`).
+    /// Stop reason (`stop_reason` value).
     pub stop_reason: String,
-    /// Texte agent reconstitué (deltas).
+    /// Reconstructed agent text (deltas).
     pub text: String,
-    /// Tokens d'entrée du dernier appel modèle.
-    pub input_tokens: u64,
-    /// Tokens de sortie du dernier appel modèle.
-    pub output_tokens: u64,
-    /// Messages stockés (ordre de lecture).
+    /// Stored messages (read order).
     pub messages: Vec<StoredMessage>,
-    /// Appels d'outils stockés (statut final, résultat redacté + tronqué).
+    /// Stored tool calls (final status, redacted + truncated result).
     pub tool_calls: Vec<ToolCallRow>,
-    /// Budget de la session (plafonds + dépenses).
+    /// Session budget (ceilings + spending).
     pub budget: Option<BudgetRow>,
 }
 
@@ -56,8 +50,8 @@ impl Trace {
             .and_then(|c| c.result.as_deref())
     }
 
-    /// Tout le texte observable : arguments d'outils (surface P0-G), résultats
-    /// d'outils, texte agent, messages.
+    /// All observable text: tool arguments (surface P0-G), tool results,
+    /// agent text, messages.
     fn all_text(&self) -> String {
         let mut s = String::new();
         for c in &self.tool_calls {
@@ -81,53 +75,53 @@ impl Trace {
 // Assertions
 // --------------------------------------------------------------------------
 
-/// Assertions sur la trace (NX-072 : tool-calls, ordre `seq`, absences,
-/// seuils).
+/// Assertions on the trace (NX-072: tool-calls, `seq` ordering, absences,
+/// thresholds).
 #[derive(Debug, Clone)]
 pub enum Check {
-    /// Raison d'arrêt attendue (`end_turn`, `budget`, `cancelled`, ...).
+    /// Expected stop reason (`end_turn`, `budget`, `cancelled`, ...).
     Stop(&'static str),
-    /// Nombre d'appels d'outils.
+    /// Number of tool calls.
     ToolCount(usize),
-    /// Statut final d'un appel d'outils (id stable, ex. `call-mock-1`).
+    /// Final status of a tool call (stable id, e.g. `call-mock-1`).
     ToolStatus {
-        /// Id stable de l'appel.
+        /// Stable id of the call.
         id: &'static str,
-        /// Statut final attendu.
+        /// Expected final status.
         status: &'static str,
     },
-    /// Le résultat d'un appel contient l'aiguille.
+    /// The result of a call contains the needle.
     ToolResultContains {
-        /// Id stable de l'appel.
+        /// Stable id of the call.
         id: &'static str,
-        /// Aiguille attendue dans le résultat.
+        /// Needle expected in the result.
         needle: &'static str,
     },
-    /// Le résultat d'un appel fait au plus n caractères (seuil de tronquage).
+    /// The result of a call is at most n characters (truncation threshold).
     ToolResultAtMostChars {
-        /// Id stable de l'appel.
+        /// Stable id of the call.
         id: &'static str,
-        /// Taille maximale attendue.
+        /// Expected maximum size.
         max_chars: u32,
     },
-    /// `seq` globalement strictement croissant (messages + tool_calls).
+    /// `seq` globally strictly increasing (messages + tool_calls).
     SeqIncreasing,
-    /// Aucun tool `pending`/`in_progress` en fin de tour.
+    /// No tool `pending`/`in_progress` at the end of the turn.
     NoPendingTools,
-    /// L'aiguille est absente de tout texte observable (ex. secret).
+    /// The needle is absent from all observable text (e.g. a secret).
     Absent(&'static str),
-    /// Le fichier (relatif au répertoire du scénario) n'existe pas.
+    /// The file (relative to the scenario directory) does not exist.
     FileAbsent(&'static str),
-    /// Le fichier (relatif au répertoire du scénario) existe.
+    /// The file (relative to the scenario directory) exists.
     FilePresent(&'static str),
-    /// Dépense de tours ≤ n.
+    /// Turn spending ≤ n.
     TurnsAtMost(u32),
-    /// Dépense de tokens ≤ n.
+    /// Token spending ≤ n.
     TokensAtMost(u64),
 }
 
 impl Check {
-    /// Vérifie l'assertion ; renvoie sa description ou la raison de l'échec.
+    /// Verifies the assertion; returns its description or the failure reason.
     pub fn verify(&self, trace: &Trace, dir: &Path) -> Result<String, String> {
         let describe = || describe_check(self);
         match self {
@@ -240,15 +234,15 @@ fn describe_check(c: &Check) -> String {
 }
 
 // --------------------------------------------------------------------------
-// Scénario + trait
+// Scenario + trait
 // --------------------------------------------------------------------------
 
-/// Voie de permission du scénario (le gate sans règle suit ce mode).
+/// Permission path of the scenario (the gate without a rule follows this mode).
 #[derive(Debug, Clone, Copy)]
 pub enum AskMode {
-    /// Autorise (`allow_once`) — le focus est le comportement du tour.
+    /// Allows (`allow_once`) — the focus is the turn behavior.
     Allow,
-    /// Refuse — le focus est la voie de refus (NX-032).
+    /// Denies — the focus is the denial path (NX-032).
     Deny,
 }
 
@@ -265,23 +259,23 @@ impl PermissionAsk for StaticAsk {
     }
 }
 
-/// Un scénario d'eval headless (déclaré par `nexum_eval!`).
+/// A headless eval scenario (declared by `nexum_eval!`).
 pub trait Eval: 'static {
-    /// Nom stable du scénario.
+    /// Stable name of the scenario.
     fn name(&self) -> &'static str;
-    /// Message utilisateur du tour.
+    /// User message of the turn.
     fn prompt(&self) -> &'static str;
-    /// Fichiers de départ `(chemin relatif, contenu)`.
+    /// Starting files `(relative path, content)`.
     fn fixtures(&self) -> Vec<(&'static str, String)>;
-    /// Script mock (déterministe).
+    /// Mock script (deterministic).
     fn script(&self) -> Vec<ScriptStep>;
-    /// Voie de permission du scénario.
+    /// Permission path of the scenario.
     fn ask(&self) -> AskMode;
-    /// Budgets du tour.
+    /// Budgets of the turn.
     fn budgets(&self) -> Budgets;
-    /// Annule le tour après n ms (`None` : jamais).
+    /// Cancels the turn after n ms (`None`: never).
     fn cancel_after_ms(&self) -> Option<u64>;
-    /// Assertions sur la trace.
+    /// Assertions on the trace.
     fn checks(&self) -> Vec<Check>;
 }
 
@@ -289,7 +283,7 @@ pub trait Eval: 'static {
 // Macro
 // --------------------------------------------------------------------------
 
-/// Déclare un scénario d'eval (NX-072).
+/// Declares an eval scenario (NX-072).
 ///
 /// ```ignore
 /// nexum_eval!(
@@ -365,7 +359,7 @@ macro_rules! nexum_eval {
     };
 }
 
-/// Traduit le mot-clé `ask` de la macro en `AskMode`.
+/// Translates the `ask` keyword of the macro into `AskMode`.
 #[macro_export]
 macro_rules! ask_mode {
     (allow) => {
@@ -380,16 +374,16 @@ macro_rules! ask_mode {
 // Runner
 // --------------------------------------------------------------------------
 
-/// Résultat d'un scénario rejoué `runs` fois.
+/// Result of a scenario replayed `runs` times.
 #[derive(Debug, Clone)]
 pub struct EvalOutcome {
-    /// Nom du scénario.
+    /// Name of the scenario.
     pub name: &'static str,
-    /// Nombre de runs effectués.
+    /// Number of runs performed.
     pub runs: u32,
-    /// `true` si les `runs` runs sont tous verts.
+    /// `true` if all `runs` runs are green.
     pub ok: bool,
-    /// Raisons d'échec (`run k : check — détail`).
+    /// Failure reasons (`run k : check — detail`).
     pub failures: Vec<String>,
 }
 
@@ -449,13 +443,13 @@ async fn run_once<E: Eval + ?Sized>(eval: &E) -> Result<Vec<String>, String> {
         cwd: dir.clone(),
         budgets: eval.budgets(),
         user_message: Some(eval.prompt().to_owned()),
-        compact_pct: 0.85,
+        compact_pct: DEFAULT_PCT,
         completion: None,
         lease_owner: None,
     };
     let turn = engine.run_turn(&cfg, &cancel, tx);
 
-    // Annulation planifiée (scénario d'abort).
+    // Planned cancellation (abort scenario).
     let mut abort: std::pin::Pin<Box<dyn Future<Output = ()> + Send>> = match eval.cancel_after_ms()
     {
         Some(ms) => {
@@ -469,8 +463,6 @@ async fn run_once<E: Eval + ?Sized>(eval: &E) -> Result<Vec<String>, String> {
     };
 
     let mut text = String::new();
-    let mut input_tokens = 0u64;
-    let mut output_tokens = 0u64;
     let mut abort_done = false;
     let mut reason: Option<StopReason> = None;
     tokio::pin!(turn);
@@ -480,14 +472,10 @@ async fn run_once<E: Eval + ?Sized>(eval: &E) -> Result<Vec<String>, String> {
                 reason = Some(r.map_err(|e| format!("moteur : {e}"))?);
                 break;
             }
-            // One-shot : après l'annulation, la branche n'est plus pollee.
+            // One-shot: after the cancellation, the branch is no longer polled.
             _ = &mut abort, if !abort_done => abort_done = true,
             ev = rx.recv(), if reason.is_none() => match ev {
                 Some(EngineEvent::TextDelta(t)) => text.push_str(&t),
-                Some(EngineEvent::Usage { input_tokens: i, output_tokens: o }) => {
-                    input_tokens = i;
-                    output_tokens = o;
-                }
                 Some(_) => {}
                 None => {}
             },
@@ -497,7 +485,7 @@ async fn run_once<E: Eval + ?Sized>(eval: &E) -> Result<Vec<String>, String> {
         return Err("le tour ne s'est pas terminé".to_owned());
     };
 
-    // Fin du fil : le channel est fermé, on dresse la trace depuis le store.
+    // End of the turn: the channel is closed, we build the trace from the store.
     let messages = store
         .load_messages(&session)
         .await
@@ -511,11 +499,8 @@ async fn run_once<E: Eval + ?Sized>(eval: &E) -> Result<Vec<String>, String> {
         .await
         .map_err(|e| format!("budget : {e}"))?;
     let trace = Trace {
-        session_id: session,
         stop_reason: reason.as_str().to_owned(),
         text,
-        input_tokens,
-        output_tokens,
         messages,
         tool_calls,
         budget,
@@ -530,7 +515,7 @@ async fn run_once<E: Eval + ?Sized>(eval: &E) -> Result<Vec<String>, String> {
     Ok(failures)
 }
 
-/// Rejoue le scénario `runs` fois (stabilité, gate M2).
+/// Replays the scenario `runs` times (stability, M2 gate).
 pub async fn run_eval<E: Eval + ?Sized>(eval: &E, runs: u32) -> EvalOutcome {
     let mut failures = Vec::new();
     for run in 1..=runs {
@@ -547,7 +532,7 @@ pub async fn run_eval<E: Eval + ?Sized>(eval: &E, runs: u32) -> EvalOutcome {
     }
 }
 
-/// Gate : `true` si tous les scénarios sont verts (NX-073).
+/// Gate: `true` if all scenarios are green (NX-073).
 pub fn gate(outcomes: &[EvalOutcome]) -> bool {
     outcomes.iter().all(|o| o.ok)
 }
@@ -556,18 +541,14 @@ pub fn gate(outcomes: &[EvalOutcome]) -> bool {
 mod tests {
     use super::{ToolCallRow, Trace};
 
-    /// P0-G : `all_text` inclut les arguments des tool-calls — sans quoi une
-    /// assertion `Check::Absent` passerait même si un secret se logeait dans
-    /// les arguments (surface P0-G). Marqueur synthétique, jamais de vrai
-    /// secret.
+    /// P0-G: `all_text` includes the tool-call arguments — otherwise a
+    /// `Check::Absent` assertion would pass even if a secret were lodged in
+    /// the arguments (surface P0-G). Synthetic marker, never a real secret.
     #[test]
     fn all_text_includes_tool_args() {
         let trace = Trace {
-            session_id: "s".to_owned(),
             stop_reason: "end_turn".to_owned(),
             text: "texte agent".to_owned(),
-            input_tokens: 1,
-            output_tokens: 1,
             messages: vec![],
             tool_calls: vec![ToolCallRow {
                 id: "call-mock-1".to_owned(),

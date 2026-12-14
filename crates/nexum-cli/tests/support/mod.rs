@@ -1,9 +1,9 @@
-//! Harnais PTY partagé des binaires de test `tui.rs` et `e2e.rs` (extrait de
-//! l'ancien `tui.rs`, correctif C23) : le binaire `nexum` tourne dans un
-//! pseudo-terminal créé directement par portable-pty. La paire PTY est
-//! conservée en vie par `Screen` — la drop fermerait le master et détruirait
-//! la console du child sous ConPTY (piège historique de l'ancien harnais
-//! testty : frames vides puis timeout).
+//! Shared PTY harness for the `tui.rs` and `e2e.rs` test binaries (extracted
+//! from the old `tui.rs`, C23 fix): the `nexum` binary runs in a
+//! pseudo-terminal created directly by portable-pty. The PTY pair is kept
+//! alive by `Screen` — dropping it would close the master and destroy the
+//! child's console under ConPTY (historical pitfall of the old testty
+//! harness: empty frames then timeout).
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -12,23 +12,23 @@ use std::time::{Duration, Instant};
 
 use portable_pty::{Child, CommandBuilder, NativePtySystem, PtyPair, PtySize, PtySystem};
 
-/// Délai maximal d'apparition d'un texte à l'écran.
+/// Maximum delay for a text to appear on screen.
 pub const SCREEN_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Garde-fou (C23) : un PTY vivant produit son premier rendu bien avant ce
-/// délai. Si un `wait_for` démarre alors qu'aucun octet n'a été reçu et que
-/// rien n'arrive dans ce délai, la console est considérée morte et le test
-/// échoue immédiatement (avec dump du buffer brut) au lieu d'épuiser le
-/// délai complet — un diagnostic « console morte » ne doit jamais passer
-/// silencieusement. Marge relevée (C23 revisité) pour absorber les lenteurs
-/// CI sans affaiblir le diagnostic, qui reste immédiat.
+/// Safety net (C23): a live PTY produces its first render well before this
+/// delay. If a `wait_for` starts while no byte has been received and
+/// nothing arrives within this delay, the console is considered dead and
+/// the test fails immediately (with a dump of the raw buffer) instead of
+/// burning the full delay — a "dead console" diagnostic must never pass
+/// silently. Margin raised (C23 revisited) to absorb CI slowness without
+/// weakening the diagnostic, which stays immediate.
 const NO_OUTPUT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Nom du fichier SQLite de session passé au binaire via `--store`.
+/// Name of the SQLite session file passed to the binary via `--store`.
 pub const STORE_FILE: &str = "session.db";
 
-/// Répertoire temporaire dédié à un test (préfixe `nexum-<suite>-…`), purgé
-/// avant usage.
+/// Dedicated temporary directory for a test (`nexum-<suite>-...` prefix),
+/// purged before use.
 pub fn tmp(suite: &str, name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("nexum-{suite}-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -36,19 +36,19 @@ pub fn tmp(suite: &str, name: &str) -> PathBuf {
     dir
 }
 
-/// La TUI en cours d'exécution dans un pseudo-terminal.
+/// The TUI currently running in a pseudo-terminal.
 pub struct Screen {
     output: Arc<Mutex<Vec<u8>>>,
     writer: Box<dyn Write + Send>,
     child: Box<dyn Child + Send + Sync>,
-    /// Étiquette de diagnostic (nom du répertoire de session).
+    /// Diagnostic label (session directory name).
     tag: String,
-    /// La paire PTY doit survivre au processus : elle porte la console.
+    /// The PTY pair must outlive the process: it carries the console.
     _pty: PtyPair,
 }
 
-/// Lance la TUI sur un script mock, dans un répertoire temporaire dédié ;
-/// `allow` autorise les permissions automatiquement.
+/// Starts the TUI on a mock script, in a dedicated temporary directory;
+/// `allow` auto-accepts permissions.
 pub fn spawn(suite: &str, name: &str, script: &str, allow: bool) -> (Screen, PathBuf) {
     let dir = tmp(suite, name);
     std::fs::write(dir.join("script.json"), script).unwrap();
@@ -62,7 +62,7 @@ pub fn spawn(suite: &str, name: &str, script: &str, allow: bool) -> (Screen, Pat
     spawn_in(&dir, args)
 }
 
-/// Lance la TUI dans `dir` avec des arguments libres (mode réel, sans mock).
+/// Starts the TUI in `dir` with free arguments (real mode, no mock).
 pub fn spawn_in(dir: &Path, args: Vec<String>) -> (Screen, PathBuf) {
     let pty = NativePtySystem::default()
         .openpty(PtySize {
@@ -111,10 +111,10 @@ pub fn spawn_in(dir: &Path, args: Vec<String>) -> (Screen, PathBuf) {
     )
 }
 
-/// Vue aplatie de la sortie du terminal : les séquences VT sont retirées et
-/// les déplacements du curseur vers la droite redeviennent des espaces (le
-/// pseudo-terminal de Windows compresse les blancs de cette façon). Un texte
-/// y figure dès qu'il a été affiché, même effacé ensuite.
+/// Flattened view of the terminal output: VT sequences are stripped and
+/// cursor movements to the right become spaces again (the Windows
+/// pseudo-terminal compresses whitespace this way). A text is present in
+/// it as soon as it has been displayed, even if erased afterwards.
 fn plain(output: &[u8]) -> String {
     let mut out = String::new();
     let mut i = 0;
@@ -126,7 +126,7 @@ fn plain(output: &[u8]) -> String {
             }
             out.push_str(&String::from_utf8_lossy(&output[start..i]));
         } else if output.get(i + 1) == Some(&b']') {
-            // Titre de fenêtre : ignoré jusqu'à BEL ou ESC \.
+            // Window title: ignored until BEL or ESC \.
             i += 2;
             while i < output.len() && output[i] != 0x07 {
                 if output[i] == 0x1b && output.get(i + 1) == Some(&b'\\') {
@@ -160,25 +160,25 @@ fn plain(output: &[u8]) -> String {
 }
 
 impl Screen {
-    /// Envoie des touches (`\r` = Entrée).
+    /// Sends keys (`\r` = Enter).
     pub fn send(&mut self, keys: &str) {
         self.writer.write_all(keys.as_bytes()).unwrap();
         self.writer.flush().unwrap();
     }
 
-    /// Envoie Échap. Un Échap isolé doit arriver seul : suivi d'un caractère,
-    /// le terminal le lirait comme Alt + caractère.
+    /// Sends Escape. A lone Escape must arrive alone: followed by a
+    /// character, the terminal would read it as Alt + character.
     pub fn escape(&mut self) {
         self.send("\x1b");
         std::thread::sleep(Duration::from_millis(200));
     }
 
-    /// Texte aplati de tout ce que la TUI a affiché depuis le lancement.
+    /// Flattened text of everything the TUI has displayed since launch.
     pub fn text(&self) -> String {
         plain(&self.output.lock().unwrap())
     }
 
-    /// Code de sortie si la TUI a déjà quitté.
+    /// Exit code if the TUI has already quit.
     fn exited(&mut self) -> Option<i32> {
         match self.child.try_wait() {
             Ok(Some(status)) => Some(status.exit_code() as i32),
@@ -186,16 +186,16 @@ impl Screen {
         }
     }
 
-    /// Attend qu'un texte apparaisse à l'écran ; s'arrête si la TUI quitte.
+    /// Waits for a text to appear on screen; stops if the TUI quits.
     pub fn wait_for(&mut self, needle: &str) -> bool {
         self.wait_for_with(needle, SCREEN_TIMEOUT)
     }
 
-    /// Idem avec un délai maximal explicite (appels modèle réels). Garde-fou
-    /// (C23) : tant que le PTY n'a produit AUCUN octet, un silence de
-    /// [`NO_OUTPUT_TIMEOUT`] provoque un échec immédiat avec dump brut (cf.
-    /// [`Self::fail_no_output`]) ; dès que du texte est arrivé, le délai
-    /// normal reprend ses droits.
+    /// Same with an explicit maximum delay (real model calls). Safety net
+    /// (C23): as long as the PTY has produced NO byte at all, a silence of
+    /// [`NO_OUTPUT_TIMEOUT`] triggers an immediate failure with a raw dump
+    /// (see [`Self::fail_no_output`]); once some text has arrived, the
+    /// normal delay applies again.
     pub fn wait_for_with(&mut self, needle: &str, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         let mut silence_limit = if self.output.lock().unwrap().is_empty() {
@@ -224,7 +224,7 @@ impl Screen {
         false
     }
 
-    /// Attend la fin du processus et renvoie son code de sortie.
+    /// Waits for the process to end and returns its exit code.
     pub fn exit_code(&mut self) -> Option<i32> {
         let deadline = Instant::now() + SCREEN_TIMEOUT;
         while Instant::now() < deadline {
@@ -237,9 +237,9 @@ impl Screen {
         None
     }
 
-    /// Échec immédiat (C23) : aucun octet reçu du PTY dans le délai de
-    /// garde. Écrit le buffer brut dans `%TEMP%` pour diagnostic puis
-    /// panique — jamais de PASS silencieux sur une console morte.
+    /// Immediate failure (C23): no byte received from the PTY within the
+    /// guard delay. Writes the raw buffer to `%TEMP%` for diagnostics, then
+    /// panics — never a silent PASS on a dead console.
     fn fail_no_output(&self) -> ! {
         let raw = self.output.lock().unwrap();
         let path = std::env::temp_dir().join(format!(
@@ -249,14 +249,14 @@ impl Screen {
         ));
         let _ = std::fs::write(&path, &*raw);
         panic!(
-            "aucune sortie PTY après {:?} (console morte ? cf. piège ConPTY historique) : \
-             buffer brut dans {}",
+            "no PTY output after {:?} (dead console? see the historical ConPTY trap): \
+             raw buffer in {}",
             NO_OUTPUT_TIMEOUT,
             path.display()
         );
     }
 
-    /// Message d'échec : code de sortie éventuel et fin de l'écran aplati.
+    /// Failure message: eventual exit code and tail of the flattened screen.
     pub fn report(&mut self) -> String {
         let text = self.text();
         let tail: String = text
@@ -267,17 +267,18 @@ impl Screen {
             .into_iter()
             .rev()
             .collect();
-        format!("sortie={:?} ecran={tail}", self.exited())
+        format!("exit={:?} screen={tail}", self.exited())
     }
 }
 
-/// D3 : un `Screen` qui meurt (assert en échec, panique) tue le child PTY —
-/// sinon la TUI survivrait brièvement au test (surtout sous POSIX) en
-/// détenant `session.db`, et le `remove_dir_all` final ou un test suivant
-/// pourrait trébucher sur la base encore ouverte. Best-effort : après un
-/// `/exit` réussi le child a déjà quitté et le kill échoue sans conséquence.
-/// Exécuté AVANT la libération des champs (la paire PTY porte la console,
-/// cf. piège ConPTY du module).
+/// D3: a dying `Screen` (failing assert, panic) kills the child PTY —
+/// otherwise the TUI would briefly outlive the test (especially under
+/// POSIX) while holding `session.db`, and the final `remove_dir_all` or a
+/// following test could stumble on the still-open database. Best-effort:
+/// after a successful `/exit` the child has already quit and the kill
+/// fails without consequence.
+/// Runs BEFORE the fields are released (the PTY pair carries the console,
+/// see the ConPTY pitfall of this module).
 impl Drop for Screen {
     fn drop(&mut self) {
         let _ = self.child.kill();
