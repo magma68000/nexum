@@ -1,0 +1,22 @@
+diff --git a/src/format.rs b/src/format.rs
+index 79f0cee..eb85f24 100644
+--- a/src/format.rs
++++ b/src/format.rs
+@@ -1,7 +1,3 @@
+ pub fn format_number(value: i64) -> String {
+-    if value < 0 {
+-        format!("{}", value.abs())
+-    } else {
+-        value.to_string()
+-    }
++    value.to_string()
+ }
+diff --git a/src/parse.rs b/src/parse.rs
+index a0ddaa5..37a1705 100644
+--- a/src/parse.rs
++++ b/src/parse.rs
+@@ -1,3 +1,3 @@
+ pub fn parse_number(input: &str) -> Option<i64> {
+-    input.parse().ok()
++    input.trim().parse().ok()
+ }

@@ -1,0 +1,17 @@
+[
+    {
+        "calls":  [
+                      {
+                          "args":  {
+                                       "path":  "src/lib.rs",
+                                       "op":  "write",
+                                       "content":  "pub fn clamp_percent(value: i32) -\u003e i32 {\n    if value \u003c 0 {\n        0\n    } else if value \u003e 100 {\n        100\n    } else {\n        value\n    }\n}\n"
+                                   },
+                          "name":  "fs"
+                      }
+                  ]
+    },
+    {
+        "text":  "Applied the reference fix."
+    }
+]

@@ -1,0 +1,17 @@
+[
+    {
+        "calls":  [
+                      {
+                          "args":  {
+                                       "path":  "src/lib.rs",
+                                       "op":  "write",
+                                       "content":  "pub fn score(raw: u32) -\u003e u32 {\n    raw.min(100)\n}\n\npub fn legacy_score(raw: u32) -\u003e u32 {\n    raw\n}\n\npub fn summary(name: \u0026str, raws: \u0026[u32]) -\u003e String {\n    let total: u32 = raws.iter().map(|raw| score(*raw)).sum();\n    format!(\"{name}: {total}\")\n}\n"
+                                   },
+                          "name":  "fs"
+                      }
+                  ]
+    },
+    {
+        "text":  "Applied the reference fix."
+    }
+]

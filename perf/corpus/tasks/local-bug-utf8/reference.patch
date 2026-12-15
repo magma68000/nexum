@@ -1,0 +1,11 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index accf147..c9cc567 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,5 +1,5 @@
+ pub fn char_count(input: &str) -> usize {
+-    input.len()
++    input.chars().count()
+ }
+ 
+ pub fn truncate_chars(input: &str, max_chars: usize) -> String {

@@ -1,6 +1,6 @@
 //! xtask — development commands (NX-002).
 //!
-//! `cargo run -p xtask -- <bench|tck|eval|lint-prompt>`
+//! `cargo run -p xtask -- <bench|tck|eval|lint-prompt|efficiency>`
 //!
 //! xtask is development tooling (not production code): `unwrap`/`expect`
 //! are allowed in it (rule NX-003).
@@ -8,6 +8,7 @@
 
 mod ab;
 mod bench;
+mod efficiency;
 mod eval;
 mod graph;
 mod lint_prompt;
@@ -19,7 +20,7 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = args.first() else {
-        eprintln!("usage : xtask <bench|tck|eval|lint-prompt|ab>");
+        eprintln!("usage : xtask <bench|tck|eval|lint-prompt|ab|efficiency>");
         return ExitCode::FAILURE;
     };
     match cmd.as_str() {
@@ -34,9 +35,10 @@ fn main() -> ExitCode {
             };
             ab::run(structure)
         }
+        "efficiency" => efficiency::run(&args[1..]),
         other => {
             eprintln!("unknown command: {other:?}");
-            eprintln!("usage : xtask <bench|tck|eval|lint-prompt|ab>");
+            eprintln!("usage : xtask <bench|tck|eval|lint-prompt|ab|efficiency>");
             ExitCode::FAILURE
         }
     }

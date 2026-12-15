@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 1d29a5e..475bd9e 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -7,6 +7,6 @@ pub fn legacy_score(raw: u32) -> u32 {
+ }
+ 
+ pub fn summary(name: &str, raws: &[u32]) -> String {
+-    let total: u32 = raws.iter().map(|raw| legacy_score(*raw)).sum();
++    let total: u32 = raws.iter().map(|raw| score(*raw)).sum();
+     format!("{name}: {total}")
+ }

@@ -1,0 +1,17 @@
+[
+    {
+        "calls":  [
+                      {
+                          "args":  {
+                                       "path":  "src/lib.rs",
+                                       "op":  "write",
+                                       "content":  "pub fn char_count(input: \u0026str) -\u003e usize {\n    input.chars().count()\n}\n\npub fn truncate_chars(input: \u0026str, max_chars: usize) -\u003e String {\n    input.chars().take(max_chars).collect()\n}\n"
+                                   },
+                          "name":  "fs"
+                      }
+                  ]
+    },
+    {
+        "text":  "Applied the reference fix."
+    }
+]

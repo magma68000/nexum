@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 9f4c3fb..97a127b 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -4,6 +4,6 @@ pub fn clamp_percent(value: i32) -> i32 {
+     } else if value > 100 {
+         100
+     } else {
+-        value + 1
++        value
+     }
+ }

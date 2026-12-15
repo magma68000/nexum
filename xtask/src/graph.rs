@@ -62,6 +62,7 @@ mod tests {
                 "nexum-eval",
                 "nexum-store",
                 "nexum-swarm",
+                "nexum-compact",
             ],
         ),
     ];

@@ -1,0 +1,25 @@
+[
+    {
+        "calls":  [
+                      {
+                          "args":  {
+                                       "path":  "src/args.rs",
+                                       "op":  "write",
+                                       "content":  "use std::collections::BTreeMap;\n\npub fn parse_flags(args: \u0026[\u0026str]) -\u003e Result\u003cBTreeMap\u003cString, String\u003e, String\u003e {\n    let mut map = BTreeMap::new();\n    for arg in args {\n        let Some(rest) = arg.strip_prefix(\"--\") else {\n            return Err(format!(\"invalid flag: {arg}\"));\n        };\n        if rest.is_empty() {\n            return Err(\"empty key\".to_string());\n        }\n        let (key, value) = match rest.split_once(\u0027=\u0027) {\n            Some((key, value)) =\u003e (key, value),\n            None =\u003e (rest, \"true\"),\n        };\n        if key.is_empty() {\n            return Err(\"empty key\".to_string());\n        }\n        map.insert(key.to_string(), value.to_string());\n    }\n    Ok(map)\n}\n"
+                                   },
+                          "name":  "fs"
+                      },
+                      {
+                          "args":  {
+                                       "path":  "src/render.rs",
+                                       "op":  "write",
+                                       "content":  "use std::collections::BTreeMap;\n\npub fn render_flags(flags: \u0026BTreeMap\u003cString, String\u003e) -\u003e String {\n    flags\n        .iter()\n        .map(|(key, value)| format!(\"{key}={value}\"))\n        .collect::\u003cVec\u003c_\u003e\u003e()\n        .join(\"\\n\")\n}\n"
+                                   },
+                          "name":  "fs"
+                      }
+                  ]
+    },
+    {
+        "text":  "Applied the reference fix."
+    }
+]

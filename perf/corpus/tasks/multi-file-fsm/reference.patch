@@ -1,0 +1,25 @@
+diff --git a/src/machine.rs b/src/machine.rs
+index 69c0e1d..1141183 100644
+--- a/src/machine.rs
++++ b/src/machine.rs
+@@ -17,7 +17,7 @@ impl Machine {
+     pub fn step(&mut self, event: &str) -> State {
+         self.state = match (self.state, event) {
+             (State::Idle, "start") => State::Running,
+-            (State::Running, "finish") => State::Idle,
++            (State::Running, "finish") => State::Done,
+             (State::Running, "reset") => State::Idle,
+             (State::Done, _) => State::Done,
+             (state, _) => state,
+diff --git a/src/state.rs b/src/state.rs
+index 5c13867..8e66611 100644
+--- a/src/state.rs
++++ b/src/state.rs
+@@ -8,6 +8,6 @@ pub enum State {
+ 
+ impl State {
+     pub fn is_terminal(self) -> bool {
+-        matches!(self, Self::Idle | Self::Done)
++        matches!(self, Self::Done)
+     }
+ }

@@ -3692,6 +3692,7 @@ dependencies = [
  "agent-client-protocol",
  "futures",
  "nexum-acp",
+ "nexum-compact",
  "nexum-core",
  "nexum-eval",
  "nexum-model",
@@ -3703,6 +3704,7 @@ dependencies = [
  "sysinfo",
  "tokio",
  "tokio-util",
+ "tracing",
 ]
 
 [[package]]

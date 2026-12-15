@@ -1,0 +1,17 @@
+[
+    {
+        "calls":  [
+                      {
+                          "args":  {
+                                       "path":  "src/lib.rs",
+                                       "op":  "write",
+                                       "content":  "pub fn parse_duration_ms(input: \u0026str) -\u003e Option\u003cu64\u003e {\n    let (number, multiplier) = if let Some(value) = input.strip_suffix(\u0027s\u0027) {\n        (value, 1_000u64)\n    } else if let Some(value) = input.strip_suffix(\u0027m\u0027) {\n        (value, 60_000u64)\n    } else if let Some(value) = input.strip_suffix(\u0027h\u0027) {\n        (value, 3_600_000u64)\n    } else {\n        return None;\n    };\n    let amount: u64 = number.parse().ok()?;\n    amount.checked_mul(multiplier)\n}\n"
+                                   },
+                          "name":  "fs"
+                      }
+                  ]
+    },
+    {
+        "text":  "Applied the reference fix."
+    }
+]

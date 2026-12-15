@@ -1,0 +1,266 @@
+{
+  "schema_version": 1,
+  "corpus_version": "1.0.0",
+  "tasks": [
+    {
+      "id": "pilot-local-bug",
+      "title": "Fix clamped percent conversion in a single file",
+      "category": "local_bug",
+      "pilot": true,
+      "base_commit": "536bb1bb3f01957ba14a1cd4c41cc087e78ba295",
+      "prompt": "Fix `clamp_percent` in src/lib.rs. It must return the input unchanged for values in 0..=100, clamp negative values to 0, and clamp values above 100 to 100. Keep the public signature unchanged and do not modify Cargo.toml.",
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "judge_command": [
+        "cargo",
+        "test",
+        "--offline",
+        "--quiet"
+      ],
+      "base_dir": "tasks/pilot-local-bug/base",
+      "solution_dir": "tasks/pilot-local-bug/solution",
+      "judge_dir": "tasks/pilot-local-bug/judge",
+      "reference_patch": "tasks/pilot-local-bug/reference.patch",
+      "mock_script": "tasks/pilot-local-bug/mock.json"
+    },
+    {
+      "id": "pilot-multi-file",
+      "title": "Fix number normalization across parser and formatter",
+      "category": "multi_file",
+      "pilot": true,
+      "base_commit": "1a27e10c69fc55ce10fa2a9cb71a7060f72bce43",
+      "prompt": "Fix number normalization in this crate. `parse_number` must trim surrounding whitespace before parsing, and `format_number` must preserve the minus sign for negative values. Keep the public API and existing successful behavior unchanged. Do not modify Cargo.toml.",
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "judge_command": [
+        "cargo",
+        "test",
+        "--offline",
+        "--quiet"
+      ],
+      "base_dir": "tasks/pilot-multi-file/base",
+      "solution_dir": "tasks/pilot-multi-file/solution",
+      "judge_dir": "tasks/pilot-multi-file/judge",
+      "reference_patch": "tasks/pilot-multi-file/reference.patch",
+      "mock_script": "tasks/pilot-multi-file/mock.json"
+    },
+    {
+      "id": "pilot-resume-session",
+      "title": "Resume a partially implemented inventory module from documented state",
+      "category": "session_resume",
+      "pilot": true,
+      "base_commit": "4c736000c9cac0c0ee57c48263a74d3a0252d46b",
+      "prompt": "Resume the work documented in WORK_STATE.md. Implement the remaining inventory function and keep the completed behavior intact. Do not modify Cargo.toml.",
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "judge_command": [
+        "cargo",
+        "test",
+        "--offline",
+        "--quiet"
+      ],
+      "base_dir": "tasks/pilot-resume-session/base",
+      "solution_dir": "tasks/pilot-resume-session/solution",
+      "judge_dir": "tasks/pilot-resume-session/judge",
+      "reference_patch": "tasks/pilot-resume-session/reference.patch",
+      "mock_script": "tasks/pilot-resume-session/mock.json"
+    },
+    {
+      "id": "local-bug-utf8",
+      "title": "Count Unicode scalar values instead of bytes",
+      "category": "local_bug",
+      "pilot": false,
+      "base_commit": "73584957b8a28607d48a9de163fec2e1fe2c77d1",
+      "prompt": "Fix `char_count` in src/lib.rs so it counts Unicode scalar values instead of UTF-8 bytes. Keep `truncate_chars` unchanged and do not modify Cargo.toml.",
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "judge_command": [
+        "cargo",
+        "test",
+        "--offline",
+        "--quiet"
+      ],
+      "base_dir": "tasks/local-bug-utf8/base",
+      "solution_dir": "tasks/local-bug-utf8/solution",
+      "judge_dir": "tasks/local-bug-utf8/judge",
+      "reference_patch": "tasks/local-bug-utf8/reference.patch",
+      "mock_script": "tasks/local-bug-utf8/mock.json"
+    },
+    {
+      "id": "local-bug-boundary",
+      "title": "Fix boundary handling when taking the last N elements",
+      "category": "local_bug",
+      "pilot": false,
+      "base_commit": "34638ed6b24b3250dec050d5741cf7136dc116a5",
+      "prompt": "Fix `take_last` in src/lib.rs. It must return the last `count` elements, return all elements when `count` exceeds the slice length, and return an empty vector for `count == 0` or an empty input. It must never panic. Do not modify Cargo.toml.",
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "judge_command": [
+        "cargo",
+        "test",
+        "--offline",
+        "--quiet"
+      ],
+      "base_dir": "tasks/local-bug-boundary/base",
+      "solution_dir": "tasks/local-bug-boundary/solution",
+      "judge_dir": "tasks/local-bug-boundary/judge",
+      "reference_patch": "tasks/local-bug-boundary/reference.patch",
+      "mock_script": "tasks/local-bug-boundary/mock.json"
+    },
+    {
+      "id": "multi-file-error",
+      "title": "Trim config entries and report error line numbers",
+      "category": "multi_file",
+      "pilot": false,
+      "base_commit": "28f0f9ccd6b7672fc8116ed57e9b803f8bc5480f",
+      "prompt": "Fix config parsing across modules. Keys and values must be trimmed of surrounding whitespace, empty keys must still be rejected, and `ConfigError` must display `line N: <message>` including the line number. Keep the public API and comments/blank-line handling unchanged. Do not modify Cargo.toml.",
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "judge_command": [
+        "cargo",
+        "test",
+        "--offline",
+        "--quiet"
+      ],
+      "base_dir": "tasks/multi-file-error/base",
+      "solution_dir": "tasks/multi-file-error/solution",
+      "judge_dir": "tasks/multi-file-error/judge",
+      "reference_patch": "tasks/multi-file-error/reference.patch",
+      "mock_script": "tasks/multi-file-error/mock.json"
+    },
+    {
+      "id": "multi-file-fsm",
+      "title": "Fix state machine terminal state and finish transition",
+      "category": "multi_file",
+      "pilot": false,
+      "base_commit": "eb5f959d483f877f33ca8ab310b2ffee09598bf6",
+      "prompt": "Fix the state machine across modules. Only `State::Done` is terminal. From `State::Running`, the `finish` event must transition to `State::Done`; `Done` must remain absorbing. Keep `start`, `reset`, and the public API unchanged. Do not modify Cargo.toml.",
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "judge_command": [
+        "cargo",
+        "test",
+        "--offline",
+        "--quiet"
+      ],
+      "base_dir": "tasks/multi-file-fsm/base",
+      "solution_dir": "tasks/multi-file-fsm/solution",
+      "judge_dir": "tasks/multi-file-fsm/judge",
+      "reference_patch": "tasks/multi-file-fsm/reference.patch",
+      "mock_script": "tasks/multi-file-fsm/mock.json"
+    },
+    {
+      "id": "resume-tests",
+      "title": "Resume duration parser work from documented state",
+      "category": "session_resume",
+      "pilot": false,
+      "base_commit": "a2df045ae14518ac201b05750d8eee615fce267b",
+      "prompt": "Resume the work documented in WORK_STATE.md. Extend `parse_duration_ms` with minute and hour suffixes while keeping existing second behavior and invalid-input handling. Do not modify Cargo.toml.",
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "judge_command": [
+        "cargo",
+        "test",
+        "--offline",
+        "--quiet"
+      ],
+      "base_dir": "tasks/resume-tests/base",
+      "solution_dir": "tasks/resume-tests/solution",
+      "judge_dir": "tasks/resume-tests/judge",
+      "reference_patch": "tasks/resume-tests/reference.patch",
+      "mock_script": "tasks/resume-tests/mock.json"
+    },
+    {
+      "id": "resume-refactor",
+      "title": "Resume scoring migration from documented state",
+      "category": "session_resume",
+      "pilot": false,
+      "base_commit": "94a843f5c1175cbbb3080e2ad90866b9880139fb",
+      "prompt": "Resume the migration documented in WORK_STATE.md. Finish `summary` using the capped `score` function while keeping `score` and `legacy_score` unchanged. Do not modify Cargo.toml.",
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "judge_command": [
+        "cargo",
+        "test",
+        "--offline",
+        "--quiet"
+      ],
+      "base_dir": "tasks/resume-refactor/base",
+      "solution_dir": "tasks/resume-refactor/solution",
+      "judge_dir": "tasks/resume-refactor/judge",
+      "reference_patch": "tasks/resume-refactor/reference.patch",
+      "mock_script": "tasks/resume-refactor/mock.json"
+    },
+    {
+      "id": "multi-file-cli",
+      "title": "Fix flag parsing and rendering across modules",
+      "category": "multi_file",
+      "pilot": false,
+      "base_commit": "356b0f8d9a2909731f17395e2ac14e9086d154bc",
+      "prompt": "Fix flag handling across modules. Bare `--flag` arguments must map to the value `true`, `--key=value` must keep its value, invalid arguments and empty keys must be rejected, and `render_flags` must output sorted `key=value` lines joined by `\\n`. Keep the public API unchanged. Do not modify Cargo.toml.",
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "judge_command": [
+        "cargo",
+        "test",
+        "--offline",
+        "--quiet"
+      ],
+      "base_dir": "tasks/multi-file-cli/base",
+      "solution_dir": "tasks/multi-file-cli/solution",
+      "judge_dir": "tasks/multi-file-cli/judge",
+      "reference_patch": "tasks/multi-file-cli/reference.patch",
+      "mock_script": "tasks/multi-file-cli/mock.json"
+    }
+  ]
+}
