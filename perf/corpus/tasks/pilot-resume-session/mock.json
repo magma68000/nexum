@@ -1,0 +1,17 @@
+[
+    {
+        "calls":  [
+                      {
+                          "args":  {
+                                       "path":  "src/inventory.rs",
+                                       "op":  "write",
+                                       "content":  "#[derive(Debug, Clone, PartialEq, Eq)]\npub struct Item {\n    pub sku: String,\n    pub quantity: u32,\n    pub unit_price_cents: u32,\n}\n\npub fn total_units(items: \u0026[Item]) -\u003e u32 {\n    items.iter().map(|item| item.quantity).sum()\n}\n\npub fn total_value_cents(items: \u0026[Item]) -\u003e u64 {\n    items\n        .iter()\n        .map(|item| u64::from(item.quantity) * u64::from(item.unit_price_cents))\n        .sum()\n}\n"
+                                   },
+                          "name":  "fs"
+                      }
+                  ]
+    },
+    {
+        "text":  "Applied the reference fix."
+    }
+]

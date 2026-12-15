@@ -1,0 +1,6 @@
+[package]
+name = "pilot_resume_session"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]

@@ -1,0 +1,25 @@
+[
+    {
+        "calls":  [
+                      {
+                          "args":  {
+                                       "path":  "src/error.rs",
+                                       "op":  "write",
+                                       "content":  "use std::fmt;\n\n#[derive(Debug, Clone, PartialEq, Eq)]\npub struct ConfigError {\n    pub line: usize,\n    pub message: String,\n}\n\nimpl ConfigError {\n    pub fn new(line: usize, message: \u0026str) -\u003e Self {\n        Self {\n            line,\n            message: message.to_string(),\n        }\n    }\n}\n\nimpl fmt::Display for ConfigError {\n    fn fmt(\u0026self, f: \u0026mut fmt::Formatter\u003c\u0027_\u003e) -\u003e fmt::Result {\n        write!(f, \"line {}: {}\", self.line, self.message)\n    }\n}\n\nimpl std::error::Error for ConfigError {}\n"
+                                   },
+                          "name":  "fs"
+                      },
+                      {
+                          "args":  {
+                                       "path":  "src/parse.rs",
+                                       "op":  "write",
+                                       "content":  "use crate::ConfigError;\n\npub fn parse(text: \u0026str) -\u003e Result\u003cVec\u003c(String, String)\u003e, ConfigError\u003e {\n    let mut entries = Vec::new();\n    for (index, line) in text.lines().enumerate() {\n        let line_number = index + 1;\n        let trimmed = line.trim();\n        if trimmed.is_empty() || trimmed.starts_with(\u0027#\u0027) {\n            continue;\n        }\n        let Some((key, value)) = line.split_once(\u0027=\u0027) else {\n            return Err(ConfigError::new(line_number, \"missing \u0027=\u0027\"));\n        };\n        let key = key.trim();\n        if key.is_empty() {\n            return Err(ConfigError::new(line_number, \"empty key\"));\n        }\n        entries.push((key.to_string(), value.trim().to_string()));\n    }\n    Ok(entries)\n}\n"
+                                   },
+                          "name":  "fs"
+                      }
+                  ]
+    },
+    {
+        "text":  "Applied the reference fix."
+    }
+]

@@ -1,0 +1,16 @@
+diff --git a/src/inventory.rs b/src/inventory.rs
+index 9be3ec0..54dba7d 100644
+--- a/src/inventory.rs
++++ b/src/inventory.rs
+@@ -9,6 +9,9 @@ pub fn total_units(items: &[Item]) -> u32 {
+     items.iter().map(|item| item.quantity).sum()
+ }
+ 
+-pub fn total_value_cents(_items: &[Item]) -> u64 {
+-    0
++pub fn total_value_cents(items: &[Item]) -> u64 {
++    items
++        .iter()
++        .map(|item| u64::from(item.quantity) * u64::from(item.unit_price_cents))
++        .sum()
+ }

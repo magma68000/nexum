@@ -1,0 +1,33 @@
+diff --git a/src/args.rs b/src/args.rs
+index 02bd946..7d53e94 100644
+--- a/src/args.rs
++++ b/src/args.rs
+@@ -6,8 +6,12 @@ pub fn parse_flags(args: &[&str]) -> Result<BTreeMap<String, String>, String> {
+         let Some(rest) = arg.strip_prefix("--") else {
+             return Err(format!("invalid flag: {arg}"));
+         };
+-        let Some((key, value)) = rest.split_once('=') else {
+-            return Err(format!("missing value: {arg}"));
++        if rest.is_empty() {
++            return Err("empty key".to_string());
++        }
++        let (key, value) = match rest.split_once('=') {
++            Some((key, value)) => (key, value),
++            None => (rest, "true"),
+         };
+         if key.is_empty() {
+             return Err("empty key".to_string());
+diff --git a/src/render.rs b/src/render.rs
+index 73fe0db..a2a340c 100644
+--- a/src/render.rs
++++ b/src/render.rs
+@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
+ pub fn render_flags(flags: &BTreeMap<String, String>) -> String {
+     flags
+         .iter()
+-        .map(|(key, value)| format!("{key}:{value}"))
++        .map(|(key, value)| format!("{key}={value}"))
+         .collect::<Vec<_>>()
+-        .join(";")
++        .join("\n")
+ }

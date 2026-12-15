@@ -1,0 +1,31 @@
+diff --git a/src/error.rs b/src/error.rs
+index 7a4c1f3..4ab8521 100644
+--- a/src/error.rs
++++ b/src/error.rs
+@@ -17,7 +17,7 @@ impl ConfigError {
+ 
+ impl fmt::Display for ConfigError {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+-        write!(f, "parse error: {}", self.message)
++        write!(f, "line {}: {}", self.line, self.message)
+     }
+ }
+ 
+diff --git a/src/parse.rs b/src/parse.rs
+index 45fd092..25f8511 100644
+--- a/src/parse.rs
++++ b/src/parse.rs
+@@ -11,10 +11,11 @@ pub fn parse(text: &str) -> Result<Vec<(String, String)>, ConfigError> {
+         let Some((key, value)) = line.split_once('=') else {
+             return Err(ConfigError::new(line_number, "missing '='"));
+         };
+-        if key.trim().is_empty() {
++        let key = key.trim();
++        if key.is_empty() {
+             return Err(ConfigError::new(line_number, "empty key"));
+         }
+-        entries.push((key.to_string(), value.to_string()));
++        entries.push((key.to_string(), value.trim().to_string()));
+     }
+     Ok(entries)
+ }

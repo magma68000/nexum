@@ -1,0 +1,17 @@
+[
+    {
+        "calls":  [
+                      {
+                          "args":  {
+                                       "path":  "src/lib.rs",
+                                       "op":  "write",
+                                       "content":  "pub fn take_last(values: \u0026[i32], count: usize) -\u003e Vec\u003ci32\u003e {\n    let start = values.len().saturating_sub(count);\n    values[start..].to_vec()\n}\n"
+                                   },
+                          "name":  "fs"
+                      }
+                  ]
+    },
+    {
+        "text":  "Applied the reference fix."
+    }
+]

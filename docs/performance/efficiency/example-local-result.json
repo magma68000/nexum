@@ -1,0 +1,4939 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-15T18:56:58Z",
+  "mode": "local_deterministic",
+  "corpus_version": "1.0.0",
+  "candidate_versions": [
+    {
+      "candidate": "nexum",
+      "version": "c7e24cc8f246-xtask-in-process",
+      "available": true,
+      "details": "in-process TurnEngine with public recording provider"
+    }
+  ],
+  "model": {
+    "provider": "mock-replay",
+    "model": "mock",
+    "model_version": null,
+    "endpoint": null,
+    "pricing_source": null,
+    "pricing_date": null
+  },
+  "environment": {
+    "os": "windows",
+    "arch": "x86_64",
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "profile": "release",
+    "platform_tested": "windows-x86_64-release"
+  },
+  "pricing": null,
+  "campaigns": [
+    "campaign-1",
+    "campaign-2"
+  ],
+  "attempts": [
+    {
+      "attempt_id": "campaign-1-pilot-local-bug-nexum-0-a0",
+      "campaign": "campaign-1",
+      "task_id": "pilot-local-bug",
+      "task_category": "local_bug",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 0,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 32,
+        "judge_ms": 826,
+        "wall_ms": 1473,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 3,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 27,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 603,
+        "max_injected_context_chars": 52
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-pilot-local-bug-nexum-1-a0",
+      "campaign": "campaign-1",
+      "task_id": "pilot-local-bug",
+      "task_category": "local_bug",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 1,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 28,
+        "judge_ms": 833,
+        "wall_ms": 1463,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 1,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 24,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 603,
+        "max_injected_context_chars": 52
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-pilot-local-bug-nexum-2-a0",
+      "campaign": "campaign-1",
+      "task_id": "pilot-local-bug",
+      "task_category": "local_bug",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 2,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 27,
+        "judge_ms": 815,
+        "wall_ms": 1420,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 23,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 603,
+        "max_injected_context_chars": 52
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-pilot-multi-file-nexum-0-a0",
+      "campaign": "campaign-1",
+      "task_id": "pilot-multi-file",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 3,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 29,
+        "judge_ms": 1008,
+        "wall_ms": 1655,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 24,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 686,
+        "max_injected_context_chars": 174
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-pilot-multi-file-nexum-1-a0",
+      "campaign": "campaign-1",
+      "task_id": "pilot-multi-file",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 4,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 28,
+        "judge_ms": 981,
+        "wall_ms": 1582,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 23,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 686,
+        "max_injected_context_chars": 174
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-pilot-multi-file-nexum-2-a0",
+      "campaign": "campaign-1",
+      "task_id": "pilot-multi-file",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 5,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 32,
+        "judge_ms": 972,
+        "wall_ms": 1602,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 1,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 2,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 28,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 687,
+        "max_injected_context_chars": 174
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-pilot-resume-session-nexum-0-a0",
+      "campaign": "campaign-1",
+      "task_id": "pilot-resume-session",
+      "task_category": "session_resume",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 6,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 27,
+        "judge_ms": 864,
+        "wall_ms": 1510,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 23,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 683,
+        "max_injected_context_chars": 160
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-pilot-resume-session-nexum-1-a0",
+      "campaign": "campaign-1",
+      "task_id": "pilot-resume-session",
+      "task_category": "session_resume",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 7,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 29,
+        "judge_ms": 868,
+        "wall_ms": 1493,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 1,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 1,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 24,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 683,
+        "max_injected_context_chars": 160
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-pilot-resume-session-nexum-2-a0",
+      "campaign": "campaign-1",
+      "task_id": "pilot-resume-session",
+      "task_category": "session_resume",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 8,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 28,
+        "judge_ms": 865,
+        "wall_ms": 1497,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 1,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 23,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 683,
+        "max_injected_context_chars": 160
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-local-bug-utf8-nexum-0-a0",
+      "campaign": "campaign-1",
+      "task_id": "local-bug-utf8",
+      "task_category": "local_bug",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 9,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 31,
+        "judge_ms": 953,
+        "wall_ms": 1576,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 1,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 1,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 27,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 601,
+        "max_injected_context_chars": 82
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-local-bug-utf8-nexum-1-a0",
+      "campaign": "campaign-1",
+      "task_id": "local-bug-utf8",
+      "task_category": "local_bug",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 10,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 28,
+        "judge_ms": 948,
+        "wall_ms": 1544,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 24,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 601,
+        "max_injected_context_chars": 82
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-local-bug-utf8-nexum-2-a0",
+      "campaign": "campaign-1",
+      "task_id": "local-bug-utf8",
+      "task_category": "local_bug",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 11,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 29,
+        "judge_ms": 969,
+        "wall_ms": 1649,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 24,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 601,
+        "max_injected_context_chars": 82
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-local-bug-boundary-nexum-0-a0",
+      "campaign": "campaign-1",
+      "task_id": "local-bug-boundary",
+      "task_category": "local_bug",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 12,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 28,
+        "judge_ms": 870,
+        "wall_ms": 1489,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 24,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 605,
+        "max_injected_context_chars": 48
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-local-bug-boundary-nexum-1-a0",
+      "campaign": "campaign-1",
+      "task_id": "local-bug-boundary",
+      "task_category": "local_bug",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 13,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 27,
+        "judge_ms": 868,
+        "wall_ms": 1465,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 22,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 605,
+        "max_injected_context_chars": 48
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-local-bug-boundary-nexum-2-a0",
+      "campaign": "campaign-1",
+      "task_id": "local-bug-boundary",
+      "task_category": "local_bug",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 14,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 28,
+        "judge_ms": 871,
+        "wall_ms": 1472,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 24,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 605,
+        "max_injected_context_chars": 48
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-multi-file-error-nexum-0-a0",
+      "campaign": "campaign-1",
+      "task_id": "multi-file-error",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 15,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 30,
+        "judge_ms": 1142,
+        "wall_ms": 1764,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 1,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 25,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 985,
+        "max_injected_context_chars": 218
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-multi-file-error-nexum-1-a0",
+      "campaign": "campaign-1",
+      "task_id": "multi-file-error",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 16,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 29,
+        "judge_ms": 1117,
+        "wall_ms": 1733,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 25,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 985,
+        "max_injected_context_chars": 218
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-multi-file-error-nexum-2-a0",
+      "campaign": "campaign-1",
+      "task_id": "multi-file-error",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 17,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 29,
+        "judge_ms": 1121,
+        "wall_ms": 1743,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 24,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 985,
+        "max_injected_context_chars": 218
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-multi-file-fsm-nexum-0-a0",
+      "campaign": "campaign-1",
+      "task_id": "multi-file-fsm",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 18,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 28,
+        "judge_ms": 834,
+        "wall_ms": 1456,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 24,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 867,
+        "max_injected_context_chars": 194
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-multi-file-fsm-nexum-1-a0",
+      "campaign": "campaign-1",
+      "task_id": "multi-file-fsm",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 19,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 29,
+        "judge_ms": 851,
+        "wall_ms": 1518,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 1,
+        "tool_execution_ms": 2,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 24,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 867,
+        "max_injected_context_chars": 194
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-multi-file-fsm-nexum-2-a0",
+      "campaign": "campaign-1",
+      "task_id": "multi-file-fsm",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 20,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 30,
+        "judge_ms": 895,
+        "wall_ms": 1552,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 25,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 867,
+        "max_injected_context_chars": 194
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-resume-tests-nexum-0-a0",
+      "campaign": "campaign-1",
+      "task_id": "resume-tests",
+      "task_category": "session_resume",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 21,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 28,
+        "judge_ms": 895,
+        "wall_ms": 1513,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 24,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 675,
+        "max_injected_context_chars": 56
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-resume-tests-nexum-1-a0",
+      "campaign": "campaign-1",
+      "task_id": "resume-tests",
+      "task_category": "session_resume",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 22,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 28,
+        "judge_ms": 863,
+        "wall_ms": 1638,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 23,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 675,
+        "max_injected_context_chars": 56
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-resume-tests-nexum-2-a0",
+      "campaign": "campaign-1",
+      "task_id": "resume-tests",
+      "task_category": "session_resume",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 23,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 28,
+        "judge_ms": 855,
+        "wall_ms": 1470,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 23,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 675,
+        "max_injected_context_chars": 56
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-resume-refactor-nexum-0-a0",
+      "campaign": "campaign-1",
+      "task_id": "resume-refactor",
+      "task_category": "session_resume",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 24,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 28,
+        "judge_ms": 920,
+        "wall_ms": 1528,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 23,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 632,
+        "max_injected_context_chars": 101
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-resume-refactor-nexum-1-a0",
+      "campaign": "campaign-1",
+      "task_id": "resume-refactor",
+      "task_category": "session_resume",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 25,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 27,
+        "judge_ms": 1262,
+        "wall_ms": 1882,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 23,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 632,
+        "max_injected_context_chars": 101
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-resume-refactor-nexum-2-a0",
+      "campaign": "campaign-1",
+      "task_id": "resume-refactor",
+      "task_category": "session_resume",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 26,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 28,
+        "judge_ms": 902,
+        "wall_ms": 1497,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 23,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 632,
+        "max_injected_context_chars": 101
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-multi-file-cli-nexum-0-a0",
+      "campaign": "campaign-1",
+      "task_id": "multi-file-cli",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 27,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 28,
+        "judge_ms": 1134,
+        "wall_ms": 1769,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 24,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 891,
+        "max_injected_context_chars": 135
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-multi-file-cli-nexum-1-a0",
+      "campaign": "campaign-1",
+      "task_id": "multi-file-cli",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 28,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 30,
+        "judge_ms": 1143,
+        "wall_ms": 1782,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 1,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 25,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 891,
+        "max_injected_context_chars": 135
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-1-multi-file-cli-nexum-2-a0",
+      "campaign": "campaign-1",
+      "task_id": "multi-file-cli",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 29,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 28,
+        "judge_ms": 1141,
+        "wall_ms": 1764,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 24,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 891,
+        "max_injected_context_chars": 135
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-multi-file-cli-nexum-0-a0",
+      "campaign": "campaign-2",
+      "task_id": "multi-file-cli",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 30,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 30,
+        "judge_ms": 1120,
+        "wall_ms": 1842,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 25,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 891,
+        "max_injected_context_chars": 135
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-multi-file-cli-nexum-1-a0",
+      "campaign": "campaign-2",
+      "task_id": "multi-file-cli",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 31,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 31,
+        "judge_ms": 1178,
+        "wall_ms": 1814,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 2,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 26,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 891,
+        "max_injected_context_chars": 135
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-multi-file-cli-nexum-2-a0",
+      "campaign": "campaign-2",
+      "task_id": "multi-file-cli",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 32,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 29,
+        "judge_ms": 1184,
+        "wall_ms": 1806,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 25,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 891,
+        "max_injected_context_chars": 135
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-resume-refactor-nexum-0-a0",
+      "campaign": "campaign-2",
+      "task_id": "resume-refactor",
+      "task_category": "session_resume",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 33,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 28,
+        "judge_ms": 915,
+        "wall_ms": 1536,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 23,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 632,
+        "max_injected_context_chars": 101
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-resume-refactor-nexum-1-a0",
+      "campaign": "campaign-2",
+      "task_id": "resume-refactor",
+      "task_category": "session_resume",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 34,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 28,
+        "judge_ms": 920,
+        "wall_ms": 1519,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 1,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 23,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 632,
+        "max_injected_context_chars": 101
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-resume-refactor-nexum-2-a0",
+      "campaign": "campaign-2",
+      "task_id": "resume-refactor",
+      "task_category": "session_resume",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 35,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 139,
+        "judge_ms": 907,
+        "wall_ms": 1632,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 23,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 632,
+        "max_injected_context_chars": 101
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-resume-tests-nexum-0-a0",
+      "campaign": "campaign-2",
+      "task_id": "resume-tests",
+      "task_category": "session_resume",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 36,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 27,
+        "judge_ms": 870,
+        "wall_ms": 1464,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 23,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 675,
+        "max_injected_context_chars": 56
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-resume-tests-nexum-1-a0",
+      "campaign": "campaign-2",
+      "task_id": "resume-tests",
+      "task_category": "session_resume",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 37,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 26,
+        "judge_ms": 943,
+        "wall_ms": 1559,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 22,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 675,
+        "max_injected_context_chars": 56
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-resume-tests-nexum-2-a0",
+      "campaign": "campaign-2",
+      "task_id": "resume-tests",
+      "task_category": "session_resume",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 38,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 28,
+        "judge_ms": 1012,
+        "wall_ms": 1634,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 23,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 675,
+        "max_injected_context_chars": 56
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-multi-file-fsm-nexum-0-a0",
+      "campaign": "campaign-2",
+      "task_id": "multi-file-fsm",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 39,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 29,
+        "judge_ms": 864,
+        "wall_ms": 1517,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 25,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 867,
+        "max_injected_context_chars": 194
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-multi-file-fsm-nexum-1-a0",
+      "campaign": "campaign-2",
+      "task_id": "multi-file-fsm",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 40,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 29,
+        "judge_ms": 861,
+        "wall_ms": 1514,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 2,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 25,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 867,
+        "max_injected_context_chars": 194
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-multi-file-fsm-nexum-2-a0",
+      "campaign": "campaign-2",
+      "task_id": "multi-file-fsm",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 41,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 29,
+        "judge_ms": 837,
+        "wall_ms": 1451,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 1,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 24,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 867,
+        "max_injected_context_chars": 194
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-multi-file-error-nexum-0-a0",
+      "campaign": "campaign-2",
+      "task_id": "multi-file-error",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 42,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 30,
+        "judge_ms": 1283,
+        "wall_ms": 1910,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 2,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 25,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 985,
+        "max_injected_context_chars": 218
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-multi-file-error-nexum-1-a0",
+      "campaign": "campaign-2",
+      "task_id": "multi-file-error",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 43,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 32,
+        "judge_ms": 1117,
+        "wall_ms": 1747,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 27,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 985,
+        "max_injected_context_chars": 218
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-multi-file-error-nexum-2-a0",
+      "campaign": "campaign-2",
+      "task_id": "multi-file-error",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 44,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 43,
+        "judge_ms": 1146,
+        "wall_ms": 1822,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 32,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 985,
+        "max_injected_context_chars": 218
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-local-bug-boundary-nexum-0-a0",
+      "campaign": "campaign-2",
+      "task_id": "local-bug-boundary",
+      "task_category": "local_bug",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 45,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 28,
+        "judge_ms": 878,
+        "wall_ms": 1628,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 24,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 605,
+        "max_injected_context_chars": 48
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-local-bug-boundary-nexum-1-a0",
+      "campaign": "campaign-2",
+      "task_id": "local-bug-boundary",
+      "task_category": "local_bug",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 46,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 26,
+        "judge_ms": 863,
+        "wall_ms": 1457,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 22,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 605,
+        "max_injected_context_chars": 48
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-local-bug-boundary-nexum-2-a0",
+      "campaign": "campaign-2",
+      "task_id": "local-bug-boundary",
+      "task_category": "local_bug",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 47,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 28,
+        "judge_ms": 880,
+        "wall_ms": 1470,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 23,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 605,
+        "max_injected_context_chars": 48
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-local-bug-utf8-nexum-0-a0",
+      "campaign": "campaign-2",
+      "task_id": "local-bug-utf8",
+      "task_category": "local_bug",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 48,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 29,
+        "judge_ms": 1024,
+        "wall_ms": 1629,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 1,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 24,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 601,
+        "max_injected_context_chars": 82
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-local-bug-utf8-nexum-1-a0",
+      "campaign": "campaign-2",
+      "task_id": "local-bug-utf8",
+      "task_category": "local_bug",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 49,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 28,
+        "judge_ms": 928,
+        "wall_ms": 1530,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 24,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 601,
+        "max_injected_context_chars": 82
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-local-bug-utf8-nexum-2-a0",
+      "campaign": "campaign-2",
+      "task_id": "local-bug-utf8",
+      "task_category": "local_bug",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 50,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 27,
+        "judge_ms": 930,
+        "wall_ms": 1523,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 1,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 23,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 602,
+        "max_injected_context_chars": 82
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-pilot-resume-session-nexum-0-a0",
+      "campaign": "campaign-2",
+      "task_id": "pilot-resume-session",
+      "task_category": "session_resume",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 51,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 31,
+        "judge_ms": 930,
+        "wall_ms": 1543,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 1,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 26,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 683,
+        "max_injected_context_chars": 160
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-pilot-resume-session-nexum-1-a0",
+      "campaign": "campaign-2",
+      "task_id": "pilot-resume-session",
+      "task_category": "session_resume",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 52,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 27,
+        "judge_ms": 847,
+        "wall_ms": 1461,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 22,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 683,
+        "max_injected_context_chars": 160
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-pilot-resume-session-nexum-2-a0",
+      "campaign": "campaign-2",
+      "task_id": "pilot-resume-session",
+      "task_category": "session_resume",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 53,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 27,
+        "judge_ms": 833,
+        "wall_ms": 1461,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 23,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 683,
+        "max_injected_context_chars": 160
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-pilot-multi-file-nexum-0-a0",
+      "campaign": "campaign-2",
+      "task_id": "pilot-multi-file",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 54,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 29,
+        "judge_ms": 993,
+        "wall_ms": 1615,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 24,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 687,
+        "max_injected_context_chars": 174
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-pilot-multi-file-nexum-1-a0",
+      "campaign": "campaign-2",
+      "task_id": "pilot-multi-file",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 55,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 28,
+        "judge_ms": 1160,
+        "wall_ms": 1778,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 24,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 687,
+        "max_injected_context_chars": 174
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-pilot-multi-file-nexum-2-a0",
+      "campaign": "campaign-2",
+      "task_id": "pilot-multi-file",
+      "task_category": "multi_file",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 56,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 2
+      },
+      "timing": {
+        "agent_ms": 29,
+        "judge_ms": 1043,
+        "wall_ms": 1693,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 2,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 25,
+        "max_messages_per_request": 5,
+        "max_estimated_input_tokens": 687,
+        "max_injected_context_chars": 174
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-pilot-local-bug-nexum-0-a0",
+      "campaign": "campaign-2",
+      "task_id": "pilot-local-bug",
+      "task_category": "local_bug",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 57,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 28,
+        "judge_ms": 809,
+        "wall_ms": 1431,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 0,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 24,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 604,
+        "max_injected_context_chars": 52
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-pilot-local-bug-nexum-1-a0",
+      "campaign": "campaign-2",
+      "task_id": "pilot-local-bug",
+      "task_category": "local_bug",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 58,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 29,
+        "judge_ms": 823,
+        "wall_ms": 1647,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 1,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 1,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 24,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 604,
+        "max_injected_context_chars": 52
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    },
+    {
+      "attempt_id": "campaign-2-pilot-local-bug-nexum-2-a0",
+      "campaign": "campaign-2",
+      "task_id": "pilot-local-bug",
+      "task_category": "local_bug",
+      "candidate": "nexum",
+      "candidate_version": "c7e24cc8f246-xtask-in-process",
+      "model": "mock",
+      "attempt_index": 0,
+      "retry_of": null,
+      "order_index": 59,
+      "limits": {
+        "wall_time_ms": 60000,
+        "max_turns": 12,
+        "max_tokens": 100000,
+        "max_duration_ms": 30000,
+        "judge_timeout_ms": 120000
+      },
+      "outcome": {
+        "claimed_done": "yes",
+        "terminal_outcome": "patch_pass",
+        "false_completion": false,
+        "stop_reason": "end_turn",
+        "reason": null,
+        "failure_kind": null,
+        "judge_status": "passed",
+        "changed_files": 1
+      },
+      "timing": {
+        "agent_ms": 28,
+        "judge_ms": 783,
+        "wall_ms": 1391,
+        "time_to_first_useful_ms": null
+      },
+      "metrics": {
+        "turns": 1,
+        "model_calls": 2,
+        "retries": 0,
+        "tool_calls": 1,
+        "tokens": {
+          "input": 24,
+          "output": 26,
+          "cached_input": null,
+          "source": "mock_synthetic"
+        },
+        "cost": {
+          "estimated_usd": null,
+          "billed_usd": null,
+          "pricing_source": null,
+          "pricing_date": null,
+          "note": "cost not available in local deterministic mode"
+        }
+      },
+      "nexum": {
+        "context_preparation_ms": 1,
+        "model_wait_ms": 0,
+        "tool_execution_ms": 0,
+        "verification_ms": null,
+        "verification_enabled": false,
+        "context_builds": 1,
+        "compactions": 0,
+        "repeated_tool_calls": 0,
+        "repeated_read_wasted": 0,
+        "repeated_read_useful": 0,
+        "first_text_delta_ms": 24,
+        "max_messages_per_request": 4,
+        "max_estimated_input_tokens": 604,
+        "max_injected_context_chars": 52
+      },
+      "isolation": {
+        "fresh_workspace": true,
+        "fresh_store": true,
+        "judge_separate_copy": true,
+        "permissions_auto_allow": true,
+        "secrets_logged": false
+      }
+    }
+  ],
+  "task_summaries": [
+    {
+      "candidate": "nexum",
+      "task_id": "local-bug-boundary",
+      "category": "local_bug",
+      "attempts": 6,
+      "evaluable_attempts": 6,
+      "successes": 6,
+      "success_rate": 1.0,
+      "patch_failures": 0,
+      "timeouts": 0,
+      "harness_failures": 0,
+      "false_completions": 0,
+      "retries": 0,
+      "median_wall_ms": 1471.0,
+      "median_success_wall_ms": 1471.0,
+      "min_success_wall_ms": 1457,
+      "max_success_wall_ms": 1628,
+      "median_judge_ms": 870.5,
+      "total_wall_ms": 8981,
+      "total_cost_usd": null,
+      "cost_per_verified_fix_usd": null
+    },
+    {
+      "candidate": "nexum",
+      "task_id": "local-bug-utf8",
+      "category": "local_bug",
+      "attempts": 6,
+      "evaluable_attempts": 6,
+      "successes": 6,
+      "success_rate": 1.0,
+      "patch_failures": 0,
+      "timeouts": 0,
+      "harness_failures": 0,
+      "false_completions": 0,
+      "retries": 0,
+      "median_wall_ms": 1560.0,
+      "median_success_wall_ms": 1560.0,
+      "min_success_wall_ms": 1523,
+      "max_success_wall_ms": 1649,
+      "median_judge_ms": 950.5,
+      "total_wall_ms": 9451,
+      "total_cost_usd": null,
+      "cost_per_verified_fix_usd": null
+    },
+    {
+      "candidate": "nexum",
+      "task_id": "multi-file-cli",
+      "category": "multi_file",
+      "attempts": 6,
+      "evaluable_attempts": 6,
+      "successes": 6,
+      "success_rate": 1.0,
+      "patch_failures": 0,
+      "timeouts": 0,
+      "harness_failures": 0,
+      "false_completions": 0,
+      "retries": 0,
+      "median_wall_ms": 1794.0,
+      "median_success_wall_ms": 1794.0,
+      "min_success_wall_ms": 1764,
+      "max_success_wall_ms": 1842,
+      "median_judge_ms": 1142.0,
+      "total_wall_ms": 10777,
+      "total_cost_usd": null,
+      "cost_per_verified_fix_usd": null
+    },
+    {
+      "candidate": "nexum",
+      "task_id": "multi-file-error",
+      "category": "multi_file",
+      "attempts": 6,
+      "evaluable_attempts": 6,
+      "successes": 6,
+      "success_rate": 1.0,
+      "patch_failures": 0,
+      "timeouts": 0,
+      "harness_failures": 0,
+      "false_completions": 0,
+      "retries": 0,
+      "median_wall_ms": 1755.5,
+      "median_success_wall_ms": 1755.5,
+      "min_success_wall_ms": 1733,
+      "max_success_wall_ms": 1910,
+      "median_judge_ms": 1131.5,
+      "total_wall_ms": 10719,
+      "total_cost_usd": null,
+      "cost_per_verified_fix_usd": null
+    },
+    {
+      "candidate": "nexum",
+      "task_id": "multi-file-fsm",
+      "category": "multi_file",
+      "attempts": 6,
+      "evaluable_attempts": 6,
+      "successes": 6,
+      "success_rate": 1.0,
+      "patch_failures": 0,
+      "timeouts": 0,
+      "harness_failures": 0,
+      "false_completions": 0,
+      "retries": 0,
+      "median_wall_ms": 1515.5,
+      "median_success_wall_ms": 1515.5,
+      "min_success_wall_ms": 1451,
+      "max_success_wall_ms": 1552,
+      "median_judge_ms": 856.0,
+      "total_wall_ms": 9008,
+      "total_cost_usd": null,
+      "cost_per_verified_fix_usd": null
+    },
+    {
+      "candidate": "nexum",
+      "task_id": "pilot-local-bug",
+      "category": "local_bug",
+      "attempts": 6,
+      "evaluable_attempts": 6,
+      "successes": 6,
+      "success_rate": 1.0,
+      "patch_failures": 0,
+      "timeouts": 0,
+      "harness_failures": 0,
+      "false_completions": 0,
+      "retries": 0,
+      "median_wall_ms": 1447.0,
+      "median_success_wall_ms": 1447.0,
+      "min_success_wall_ms": 1391,
+      "max_success_wall_ms": 1647,
+      "median_judge_ms": 819.0,
+      "total_wall_ms": 8825,
+      "total_cost_usd": null,
+      "cost_per_verified_fix_usd": null
+    },
+    {
+      "candidate": "nexum",
+      "task_id": "pilot-multi-file",
+      "category": "multi_file",
+      "attempts": 6,
+      "evaluable_attempts": 6,
+      "successes": 6,
+      "success_rate": 1.0,
+      "patch_failures": 0,
+      "timeouts": 0,
+      "harness_failures": 0,
+      "false_completions": 0,
+      "retries": 0,
+      "median_wall_ms": 1635.0,
+      "median_success_wall_ms": 1635.0,
+      "min_success_wall_ms": 1582,
+      "max_success_wall_ms": 1778,
+      "median_judge_ms": 1000.5,
+      "total_wall_ms": 9925,
+      "total_cost_usd": null,
+      "cost_per_verified_fix_usd": null
+    },
+    {
+      "candidate": "nexum",
+      "task_id": "pilot-resume-session",
+      "category": "session_resume",
+      "attempts": 6,
+      "evaluable_attempts": 6,
+      "successes": 6,
+      "success_rate": 1.0,
+      "patch_failures": 0,
+      "timeouts": 0,
+      "harness_failures": 0,
+      "false_completions": 0,
+      "retries": 0,
+      "median_wall_ms": 1495.0,
+      "median_success_wall_ms": 1495.0,
+      "min_success_wall_ms": 1461,
+      "max_success_wall_ms": 1543,
+      "median_judge_ms": 864.5,
+      "total_wall_ms": 8965,
+      "total_cost_usd": null,
+      "cost_per_verified_fix_usd": null
+    },
+    {
+      "candidate": "nexum",
+      "task_id": "resume-refactor",
+      "category": "session_resume",
+      "attempts": 6,
+      "evaluable_attempts": 6,
+      "successes": 6,
+      "success_rate": 1.0,
+      "patch_failures": 0,
+      "timeouts": 0,
+      "harness_failures": 0,
+      "false_completions": 0,
+      "retries": 0,
+      "median_wall_ms": 1532.0,
+      "median_success_wall_ms": 1532.0,
+      "min_success_wall_ms": 1497,
+      "max_success_wall_ms": 1882,
+      "median_judge_ms": 917.5,
+      "total_wall_ms": 9594,
+      "total_cost_usd": null,
+      "cost_per_verified_fix_usd": null
+    },
+    {
+      "candidate": "nexum",
+      "task_id": "resume-tests",
+      "category": "session_resume",
+      "attempts": 6,
+      "evaluable_attempts": 6,
+      "successes": 6,
+      "success_rate": 1.0,
+      "patch_failures": 0,
+      "timeouts": 0,
+      "harness_failures": 0,
+      "false_completions": 0,
+      "retries": 0,
+      "median_wall_ms": 1536.0,
+      "median_success_wall_ms": 1536.0,
+      "min_success_wall_ms": 1464,
+      "max_success_wall_ms": 1638,
+      "median_judge_ms": 882.5,
+      "total_wall_ms": 9278,
+      "total_cost_usd": null,
+      "cost_per_verified_fix_usd": null
+    }
+  ],
+  "campaign_summaries": [
+    {
+      "candidate": "nexum",
+      "campaign": "campaign-1",
+      "attempts": 30,
+      "evaluable_attempts": 30,
+      "successes": 30,
+      "success_rate": 1.0,
+      "median_success_wall_ms": 1536.0,
+      "timeouts": 0,
+      "harness_failures": 0
+    },
+    {
+      "candidate": "nexum",
+      "campaign": "campaign-2",
+      "attempts": 30,
+      "evaluable_attempts": 30,
+      "successes": 30,
+      "success_rate": 1.0,
+      "median_success_wall_ms": 1551.0,
+      "timeouts": 0,
+      "harness_failures": 0
+    }
+  ],
+  "aggregate_summaries": [
+    {
+      "candidate": "nexum",
+      "tasks": 10,
+      "attempts": 60,
+      "evaluable_attempts": 60,
+      "successes": 60,
+      "success_rate": 1.0,
+      "patch_failures": 0,
+      "timeouts": 0,
+      "harness_failures": 0,
+      "false_completions": 0,
+      "retries": 0,
+      "median_success_wall_ms": 1543.5,
+      "min_success_wall_ms": 1391,
+      "max_success_wall_ms": 1910,
+      "total_wall_ms": 95523,
+      "total_cost_usd": null,
+      "cost_per_verified_fix_usd": null
+    }
+  ],
+  "campaign_noise": [
+    {
+      "candidate": "nexum",
+      "campaigns": [
+        "campaign-1",
+        "campaign-2"
+      ],
+      "success_rate_abs_delta": 0.0,
+      "median_success_wall_ratio": 1.009765625,
+      "terminal_outcomes_identical": true
+    }
+  ],
+  "notes": [
+    "Anonymized documentation example copied from a real local deterministic run (60 attempts, 2 campaigns).",
+    "Local deterministic mode: tokens are synthetic (mock_synthetic); cost is unknown (null), never zero."
+  ]
+}

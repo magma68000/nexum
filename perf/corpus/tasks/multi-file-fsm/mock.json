@@ -1,0 +1,25 @@
+[
+    {
+        "calls":  [
+                      {
+                          "args":  {
+                                       "path":  "src/machine.rs",
+                                       "op":  "write",
+                                       "content":  "use crate::State;\n\n#[derive(Debug, Default)]\npub struct Machine {\n    state: State,\n}\n\nimpl Machine {\n    pub fn new() -\u003e Self {\n        Self::default()\n    }\n\n    pub fn state(\u0026self) -\u003e State {\n        self.state\n    }\n\n    pub fn step(\u0026mut self, event: \u0026str) -\u003e State {\n        self.state = match (self.state, event) {\n            (State::Idle, \"start\") =\u003e State::Running,\n            (State::Running, \"finish\") =\u003e State::Done,\n            (State::Running, \"reset\") =\u003e State::Idle,\n            (State::Done, _) =\u003e State::Done,\n            (state, _) =\u003e state,\n        };\n        self.state\n    }\n}\n"
+                                   },
+                          "name":  "fs"
+                      },
+                      {
+                          "args":  {
+                                       "path":  "src/state.rs",
+                                       "op":  "write",
+                                       "content":  "#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]\npub enum State {\n    #[default]\n    Idle,\n    Running,\n    Done,\n}\n\nimpl State {\n    pub fn is_terminal(self) -\u003e bool {\n        matches!(self, Self::Done)\n    }\n}\n"
+                                   },
+                          "name":  "fs"
+                      }
+                  ]
+    },
+    {
+        "text":  "Applied the reference fix."
+    }
+]

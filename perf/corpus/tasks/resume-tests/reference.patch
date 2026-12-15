@@ -1,0 +1,20 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 0261c6b..115c21c 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,4 +1,13 @@
+ pub fn parse_duration_ms(input: &str) -> Option<u64> {
+-    let seconds: u64 = input.strip_suffix('s')?.parse().ok()?;
+-    Some(seconds * 1000)
++    let (number, multiplier) = if let Some(value) = input.strip_suffix('s') {
++        (value, 1_000u64)
++    } else if let Some(value) = input.strip_suffix('m') {
++        (value, 60_000u64)
++    } else if let Some(value) = input.strip_suffix('h') {
++        (value, 3_600_000u64)
++    } else {
++        return None;
++    };
++    let amount: u64 = number.parse().ok()?;
++    amount.checked_mul(multiplier)
+ }
