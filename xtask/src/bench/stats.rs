@@ -1,11 +1,11 @@
-//! Statistiques de bench : médiane, percentiles (nearest-rank), IQR, Tukey.
+//! Bench statistics: median, percentiles (nearest-rank), IQR, Tukey.
 //!
-//! La médiane est la statistique primaire du gate (robuste aux outiers) ;
-//! les outiers sont signalés (bornes de Tukey), jamais supprimés —
-//! supprimer des échantillons masquerait une régression réelle.
+//! The median is the primary gate statistic (robust to outliers);
+//! outliers are reported (Tukey bounds), never removed —
+//! dropping samples would mask a real regression.
 
-/// Percentile nearest-rank sur un échantillon **trié** :
-/// `p50 de [1..=9] = 5`, `p95 de [1..=100] = 95`.
+/// Nearest-rank percentile on a **sorted** sample:
+/// `p50 of [1..=9] = 5`, `p95 of [1..=100] = 95`.
 #[must_use]
 pub fn percentile(sorted: &[f64], p: f64) -> Option<f64> {
     if sorted.is_empty() {
@@ -16,7 +16,7 @@ pub fn percentile(sorted: &[f64], p: f64) -> Option<f64> {
     Some(sorted[idx])
 }
 
-/// Médiane sur un échantillon **trié**.
+/// Median on a **sorted** sample.
 #[must_use]
 pub fn median(sorted: &[f64]) -> Option<f64> {
     let n = sorted.len();
@@ -30,7 +30,7 @@ pub fn median(sorted: &[f64]) -> Option<f64> {
     }
 }
 
-/// Écart interquartile (Q3 − Q1) sur un échantillon **trié**.
+/// Interquartile range (Q3 − Q1) on a **sorted** sample.
 #[must_use]
 pub fn iqr(sorted: &[f64]) -> Option<f64> {
     let q1 = percentile(sorted, 25.0)?;
@@ -38,9 +38,9 @@ pub fn iqr(sorted: &[f64]) -> Option<f64> {
     Some(q3 - q1)
 }
 
-/// Outliers de Tukey sur un échantillon **trié** : valeurs strictement hors
-/// de `[Q1 − 1.5·IQR, Q3 + 1.5·IQR]`. Signalés dans le rapport, conservés
-/// dans les statistiques.
+/// Tukey outliers on a **sorted** sample: values strictly outside
+/// `[Q1 − 1.5·IQR, Q3 + 1.5·IQR]`. Reported in the report, kept
+/// in the statistics.
 #[must_use]
 pub fn tukey_outliers(sorted: &[f64]) -> Vec<f64> {
     let Some(q1) = percentile(sorted, 25.0) else {
@@ -83,16 +83,13 @@ mod tests {
     #[test]
     fn iqr_and_tukey() {
         let v: Vec<f64> = (1..=10).map(f64::from).collect();
-        // Q1 = nearest-rank p25 de 10 éléments = 3 ; Q3 = p75 = 8 ; IQR = 5.
+        // Q1 = nearest-rank p25 of 10 elements = 3; Q3 = p75 = 8; IQR = 5.
         assert_eq!(iqr(&v), Some(5.0));
-        assert!(
-            tukey_outliers(&v).is_empty(),
-            "1..=10 n'a pas d'outier Tukey"
-        );
+        assert!(tukey_outliers(&v).is_empty(), "1..=10 has no Tukey outlier");
         let with_outlier: Vec<f64> = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 100.0]
             .into_iter()
             .collect();
         let o = tukey_outliers(&with_outlier);
-        assert_eq!(o, vec![100.0], "un seul outier attendu");
+        assert_eq!(o, vec![100.0], "exactly one outlier expected");
     }
 }

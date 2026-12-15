@@ -1,8 +1,8 @@
-//! Garde-fous CLI du bench (mission Performance V1).
+//! Bench CLI guardrails (Performance V1 mission).
 //!
-//! Ces tests vérifient les refus qui protègent la baseline de référence,
-//! sans jamais la réécrire : `--update` en CI et `--update --smoke` doivent
-//! échouer avant toute mesure.
+//! These tests verify the refusals that protect the reference baseline,
+//! without ever rewriting it: `--update` in CI and `--update --smoke` must
+//! fail before any measurement.
 
 #![allow(unused_crate_dependencies)]
 
@@ -12,7 +12,7 @@ use std::process::Command;
 fn workspace() -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .expect("racine du workspace")
+        .expect("workspace root")
         .to_path_buf()
 }
 
@@ -24,12 +24,12 @@ fn update_in_ci_is_refused_without_touching_baseline() {
         .args(["bench", "--update"])
         .env("CI", "1")
         .output()
-        .expect("lance xtask bench --update");
+        .expect("run xtask bench --update");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(2), "stderr : {stderr}");
-    assert!(stderr.contains("refusé en CI"), "stderr : {stderr}");
+    assert_eq!(out.status.code(), Some(2), "stderr: {stderr}");
+    assert!(stderr.contains("refused in CI"), "stderr: {stderr}");
     let after = std::fs::read(&baseline).ok();
-    assert_eq!(before, after, "la baseline ne doit pas être modifiée");
+    assert_eq!(before, after, "the baseline must not be modified");
 }
 
 #[test]
@@ -37,11 +37,11 @@ fn update_smoke_is_refused() {
     let out = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(["bench", "--update", "--smoke"])
         .output()
-        .expect("lance xtask bench --update --smoke");
+        .expect("run xtask bench --update --smoke");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(2), "stderr : {stderr}");
+    assert_eq!(out.status.code(), Some(2), "stderr: {stderr}");
     assert!(
-        stderr.contains("incompatible avec --smoke"),
-        "stderr : {stderr}"
+        stderr.contains("incompatible with --smoke"),
+        "stderr: {stderr}"
     );
 }

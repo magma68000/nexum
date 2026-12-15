@@ -1,13 +1,13 @@
-//! Baseline v2 : mesures réelles + métadonnées d'environnement (NX-077).
+//! Baseline v2: real measurements + environment metadata (NX-077).
 //!
-//! Le fichier v1 commité (`"benchmarks": {}`) était un placeholder : le gate
-//! validait le format JSON, jamais les performances. Règles de migration :
-//! - v1 vide ⇒ « aucune baseline » (équivalent fichier absent) ;
-//! - v1 non vide ⇒ « non migrable, régénérer » (le schéma v1 n'a ni
-//!   statistiques ni environnement : rien de comparable).
+//! The committed v1 file (`"benchmarks": {}`) was a placeholder: the gate
+//! validated the JSON format, never performance. Migration rules:
+//! - empty v1 ⇒ "no baseline" (equivalent to a missing file);
+//! - non-empty v1 ⇒ "non-migratable, regenerate" (the v1 schema has neither
+//!   statistics nor environment: nothing comparable).
 //!
-//! Le gate ne passe jamais « en créant » une baseline : `--update` est
-//! l'unique voie d'écriture, et il est refusé en CI.
+//! The gate never passes by "creating" a baseline: `--update` is
+//! the only write path, and it is refused in CI.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -19,16 +19,16 @@ pub struct Baseline {
     pub generated_at: String,
     #[serde(default)]
     pub git_commit: String,
-    /// Protocole statistique de référence (warmup, itérations, runs, seuils).
+    /// Statistical reference protocol (warmup, iterations, runs, thresholds).
     #[serde(default)]
     pub protocol: serde_json::Value,
-    /// Par environnement `{os}-{arch}-{profile}`.
+    /// Per environment `{os}-{arch}-{profile}`.
     pub environments: BTreeMap<String, EnvBaseline>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct EnvBaseline {
-    /// Métadonnées d'environnement au moment de la mesure.
+    /// Environment metadata at measurement time.
     pub env: serde_json::Value,
     pub benchmarks: BTreeMap<String, BenchEntry>,
 }
@@ -41,45 +41,45 @@ pub struct BenchEntry {
     pub min: f64,
     pub max: f64,
     pub iterations: u32,
-    /// Médianes brutes par run de référence (traçabilité, `--update` = 3 runs).
+    /// Raw per-reference-run medians (traceability, `--update` = 3 runs).
     pub runs: Vec<f64>,
 }
 
-/// Erreurs de chargement — distinguées pour des messages d'action clairs.
+/// Load errors — distinguished for clear actionable messages.
 #[derive(Debug)]
 pub enum LoadError {
-    /// Fichier absent.
+    /// Missing file.
     Missing,
-    /// Baseline v1 vide : équivalent « aucune baseline ».
+    /// Empty v1 baseline: equivalent to "no baseline".
     LegacyEmpty,
-    /// Baseline v1 non vide : non migrable (à régénérer en v2).
+    /// Non-empty v1 baseline: non-migratable (must be regenerated in v2).
     LegacyNonEmpty,
-    /// JSON invalide, version inconnue, champ requis manquant.
+    /// Invalid JSON, unknown version, missing required field.
     Invalid(String),
 }
 
 impl std::fmt::Display for LoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Missing => write!(f, "baseline absente"),
+            Self::Missing => write!(f, "baseline missing"),
             Self::LegacyEmpty => {
                 write!(
                     f,
-                    "baseline v1 vide (placeholder historique — aucune mesure)"
+                    "empty v1 baseline (historic placeholder — no measurements)"
                 )
             }
             Self::LegacyNonEmpty => {
                 write!(
                     f,
-                    "baseline v1 non migrable (sans statistiques/environnement) — régénérer avec `xtask bench --update`"
+                    "non-migratable v1 baseline (no statistics/environment) — regenerate with `xtask bench --update`"
                 )
             }
-            Self::Invalid(reason) => write!(f, "baseline invalide : {reason}"),
+            Self::Invalid(reason) => write!(f, "invalid baseline: {reason}"),
         }
     }
 }
 
-/// Charge et valide la baseline. Ne crée jamais de fichier.
+/// Loads and validates the baseline. Never creates a file.
 pub fn load(path: &Path) -> Result<Baseline, LoadError> {
     let text = std::fs::read_to_string(path).map_err(|_| LoadError::Missing)?;
     let value: serde_json::Value =
@@ -100,26 +100,24 @@ pub fn load(path: &Path) -> Result<Baseline, LoadError> {
             let b: Baseline =
                 serde_json::from_value(value).map_err(|e| LoadError::Invalid(e.to_string()))?;
             if b.environments.is_empty() {
-                return Err(LoadError::Invalid(
-                    "aucun environnement enregistré".to_owned(),
-                ));
+                return Err(LoadError::Invalid("no environment recorded".to_owned()));
             }
             Ok(b)
         }
-        Some(n) => Err(LoadError::Invalid(format!("version inconnue : {n}"))),
-        None => Err(LoadError::Invalid("champ `version` manquant".to_owned())),
+        Some(n) => Err(LoadError::Invalid(format!("unknown version: {n}"))),
+        None => Err(LoadError::Invalid("missing `version` field".to_owned())),
     }
 }
 
 impl Baseline {
-    /// Met à jour l'environnement `key` sans toucher aux autres environnements
-    /// (préserve les baselines des environnements déjà enregistrés).
+    /// Updates environment `key` without touching other environments
+    /// (preserves baselines of already-registered environments).
     pub fn upsert_environment(&mut self, key: String, env: EnvBaseline) {
         self.environments.insert(key, env);
     }
 }
 
-/// Écrit la baseline (JSON lisible, clé triées par `BTreeMap`).
+/// Writes the baseline (readable JSON, keys sorted by `BTreeMap`).
 pub fn save(path: &Path, baseline: &Baseline) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -179,8 +177,8 @@ mod tests {
     fn roundtrip_v2() {
         let p = tmp("roundtrip");
         let _ = std::fs::remove_file(&p);
-        save(&p, &v2()).expect("écriture");
-        let b = load(&p).expect("lecture");
+        save(&p, &v2()).expect("write");
+        let b = load(&p).expect("read");
         assert_eq!(b.version, 2);
         let e = &b.environments["windows-x86_64-release"];
         assert_eq!(e.benchmarks["turn_simple"].median, 12.0);
@@ -193,10 +191,10 @@ mod tests {
         let _ = std::fs::remove_file(&p);
         assert!(matches!(load(&p), Err(LoadError::Missing)));
 
-        std::fs::write(&p, r#"{"version":1,"benchmarks":{}}"#).expect("écriture v1 vide");
+        std::fs::write(&p, r#"{"version":1,"benchmarks":{}}"#).expect("write empty v1");
         assert!(matches!(load(&p), Err(LoadError::LegacyEmpty)));
 
-        std::fs::write(&p, r#"{"version":1,"benchmarks":{"a":1}}"#).expect("écriture v1");
+        std::fs::write(&p, r#"{"version":1,"benchmarks":{"a":1}}"#).expect("write v1");
         assert!(matches!(load(&p), Err(LoadError::LegacyNonEmpty)));
         let _ = std::fs::remove_file(&p);
     }
@@ -229,11 +227,11 @@ mod tests {
     #[test]
     fn invalid_json_and_unknown_version() {
         let p = tmp("invalid");
-        std::fs::write(&p, "pas du json").expect("écriture");
+        std::fs::write(&p, "not json").expect("write");
         assert!(matches!(load(&p), Err(LoadError::Invalid(_))));
-        std::fs::write(&p, r#"{"version":3,"environments":{}}"#).expect("écriture");
+        std::fs::write(&p, r#"{"version":3,"environments":{}}"#).expect("write");
         assert!(matches!(load(&p), Err(LoadError::Invalid(_))));
-        std::fs::write(&p, r#"{"environments":{}}"#).expect("écriture");
+        std::fs::write(&p, r#"{"environments":{}}"#).expect("write");
         assert!(matches!(load(&p), Err(LoadError::Invalid(_))));
         let _ = std::fs::remove_file(&p);
     }

@@ -1,28 +1,28 @@
-//! Logique du gate de régression : seuils par classe + double garde IQR.
+//! Regression gate logic: per-class thresholds + double IQR guard.
 //!
-//! Le ±5 % documentaire unique (dérive doc/code identifiée par l'audit) est
-//! remplacé par des seuils par classe de scénario, adaptés à la variabilité
-//! de chaque mécanisme de mesure :
-//! - `in_process` (crates liées, déterministe) : ×1.10 ;
-//! - `process` (spawn du binaire, Defender/page cache) : ×1.25 ;
-//! - `pty` (ConPTY/ptmx, OS) : ×1.50.
+//! The single documentary ±5 % (doc/code drift identified by the audit) is
+//! replaced by per-scenario-class thresholds adapted to the variability of
+//! each measurement mechanism:
+//! - `in_process` (linked crates, deterministic): ×1.10;
+//! - `process` (binary spawn, Defender/page cache): ×1.25;
+//! - `pty` (ConPTY/ptmx, OS): ×1.50.
 //!
-//! Les scénarios dont la variabilité inter-run mesurée dépasse le seuil de
-//! classe reçoivent une surcharge explicite ([`SCENARIO_THRESHOLD_OVERRIDES`])
-//! plutôt qu'un relèvement global de la classe.
+//! Scenarios whose measured inter-run variability exceeds the class threshold
+//! receive an explicit override ([`SCENARIO_THRESHOLD_OVERRIDES`]) rather than
+//! a global class increase.
 //!
-//! Double garde : régression seulement si Δ > seuil **et** Δ >
-//! `max(2·IQR_baseline, 1 %·baseline)` — une baseline elle-même bruitée ne
-//! déclenche pas, une baseline stable détecte au-delà du bruit minimal.
+//! Double guard: a regression is declared only if Δ > threshold **and** Δ >
+//! `max(2·IQR_baseline, 1 %·baseline)` — a noisy baseline does not trigger,
+//! a stable baseline detects beyond the minimal noise floor.
 
-/// Classe de scénario (détermine le seuil de régression).
+/// Scenario class (determines the regression threshold).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BenchClass {
-    /// Scénario in-process (xtask lie les crates du workspace).
+    /// In-process scenario (xtask links the workspace crates).
     InProcess,
-    /// Scénario par spawn du binaire `nexum`.
+    /// Scenario spawning the `nexum` binary.
     Process,
-    /// Scénario PTY (coût OS dominant, plus bruité).
+    /// PTY scenario (OS cost dominant, noisier).
     Pty,
 }
 
@@ -44,23 +44,22 @@ pub struct Thresholds {
     pub pty: f64,
 }
 
-/// Seuils par défaut, calibrés sur la campagne de variabilité Windows V1
-/// (voir docs/performance/PERFORMANCE_GATES.md).
+/// Default thresholds, calibrated on the Windows V1 variability campaign
+/// (see docs/performance/PERFORMANCE_GATES.md).
 pub const DEFAULT_THRESHOLDS: Thresholds = Thresholds {
     in_process: 1.10,
     process: 1.25,
     pty: 1.50,
 };
 
-/// Surcharges de seuil par scénario, calibrées sur la variabilité inter-run
-/// observée (3 runs de référence + 3 runs de contrôle) :
-/// - `repo_map` : scan disque de 200 fichiers, dérive inter-run jusqu'à
-///   +18,7 % ;
-/// - `redact_1mb` : mesure ~1,7 ms, dérive inter-run jusqu'à +21,9 %
-///   (fréquence CPU / ordonnanceur).
+/// Per-scenario threshold overrides, calibrated on the observed inter-run
+/// variability (3 reference runs + 3 control runs):
+/// - `repo_map`: 200-file disk scan, inter-run drift up to +18.7 %;
+/// - `redact_1mb`: measurement ~1.7 ms, inter-run drift up to +21.9 %
+///   (CPU frequency / scheduler).
 ///
-/// Le seuil de classe reste le défaut : ces surcharges ne s'appliquent
-/// qu'aux scénarios nommés.
+/// The class threshold remains the default: these overrides apply only to
+/// the named scenarios.
 pub const SCENARIO_THRESHOLD_OVERRIDES: &[(&str, f64)] =
     &[("repo_map", 1.35), ("redact_1mb", 1.35)];
 
@@ -74,8 +73,8 @@ impl Thresholds {
         }
     }
 
-    /// Seuil effectif d'un scénario : surcharge nominative si définie, sinon
-    /// seuil de sa classe.
+    /// Effective threshold for a scenario: named override if defined, otherwise
+    /// the scenario's class threshold.
     #[must_use]
     pub fn for_scenario(&self, class: BenchClass, name: &str) -> f64 {
         SCENARIO_THRESHOLD_OVERRIDES
@@ -89,8 +88,8 @@ impl Thresholds {
 pub enum Verdict {
     Pass,
     Regression,
-    /// Aucune baseline pour l'environnement courant (le callant décide :
-    /// échec si `NEXUM_BENCH_REQUIRE_BASELINE=1`, sinon skip explicite).
+    /// No baseline for the current environment (the caller decides:
+    /// failure if `NEXUM_BENCH_REQUIRE_BASELINE=1`, otherwise explicit skip).
     NoBaseline,
 }
 
@@ -102,9 +101,9 @@ pub struct Decision {
     pub delta_pct: Option<f64>,
 }
 
-/// Décide la régression pour un benchmark.
+/// Decides the regression for a benchmark.
 ///
-/// `base` = `(médiane baseline, IQR baseline)` ; `None` ⇒ `NoBaseline`.
+/// `base` = `(baseline median, baseline IQR)`; `None` ⇒ `NoBaseline`.
 #[must_use]
 pub fn decide(
     class: BenchClass,
@@ -154,7 +153,7 @@ mod tests {
 
     #[test]
     fn stable_within_threshold_passes() {
-        // baseline 100 ± 0 ; mesure 104 < 110 → passe.
+        // baseline 100 ± 0; measurement 104 < 110 → passes.
         let d = decide(
             BenchClass::InProcess,
             "turn_simple",
@@ -163,7 +162,7 @@ mod tests {
             &t(),
         );
         assert_eq!(d.verdict, Verdict::Pass);
-        // mesure 95 → passe (gain).
+        // measurement 95 → passes (improvement).
         let d = decide(
             BenchClass::InProcess,
             "turn_simple",
@@ -177,7 +176,7 @@ mod tests {
 
     #[test]
     fn regression_beyond_threshold_fails() {
-        // baseline stable 100 ; mesure 110 > 110 ? non : 110 n'est pas > 110.
+        // stable baseline 100; measurement 110 > 110? no: 110 is not > 110.
         let d = decide(
             BenchClass::InProcess,
             "turn_simple",
@@ -188,9 +187,9 @@ mod tests {
         assert_eq!(
             d.verdict,
             Verdict::Pass,
-            "110 = exactement le seuil : passe"
+            "110 = exactly the threshold: passes"
         );
-        // 111 → Δ 11 % > 10 % et > max(0, 1) → régression.
+        // 111 → Δ 11 % > 10 % and > max(0, 1) → regression.
         let d = decide(
             BenchClass::InProcess,
             "turn_simple",
@@ -203,8 +202,8 @@ mod tests {
 
     #[test]
     fn noisy_baseline_guard() {
-        // baseline 100, IQR 20 (bruitée) : mesure 125 → Δ 25 % > seuil 10 %
-        // mais Δ 25 < max(2·20, 1) = 40 → pas de régression (bruit).
+        // baseline 100, IQR 20 (noisy): measurement 125 → Δ 25 % > threshold 10 %
+        // but Δ 25 < max(2·20, 1) = 40 → not a regression (noise).
         let d = decide(
             BenchClass::InProcess,
             "turn_simple",
@@ -213,7 +212,7 @@ mod tests {
             &t(),
         );
         assert_eq!(d.verdict, Verdict::Pass);
-        // mesure 150 → Δ 50 > 40 → régression malgré le bruit.
+        // measurement 150 → Δ 50 > 40 → regression despite noise.
         let d = decide(
             BenchClass::InProcess,
             "turn_simple",
@@ -226,7 +225,7 @@ mod tests {
 
     #[test]
     fn thresholds_by_class() {
-        // même Δ, classes différentes : pty passe où in_process échoue.
+        // same Δ, different classes: pty passes where in_process fails.
         let d = decide(
             BenchClass::InProcess,
             "turn_simple",
@@ -247,8 +246,8 @@ mod tests {
 
     #[test]
     fn scenario_overrides_apply_only_to_named_scenarios() {
-        // 120 % de la baseline : échoue en in_process par défaut, passe sur
-        // les scénarios bruyants surchargés à ×1.35.
+        // 120 % of baseline: fails in_process by default, passes on
+        // noisy scenarios overridden to ×1.35.
         assert_eq!(
             decide(
                 BenchClass::InProcess,
@@ -271,7 +270,7 @@ mod tests {
             .verdict,
             Verdict::Pass
         );
-        // Au-delà de la surcharge, la régression reste détectée.
+        // Beyond the override, the regression is still detected.
         assert_eq!(
             decide(
                 BenchClass::InProcess,

@@ -1,18 +1,18 @@
-//! Harness de mesure : setup hors chrono, warmup + N itérations, stats, CPU/RSS.
+//! Measurement harness: setup outside the timer, warmup + N iterations, stats, CPU/RSS.
 //!
-//! - **Seule l'opération cible est chronométrée** : `setup(i)` (création du
-//!   store, pré-remplissage d'historique, écriture de fixtures…) s'exécute
-//!   avant le `Instant::now()` et n'entre pas dans la mesure ;
-//! - La médiane est la statistique primaire (robuste aux outiers) ;
-//! - Le warmup (page cache, migrations store, pools) est jeté ;
-//! - CPU : pourcentage moyen sur le batch via deux échantillons `sysinfo`
-//!   séparés d'au moins `MINIMUM_CPU_UPDATE_INTERVAL` (sous ce seuil la
-//!   métrique est `None` — jamais une valeur inventée) ;
-//! - RSS : début / pic / fin du processus xtask (échantillons pris **hors**
-//!   du chrono). Pour les scénarios `process`, le RSS du processus enfant
-//!   n'est pas capturé (limite documentée dans PERFORMANCE_BASELINE.md).
-//! - Allocations : non instrumentées (l'allocateur global exigerait `unsafe`,
-//!   interdit par les lints du workspace) — limite documentée.
+//! - **Only the target operation is timed**: `setup(i)` (store creation,
+//!   history prefill, fixture writing, etc.) runs before `Instant::now()`
+//!   and is not included in the measurement;
+//! - The median is the primary statistic (robust to outliers);
+//! - Warmup (page cache, store migrations, pools) is discarded;
+//! - CPU: average percentage over the batch via two `sysinfo` samples
+//!   at least `MINIMUM_CPU_UPDATE_INTERVAL` apart (below that threshold the
+//!   metric is `None` — never a fabricated value);
+//! - RSS: start / peak / end of the xtask process (samples taken **outside**
+//!   the timer). For `process` scenarios, the child process RSS is not
+//!   captured (limitation documented in PERFORMANCE_BASELINE.md).
+//! - Allocations: not instrumented (the global allocator would require `unsafe`,
+//!   forbidden by the workspace lints) — documented limitation.
 
 use std::future::Future;
 use std::time::Instant;
@@ -23,16 +23,16 @@ use crate::bench::stats;
 
 #[derive(Debug)]
 pub struct Measurement {
-    /// Échantillons en ms, triés croissant (warmup retiré).
+    /// Samples in ms, sorted ascending (warmup removed).
     pub values: Vec<f64>,
-    /// Utilisation CPU moyenne du batch, en % (`None` si le batch est plus
-    /// court que l'intervalle minimal de `sysinfo`).
+    /// Average CPU usage of the batch, in % (`None` if the batch is shorter
+    /// than `sysinfo`'s minimum interval).
     pub cpu_pct: Option<f64>,
-    /// Working set du processus xtask au début du batch, en Mio.
+    /// Working set of the xtask process at the start of the batch, in MiB.
     pub rss_start_mb: Option<f64>,
-    /// Working set du processus xtask à la fin du batch, en Mio.
+    /// Working set of the xtask process at the end of the batch, in MiB.
     pub rss_end_mb: Option<f64>,
-    /// Pic du working set observé entre les itérations, en Mio.
+    /// Peak working set observed between iterations, in MiB.
     pub rss_peak_mb: Option<f64>,
 }
 
@@ -64,10 +64,10 @@ fn mem_mb(sys: &System, pid: Pid) -> Option<f64> {
         .map(|p| p.memory() as f64 / (1024.0 * 1024.0))
 }
 
-/// Mesure `iters` itérations de `run` après `warmup` itérations jetées.
+/// Measures `iters` iterations of `run` after `warmup` discarded iterations.
 ///
-/// `setup(i)` prépare un état neuf **hors chrono** ; `run(i, état)` est
-/// l'opération mesurée. Le numéro d'itération permet des chemins/ids uniques.
+/// `setup(i)` prepares a fresh state **outside the timer**; `run(i, state)` is
+/// the measured operation. The iteration number allows unique paths/ids.
 pub async fn measure<S, SetupFut, RunFut>(
     warmup: u32,
     iters: u32,
@@ -80,7 +80,7 @@ where
 {
     let pid = sysinfo::get_current_pid().unwrap_or(Pid::from(0));
     let mut sys = System::new();
-    // Échantillon initial (base du delta CPU + RSS de départ).
+    // Initial sample (basis for the CPU delta + starting RSS).
     refresh_cpu_mem(&mut sys, pid);
     let cpu_window_start = Instant::now();
     let rss_start_mb = mem_mb(&sys, pid);
@@ -96,7 +96,7 @@ where
         if i >= warmup {
             values.push(elapsed_ms);
         }
-        // Échantillon mémoire hors chrono (n'affecte pas la latence mesurée).
+        // Memory sample outside the timer (does not affect measured latency).
         refresh_mem(&mut sys, pid);
         if let Some(mb) = mem_mb(&sys, pid) {
             rss_peak_mb = Some(rss_peak_mb.map_or(mb, |peak| peak.max(mb)));
@@ -152,16 +152,12 @@ mod tests {
             },
         )
         .await
-        .expect("mesure");
-        assert_eq!(
-            m.values.len(),
-            3,
-            "seules les itérations hors warmup comptent"
-        );
-        assert_eq!(calls.load(Ordering::SeqCst), 4, "1 warmup + 3 itérations");
+        .expect("measurement");
+        assert_eq!(m.values.len(), 3, "only iterations outside warmup count");
+        assert_eq!(calls.load(Ordering::SeqCst), 4, "1 warmup + 3 iterations");
         assert!(
             m.values.iter().all(|v| *v < 20.0),
-            "le setup (20 ms) ne doit pas être chronométré : {:?}",
+            "setup (20 ms) must not be timed: {:?}",
             m.values
         );
     }

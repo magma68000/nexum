@@ -1,24 +1,24 @@
-//! Gate de bench (NX-077) — mission Performance V1.
+//! Bench gate (NX-077) — Performance V1 mission.
 //!
 //! `cargo run --release -p xtask -- bench [--update] [--smoke] [--list]`
 //!
-//! Codes de sortie :
-//! - `0` = passe (ou skip explicite et signalé) ;
-//! - `1` = régression détectée, scénario en échec, baseline incomplète
-//!   (scénario sans référence dans l'environnement courant), ou baseline
-//!   requise absente (`NEXUM_BENCH_REQUIRE_BASELINE=1` en CI) ;
-//! - `2` = erreur de configuration (baseline invalide, `--update` en CI ou
-//!   combiné à `--smoke`, 0 scénario).
+//! Exit codes:
+//! - `0` = pass (or explicit, reported skip);
+//! - `1` = regression detected, scenario failure, incomplete baseline
+//!   (scenario without a reference in the current environment), or required
+//!   baseline missing (`NEXUM_BENCH_REQUIRE_BASELINE=1` in CI);
+//! - `2` = configuration error (invalid baseline, `--update` in CI or
+//!   combined with `--smoke`, 0 scenarios).
 //!
-//! Le gate ne passe jamais silencieusement : sans baseline pour
-//! l'environnement courant, la mesure est réalisée, le rapport écrit et un
-//! message explicite est affiché (skip bruyant, jamais un vert muet). Le
-//! rapport `target/bench/report.json` est écrit à chaque exécution.
+//! The gate never passes silently: without a baseline for the current
+//! environment, measurement is performed, the report is written and an
+//! explicit message is displayed (loud skip, never a silent green).
+//! The `target/bench/report.json` report is written on every run.
 //!
-//! `--update` est l'unique voie d'écriture de la baseline : refusé en CI,
-//! incompatible avec `--smoke`, et refuse d'écraser une baseline invalide ou
-//! non migrable (aucune réinitialisation silencieuse). Les autres
-//! environnements de la baseline existante sont préservés.
+//! `--update` is the only baseline write path: refused in CI,
+//! incompatible with `--smoke`, and refuses to overwrite an invalid or
+//! non-migratable baseline (no silent reset). The other environments of the
+//! existing baseline are preserved.
 
 mod baseline;
 mod envinfo;
@@ -38,15 +38,15 @@ use gate::{BenchClass, DEFAULT_THRESHOLDS, Verdict};
 use report::ScenarioReport;
 use serde_json::json;
 
-/// Warmup (itérations jetées) des scénarios in-process.
+/// Warmup (discarded iterations) for in-process scenarios.
 const WARMUP_IN_PROCESS: u32 = 3;
-/// Warmup des scénarios process/pty (coût dominant : l'OS/processus).
+/// Warmup for process/pty scenarios (dominant cost: OS/process).
 const WARMUP_OTHER: u32 = 1;
-/// Itérations mesurées des scénarios in-process.
+/// Measured iterations for in-process scenarios.
 const ITERS_IN_PROCESS: u32 = 21;
-/// Itérations mesurées des scénarios process/pty.
+/// Measured iterations for process/pty scenarios.
 const ITERS_OTHER: u32 = 11;
-/// Nombre de runs agrégés par `--update` (échantillons poolés).
+/// Number of runs aggregated by `--update` (pooled samples).
 const UPDATE_RUNS: u32 = 3;
 
 fn protocol_for(class: BenchClass) -> (u32, u32) {
@@ -69,7 +69,7 @@ fn protocol_json() -> serde_json::Value {
             "pty": ITERS_OTHER,
         },
         "runs": UPDATE_RUNS,
-        "stat": "median (échantillons poolés sur les runs de référence)",
+        "stat": "median (samples pooled across reference runs)",
         "percentiles": "nearest-rank",
         "thresholds": {
             "in_process": DEFAULT_THRESHOLDS.in_process,
@@ -83,21 +83,21 @@ fn protocol_json() -> serde_json::Value {
     })
 }
 
-/// Racine du workspace (parent du répertoire de ce crate).
+/// Workspace root (parent of this crate's directory).
 fn workspace_root() -> Option<PathBuf> {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .map(Path::to_path_buf)
 }
 
-/// Répertoire `target` effectif (respecte `CARGO_TARGET_DIR`).
+/// Effective `target` directory (respects `CARGO_TARGET_DIR`).
 fn target_dir(root: &Path) -> PathBuf {
     std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join("target"))
 }
 
-/// Binaire `nexum` préconstruit (scénarios `process`).
+/// Prebuilt `nexum` binary (`process` scenarios).
 fn find_nexum_bin(root: &Path, profile: &str) -> Option<PathBuf> {
     let bin = target_dir(root)
         .join(profile)
@@ -118,22 +118,21 @@ fn git_commit(root: &Path) -> String {
 
 fn print_list() {
     println!(
-        "scénarios de bench — in_process : warmup {WARMUP_IN_PROCESS} + {ITERS_IN_PROCESS} itérations ; \
-         process/pty : warmup {WARMUP_OTHER} + {ITERS_OTHER} itérations ; --update : {UPDATE_RUNS} runs"
+        "bench scenarios — in_process: warmup {WARMUP_IN_PROCESS} + {ITERS_IN_PROCESS} iterations; \
+         process/pty: warmup {WARMUP_OTHER} + {ITERS_OTHER} iterations; --update: {UPDATE_RUNS} runs"
     );
     for d in scenarios::SCENARIOS {
         println!(
             "  {:<15} {:<11} smoke={:<5} {}",
             d.name,
             d.class.label(),
-            if d.smoke { "oui" } else { "non" },
+            if d.smoke { "yes" } else { "no" },
             d.description
         );
     }
 }
 
-/// Nettoie le répertoire temporaire du bench en sortie de fonction (y
-/// compris sur erreur).
+/// Cleans the bench temporary directory on function exit (including errors).
 struct TempCleanup(PathBuf);
 
 impl Drop for TempCleanup {
@@ -149,7 +148,7 @@ pub fn run() -> ExitCode {
     let list = args.iter().any(|a| a == "--list");
 
     let Some(root) = workspace_root() else {
-        eprintln!("erreur : racine du workspace introuvable");
+        eprintln!("error: workspace root not found");
         return ExitCode::from(2);
     };
     let env = EnvInfo::detect();
@@ -161,12 +160,12 @@ pub fn run() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if update && is_ci {
-        eprintln!("erreur : --update refusé en CI (le gate ne réécrit jamais la baseline)");
+        eprintln!("error: --update is refused in CI (the gate never rewrites the baseline)");
         return ExitCode::from(2);
     }
     if update && smoke {
         eprintln!(
-            "erreur : --update incompatible avec --smoke (une baseline partielle écraserait la référence)"
+            "error: --update is incompatible with --smoke (a partial baseline would overwrite the reference)"
         );
         return ExitCode::from(2);
     }
@@ -177,7 +176,7 @@ pub fn run() -> ExitCode {
         .cloned()
         .collect();
     if defs.is_empty() {
-        eprintln!("erreur : 0 scénario — gate vide (NX-077)");
+        eprintln!("error: 0 scenarios — empty gate (NX-077)");
         return ExitCode::from(2);
     }
 
@@ -187,14 +186,14 @@ pub fn run() -> ExitCode {
     {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("erreur : runtime tokio : {e}");
+            eprintln!("error: tokio runtime: {e}");
             return ExitCode::from(2);
         }
     };
     rt.block_on(run_inner(&root, &env, &defs, update, smoke, is_ci, require))
 }
 
-/// Un scénario mesuré (avant décision) : statistiques poolées sur les runs.
+/// A measured scenario (before decision): statistics pooled across runs.
 struct BenchResult {
     def: scenarios::ScenarioDef,
     median: f64,
@@ -211,7 +210,7 @@ struct BenchResult {
     rss_peak_mb: Option<f64>,
     runs: Vec<f64>,
     decision: gate::Decision,
-    /// Nombre d'itérations par run (pour la baseline).
+    /// Number of iterations per run (for the baseline).
     iterations: u32,
 }
 
@@ -229,7 +228,7 @@ async fn run_inner(
 
     let tmp = std::env::temp_dir().join(format!("nexum-bench-{}", std::process::id()));
     if let Err(e) = std::fs::create_dir_all(&tmp) {
-        eprintln!("erreur : répertoire temporaire {tmp:?} : {e}");
+        eprintln!("error: temporary directory {tmp:?}: {e}");
         return ExitCode::from(2);
     }
     let _cleanup = TempCleanup(tmp.clone());
@@ -241,7 +240,7 @@ async fn run_inner(
     let nexum_bin = find_nexum_bin(root, profile);
     if nexum_bin.is_none() && defs.iter().any(|d| d.class == BenchClass::Process) {
         eprintln!(
-            "note : binaire `nexum` absent dans {:?} — les scénarios `process` échoueront \
+            "note: `nexum` binary missing in {:?} — `process` scenarios will fail \
              (cargo build --release -p nexum-cli)",
             target_dir(root).join(profile)
         );
@@ -256,8 +255,8 @@ async fn run_inner(
                     LoadError::Missing | LoadError::LegacyEmpty => None,
                     _ => {
                         eprintln!(
-                            "erreur : {e} — --update refusé (une baseline invalide ou non migrable \
-                             n'est jamais réinitialisée silencieusement)"
+                            "error: {e} — --update refused (an invalid or non-migratable \
+                             baseline is never silently reset)"
                         );
                         return ExitCode::from(2);
                     }
@@ -266,18 +265,18 @@ async fn run_inner(
                 match e {
                     LoadError::Missing | LoadError::LegacyEmpty => {
                         eprintln!(
-                            "warning : {e} — mesure sans décision ; créer la baseline avec `xtask bench --update`"
+                            "warning: {e} — measurement without decision; create the baseline with `xtask bench --update`"
                         );
                         if is_ci {
                             eprintln!(
-                                "erreur : CI — la baseline commitée est requise (NX-077) ; le gate ne s'auto-passe plus"
+                                "error: CI — the committed baseline is required (NX-077); the gate no longer passes itself"
                             );
                             return ExitCode::from(1);
                         }
                         None
                     }
                     LoadError::LegacyNonEmpty | LoadError::Invalid(_) => {
-                        eprintln!("erreur : {e}");
+                        eprintln!("error: {e}");
                         return ExitCode::from(2);
                     }
                 }
@@ -296,9 +295,9 @@ async fn run_inner(
             .map(|b| b.environments.keys().cloned().collect())
             .unwrap_or_default();
         eprintln!(
-            "note : aucune baseline pour l'environnement {env_key} (présentes : {envs:?}) — \
-             mesures enregistrées, aucune décision de régression. Pour activer le gate sur cet \
-             environnement : générer une baseline (`xtask bench --update`) et la committer."
+            "note: no baseline for environment {env_key} (present: {envs:?}) — \
+             measurements recorded, no regression decision. To enable the gate on this \
+             environment: generate a baseline (`xtask bench --update`) and commit it."
         );
     }
 
@@ -333,14 +332,14 @@ async fn run_inner(
                     }
                 }
                 Err(e) => {
-                    execution_error = Some(format!("{} : {e}", def.name));
+                    execution_error = Some(format!("{}: {e}", def.name));
                     break;
                 }
             }
         }
         if all.is_empty() {
             if execution_error.is_none() {
-                execution_error = Some(format!("{} : aucun échantillon", def.name));
+                execution_error = Some(format!("{}: no samples", def.name));
             }
             continue;
         }
@@ -379,8 +378,8 @@ async fn run_inner(
         });
     }
 
-    // Scénarios sans référence alors qu'une baseline existe pour cet
-    // environnement : couverture incomplète (jamais un vert silencieux).
+    // Scenarios without a reference while a baseline exists for this
+    // environment: incomplete coverage (never a silent green).
     let coverage_gaps: Vec<String> = if env_base.is_some() {
         results
             .iter()
@@ -397,7 +396,7 @@ async fn run_inner(
         .map(str::to_owned)
         .collect();
 
-    // Rapport (écrit même en cas d'erreur : traçabilité).
+    // Report (written even on error: traceability).
     let reports: Vec<ScenarioReport> = results
         .iter()
         .map(|r| {
@@ -434,7 +433,7 @@ async fn run_inner(
         .filter(|r| r.decision.verdict == Verdict::Regression)
         .map(|r| {
             format!(
-                "{} : {:+.1} % (courant {:.1} ms / baseline {:.1} ms, seuil ×{})",
+                "{}: {:+.1} % (current {:.1} ms / baseline {:.1} ms, threshold ×{})",
                 r.def.name,
                 r.decision.delta_pct.unwrap_or(0.0),
                 r.decision.current,
@@ -443,8 +442,8 @@ async fn run_inner(
             )
         })
         .collect();
-    // `pass` n'est jamais vrai sans référence pour l'environnement courant :
-    // une mesure sans baseline est une observation, pas une validation.
+    // `pass` is never true without a reference for the current environment:
+    // a measurement without a baseline is an observation, not a validation.
     let summary = json!({
         "pass": regressions.is_empty()
             && coverage_gaps.is_empty()
@@ -468,17 +467,17 @@ async fn run_inner(
         &reports,
         summary,
     ) {
-        eprintln!("warning : rapport non écrit {report_path:?} : {e}");
+        eprintln!("warning: report not written {report_path:?}: {e}");
     }
 
     if let Some(e) = execution_error {
-        eprintln!("erreur : exécution de scénario : {e}");
-        eprintln!("       rapport : {report_path:?}");
+        eprintln!("error: scenario execution: {e}");
+        eprintln!("       report: {report_path:?}");
         return ExitCode::from(1);
     }
     if !missing_refs.is_empty() {
         eprintln!(
-            "erreur : scénarios non mesurés : {} — rapport incomplet, baseline non écrite",
+            "error: scenarios not measured: {} — incomplete report, baseline not written",
             missing_refs.join(", ")
         );
         return ExitCode::from(1);
@@ -518,12 +517,12 @@ async fn run_inner(
         bl.generated_at = report::now_utc();
         bl.git_commit = git_commit(root);
         if let Err(e) = baseline::save(&baseline_path, &bl) {
-            eprintln!("erreur : écriture de la baseline {baseline_path:?} : {e}");
+            eprintln!("error: writing baseline {baseline_path:?}: {e}");
             return ExitCode::from(2);
         }
         println!(
-            "bench : baseline v2 écrite {baseline_path:?} (env {env_key}, {} scénarios, \
-             environnements préservés : {}) — à committer après revue",
+            "bench: baseline v2 written {baseline_path:?} (env {env_key}, {} scenarios, \
+             preserved environments: {}) — commit after review",
             results.len(),
             bl.environments
                 .keys()
@@ -534,41 +533,39 @@ async fn run_inner(
         return ExitCode::SUCCESS;
     }
 
-    // Affichage final + code de sortie.
+    // Final display + exit code.
     if !regressions.is_empty() {
         eprintln!(
-            "bench : ÉCHEC — {} régression(s) : {}",
+            "bench: FAIL — {} regression(s): {}",
             regressions.len(),
             regressions.join(" | ")
         );
-        eprintln!("       rapport : {report_path:?}");
+        eprintln!("       report: {report_path:?}");
         return ExitCode::from(1);
     }
     if !coverage_gaps.is_empty() {
         eprintln!(
-            "bench : ÉCHEC — baseline incomplète pour {env_key} : {} scénario(s) sans référence : {}",
+            "bench: FAIL — incomplete baseline for {env_key}: {} scenario(s) without reference: {}",
             coverage_gaps.len(),
             coverage_gaps.join(", ")
         );
-        eprintln!("       régénérer la baseline avec `xtask bench --update` puis la committer");
+        eprintln!("       regenerate the baseline with `xtask bench --update` then commit it");
         return ExitCode::from(1);
     }
     if no_env_baseline {
         println!(
-            "bench : SANS DÉCISION (aucune baseline pour {env_key}) — {} scénarios mesurés, \
-             rapport {report_path:?}",
+            "bench: NO DECISION (no baseline for {env_key}) — {} scenarios measured, \
+             report {report_path:?}",
             results.len()
         );
         if require {
-            eprintln!(
-                "erreur : NEXUM_BENCH_REQUIRE_BASELINE=1 mais aucune baseline pour {env_key}"
-            );
+            eprintln!("error: NEXUM_BENCH_REQUIRE_BASELINE=1 but no baseline for {env_key}");
             return ExitCode::from(1);
         }
         return ExitCode::SUCCESS;
     }
     println!(
-        "bench : PASSE — {} scénario(s), 0 régression, rapport {report_path:?}",
+        "bench: PASS — {} scenario(s), 0 regression, report {report_path:?}",
         results.len()
     );
     ExitCode::SUCCESS

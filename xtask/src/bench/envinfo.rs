@@ -1,9 +1,9 @@
-//! Métadonnées d'environnement de mesure (comparabilité des baselines).
+//! Measurement environment metadata (baseline comparability).
 //!
-//! Une baseline n'est comparable qu'à un environnement identique :
-//! la clé `{os}-{arch}-{profile}` est la condition minimale de
-//! comparabilité (profil debug/release = mondes incomparables, OS =
-//! coût d'appels système différent).
+//! A baseline is only comparable to an identical environment:
+//! the `{os}-{arch}-{profile}` key is the minimal comparability
+//! condition (debug/release profiles = incomparable worlds, OS =
+//! different system call cost).
 
 use std::process::Command;
 
@@ -20,7 +20,7 @@ pub struct EnvInfo {
 }
 
 impl EnvInfo {
-    /// Détecte l'environnement courant (OS, arch, CPU, rustc, profil).
+    /// Detects the current environment (OS, arch, CPU, rustc, profile).
     #[must_use]
     pub fn detect() -> Self {
         let sys = System::new_all();
@@ -48,7 +48,7 @@ impl EnvInfo {
         }
     }
 
-    /// Clé de comparabilité : `{os}-{arch}-{profile}`.
+    /// Comparability key: `{os}-{arch}-{profile}`.
     #[must_use]
     pub fn key(&self) -> String {
         format!("{}-{}-{}", self.os, self.arch, self.profile)
@@ -67,7 +67,7 @@ impl EnvInfo {
     }
 }
 
-/// Version rustc (`1.xx.y`) via `rustc --version`, `"unknown"` si indisponible.
+/// Rustc version (`1.xx.y`) via `rustc --version`, `"unknown"` if unavailable.
 fn rustc_version() -> String {
     Command::new("rustc")
         .arg("--version")

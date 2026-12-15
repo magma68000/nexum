@@ -1,5 +1,5 @@
-//! Rapport machine `target/bench/report.json` (parité avec `eval`/`tck`) :
-//! chaque exécution du gate laisse une trace auditable.
+//! Machine report `target/bench/report.json` (parity with `eval`/`tck`):
+//! every gate run leaves an auditable trace.
 
 use std::path::Path;
 
@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::bench::envinfo::EnvInfo;
 
-/// Ligne de scénario du rapport.
+/// Report scenario row.
 #[derive(Debug)]
 pub struct ScenarioReport {
     pub name: String,
@@ -26,7 +26,7 @@ pub struct ScenarioReport {
     pub rss_start_mb: Option<f64>,
     pub rss_end_mb: Option<f64>,
     pub rss_peak_mb: Option<f64>,
-    /// Médiane de la baseline pour l'environnement courant (si disponible).
+    /// Baseline median for the current environment (if available).
     pub baseline_median: Option<f64>,
     pub delta_pct: Option<f64>,
     /// `pass` | `regression` | `no-baseline`.
@@ -59,7 +59,7 @@ impl ScenarioReport {
     }
 }
 
-/// Écrit le rapport ; crée les répertoires parents.
+/// Writes the report; creates parent directories.
 pub fn write(
     path: &Path,
     env: &EnvInfo,
@@ -86,8 +86,8 @@ pub fn write(
     )
 }
 
-/// Horodatage UTC `YYYY-MM-DDTHH:MM:SSZ` sans dépendance (durée depuis
-/// l'époque, convertie en jours — suffisant pour un rapport).
+/// UTC timestamp `YYYY-MM-DDTHH:MM:SSZ` without dependencies (duration since
+/// the epoch, converted to days — sufficient for a report).
 pub fn now_utc() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -96,7 +96,7 @@ pub fn now_utc() -> String {
     let days = secs / 86_400;
     let rem = secs % 86_400;
     let (h, m, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
-    // Conversion jour → date (algorithme civil, époque 1970-01-01).
+    // Civil date conversion (epoch 1970-01-01).
     let z = days as i64 + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = z - era * 146_097;

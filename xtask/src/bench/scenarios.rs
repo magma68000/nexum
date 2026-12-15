@@ -1,15 +1,15 @@
-//! Scénarios de bench (mission Performance V1) — déterministes, sans réseau.
+//! Bench scenarios (Performance V1 mission) — deterministic, no network.
 //!
-//! Chaque scénario est mesuré via [`measure::measure`] : la préparation
-//! (store neuf, fixtures, pré-remplissage, spawn de chauffe) est **hors
-//! chrono** ; seule l'opération cible est mesurée. Les scénarios in-process
-//! lient les crates du workspace directement (xtask release ≈ `nexum`
-//! release, `lto = "thin"` au niveau workspace) ; les scénarios `process`
-//! spawnent le binaire réel `nexum`.
+//! Each scenario is measured via [`measure::measure`]: preparation
+//! (fresh store, fixtures, prefill, warm-up spawn) is **outside the
+//! timer**; only the target operation is measured. In-process scenarios
+//! link the workspace crates directly (release xtask ≈ release `nexum`,
+//! workspace-level `lto = "thin"`); `process` scenarios spawn the real
+//! `nexum` binary.
 //!
-//! Le provider mock est sans latence : ces mesures sont des coûts
-//! **harness-only** (le modèle réel et le réseau ne sont pas mesurés ici —
-//! limitation documentée dans docs/performance/PERFORMANCE_BASELINE.md).
+//! The mock provider has no latency: these measurements are **harness-only**
+//! costs (the real model and network are not measured here — limitation
+//! documented in docs/performance/PERFORMANCE_BASELINE.md).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,11 +28,11 @@ use tokio_util::sync::CancellationToken;
 use crate::bench::gate::BenchClass;
 use crate::bench::measure::{self, Measurement};
 
-/// Contexte partagé par les scénarios.
+/// Context shared by the scenarios.
 pub struct BenchCtx {
-    /// Base temporaire (fichiers de store, cwd, scripts mock).
+    /// Temporary base (store files, cwd, mock scripts).
     pub tmp: PathBuf,
-    /// Binaire `nexum` préconstruit (scénarios `process`) ; `None` si absent.
+    /// Prebuilt `nexum` binary (`process` scenarios); `None` if missing.
     pub nexum_bin: Option<PathBuf>,
 }
 
@@ -40,142 +40,142 @@ pub struct BenchCtx {
 pub struct ScenarioDef {
     pub name: &'static str,
     pub class: BenchClass,
-    /// Inclus dans le mode `--smoke` (scénarios déterministes, sans spawn).
+    /// Included in `--smoke` mode (deterministic scenarios, no spawn).
     pub smoke: bool,
     pub description: &'static str,
 }
 
-/// Registre des scénarios. L'ordre est l'ordre d'exécution.
+/// Scenario registry. Order is execution order.
 pub const SCENARIOS: &[ScenarioDef] = &[
     ScenarioDef {
         name: "store_ops",
         class: BenchClass::InProcess,
         smoke: true,
-        description: "14 round-trips store par session ×2 (session, seq, message, budget, charge)",
+        description: "14 store round-trips per session ×2 (session, seq, message, budget, load)",
     },
     ScenarioDef {
         name: "next_seq",
         class: BenchClass::InProcess,
         smoke: true,
-        description: "200 allocations de seq (3× MAX + upsert) — ms par lot de 200",
+        description: "200 seq allocations (3× MAX + upsert) — ms per batch of 200",
     },
     ScenarioDef {
         name: "session_init",
         class: BenchClass::InProcess,
         smoke: true,
-        description: "création de session + début/fin de tour (3 round-trips store)",
+        description: "session creation + turn begin/end (3 store round-trips)",
     },
     ScenarioDef {
         name: "turn_simple",
         class: BenchClass::InProcess,
         smoke: true,
-        description: "tour complet, provider mock, sans outil",
+        description: "full turn, mock provider, no tools",
     },
     ScenarioDef {
         name: "turn_tools1",
         class: BenchClass::InProcess,
         smoke: true,
-        description: "tour avec 1 lecture fs (référence de parallélisme)",
+        description: "turn with 1 fs read (parallelism reference)",
     },
     ScenarioDef {
         name: "turn_tools4",
         class: BenchClass::InProcess,
         smoke: true,
-        description: "tour avec 4 lectures fs parallélisées (READ_PARALLELISM)",
+        description: "turn with 4 parallel fs reads (READ_PARALLELISM)",
     },
     ScenarioDef {
         name: "turn_shell",
         class: BenchClass::Pty,
         smoke: false,
-        description: "tour avec 1 appel shell (coût PTY/ConPTY dominant)",
+        description: "turn with 1 shell call (dominant PTY/ConPTY cost)",
     },
     ScenarioDef {
         name: "history_1k",
         class: BenchClass::InProcess,
         smoke: true,
-        description: "tour avec 1 000 messages d'historique pré-remplis (fenêtre 1M)",
+        description: "turn with 1,000 prefilled history messages (1M window)",
     },
     ScenarioDef {
         name: "history_10k",
         class: BenchClass::InProcess,
         smoke: false,
-        description: "tour avec 10 000 messages d'historique pré-remplis (fenêtre 1M)",
+        description: "turn with 10,000 prefilled history messages (1M window)",
     },
     ScenarioDef {
         name: "compaction",
         class: BenchClass::InProcess,
         smoke: true,
-        description: "tour déclenchant la compaction auto (fenêtre 10k, 400 messages → seuil auto)",
+        description: "turn triggering auto compaction (10k window, 400 messages → auto threshold)",
     },
     ScenarioDef {
         name: "long_turn",
         class: BenchClass::InProcess,
         smoke: true,
-        description: "tour long : 12 itérations d'appels d'outils puis réponse finale",
+        description: "long turn: 12 tool-call iterations then final response",
     },
     ScenarioDef {
         name: "repo_map",
         class: BenchClass::InProcess,
         smoke: true,
-        description: "context_block sur repo synthétique (200 fichiers .rs, 16 k symboles)",
+        description: "context_block on synthetic repo (200 .rs files, 16k symbols)",
     },
     ScenarioDef {
         name: "redact_100kb",
         class: BenchClass::InProcess,
         smoke: true,
-        description: "redaction (8 regex) de 100 Ko de texte sain",
+        description: "redaction (8 regex) of 100 KB of clean text",
     },
     ScenarioDef {
         name: "redact_1mb",
         class: BenchClass::InProcess,
         smoke: false,
-        description: "redaction (8 regex) de 1 Mo de texte sain",
+        description: "redaction (8 regex) of 1 MB of clean text",
     },
     ScenarioDef {
         name: "acp_turn",
         class: BenchClass::InProcess,
         smoke: true,
-        description: "échange ACP complet en mémoire (initialize → session/new → session/prompt)",
+        description: "full in-memory ACP exchange (initialize → session/new → session/prompt)",
     },
     ScenarioDef {
         name: "concurrency_1",
         class: BenchClass::InProcess,
         smoke: false,
-        description: "1 tour mock (référence pour la dégradation multi-sessions)",
+        description: "1 mock turn (reference for multi-session degradation)",
     },
     ScenarioDef {
         name: "concurrency_4",
         class: BenchClass::InProcess,
         smoke: false,
-        description: "4 tours parallèles sur un même store (dégradation vs concurrency_1)",
+        description: "4 parallel turns on the same store (degradation vs concurrency_1)",
     },
     ScenarioDef {
         name: "swarm_board",
         class: BenchClass::InProcess,
         smoke: false,
-        description: "board swarm : 8 membres × posts_for sur 100 posts (couche données)",
+        description: "swarm board: 8 members × posts_for over 100 posts (data layer)",
     },
     ScenarioDef {
         name: "recovery",
         class: BenchClass::InProcess,
         smoke: false,
-        description: "reprise après interruption : recover_orphans sur 1 tour + 1 outil ouverts",
+        description: "recovery after interruption: recover_orphans on 1 open turn + 1 tool",
     },
     ScenarioDef {
         name: "cli_cold",
         class: BenchClass::Process,
         smoke: false,
-        description: "démarrage à froid : spawn `nexum run` + création store + reprise orphelins",
+        description: "cold start: spawn `nexum run` + store creation + orphan recovery",
     },
     ScenarioDef {
         name: "cli_warm",
         class: BenchClass::Process,
         smoke: false,
-        description: "démarrage à chaud : spawn `nexum run` sur store déjà initialisé",
+        description: "warm start: spawn `nexum run` on an already initialized store",
     },
 ];
 
-/// Mesure le scénario `name` : `warmup` itérations jetées + `iters` mesurées.
+/// Measures scenario `name`: `warmup` discarded iterations + `iters` measured.
 pub async fn measure_scenario(
     ctx: &BenchCtx,
     name: &str,
@@ -277,10 +277,10 @@ pub async fn measure_scenario(
             measure_turn(ctx, &spec, warmup, iters).await
         }
         "compaction" => {
-            // Fenêtre 10 000 → auto = 8 500 tokens (nexum-compact, source
-            // unique). Le texte projeté d'un message assistant pré-rempli
-            // fait 88 chars ≈ 22 tokens : 400 × 22 = 8 800 tokens estimés —
-            // au-dessus du seuil auto, sous le seuil hard (10 000).
+            // Window 10,000 → auto = 8,500 tokens (nexum-compact, single
+            // source). The projected text of a prefilled assistant message
+            // is 88 chars ≈ 22 tokens: 400 × 22 = 8,800 estimated tokens —
+            // above the auto threshold, below the hard threshold (10,000).
             let spec = TurnSpec {
                 name: "compaction",
                 window: 10_000,
@@ -314,7 +314,7 @@ pub async fn measure_scenario(
                     async move {
                         match context_block(&store, &dir).await {
                             Some(block) if !block.is_empty() => Ok(()),
-                            _ => Err("repo_map : context_block vide".to_owned()),
+                            _ => Err("repo_map: empty context_block".to_owned()),
                         }
                     }
                 },
@@ -337,7 +337,7 @@ pub async fn measure_scenario(
                     async move {
                         let out = redact(text);
                         if out.len() != text.len() {
-                            return Err(format!("{name} : redaction a modifié un texte sain"));
+                            return Err(format!("{name}: redaction modified clean text"));
                         }
                         Ok(())
                     }
@@ -399,7 +399,7 @@ pub async fn measure_scenario(
             )
             .await
         }
-        other => Err(format!("scénario inconnu : {other}")),
+        other => Err(format!("unknown scenario: {other}")),
     }
 }
 
@@ -427,7 +427,7 @@ fn tmp_path(ctx: &BenchCtx, scenario: &str, iter: usize, ext: &str) -> PathBuf {
 
 fn fresh_dir(ctx: &BenchCtx, scenario: &str, iter: usize) -> PathBuf {
     let dir = tmp_path(ctx, scenario, iter, ".dir");
-    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("create_dir_all {dir:?} : {e}"));
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("create_dir_all {dir:?}: {e}"));
     dir
 }
 
@@ -443,7 +443,7 @@ async fn prepare_fresh_store(ctx: &BenchCtx, scenario: &str, iter: usize) -> Res
     fresh_store(ctx, scenario, iter).await
 }
 
-/// Texte déterministe de longueur `n` (motifs ASCII, aucun secret).
+/// Deterministic text of length `n` (ASCII patterns, no secrets).
 fn plain_text(n: usize) -> String {
     let unit = "lorem ipsum dolor sit amet consectetur 0123456789 ";
     let mut s = String::with_capacity(n);
@@ -470,7 +470,7 @@ fn tools_script(n: usize) -> Vec<ScriptStep> {
         .collect();
     vec![
         ScriptStep::ToolCalls(calls),
-        ScriptStep::Text("fin".to_owned()),
+        ScriptStep::Text("done".to_owned()),
     ]
 }
 
@@ -480,20 +480,20 @@ fn shell_script() -> Vec<ScriptStep> {
             "shell".to_owned(),
             json!({ "command": "echo bench" }),
         )]),
-        ScriptStep::Text("fin".to_owned()),
+        ScriptStep::Text("done".to_owned()),
     ]
 }
 
-/// Compaction : étape 1 = résumé (consommée par le call de compaction),
-/// étape 2 = réponse finale du tour.
+/// Compaction: step 1 = summary (consumed by the compaction call),
+/// step 2 = final turn response.
 fn compaction_script() -> Vec<ScriptStep> {
     vec![
-        ScriptStep::Text("résumé de la session".to_owned()),
-        ScriptStep::Text("fin".to_owned()),
+        ScriptStep::Text("session summary".to_owned()),
+        ScriptStep::Text("done".to_owned()),
     ]
 }
 
-/// Tour long : 12 itérations d'appel d'outil (1 lecture fs) + réponse finale.
+/// Long turn: 12 tool-call iterations (1 fs read) + final response.
 fn long_script() -> Vec<ScriptStep> {
     let mut steps: Vec<ScriptStep> = (0..12)
         .map(|_| {
@@ -503,7 +503,7 @@ fn long_script() -> Vec<ScriptStep> {
             )])
         })
         .collect();
-    steps.push(ScriptStep::Text("fin".to_owned()));
+    steps.push(ScriptStep::Text("done".to_owned()));
     steps
 }
 
@@ -539,15 +539,15 @@ fn turn_cfg(session_id: &str, turn_id: &str, cwd: &Path) -> TurnConfig {
         model: "mock".to_owned(),
         cwd: cwd.to_path_buf(),
         budgets: Budgets::default(),
-        user_message: Some("tour bench".to_owned()),
+        user_message: Some("bench turn".to_owned()),
         compact_pct: 0.85,
         completion: None,
         lease_owner: None,
     }
 }
 
-/// Exécute un tour et draine les événements émis (collectés en mémoire, sans
-/// coût notable) pour vérifier les invariants du scénario.
+/// Runs a turn and drains emitted events (collected in memory, negligible
+/// cost) to verify scenario invariants.
 async fn run_engine_turn(
     engine: &TurnEngine,
     cfg: &TurnConfig,
@@ -557,7 +557,7 @@ async fn run_engine_turn(
     let reason = engine
         .run_turn(cfg, &cancel, tx)
         .await
-        .map_err(|e| format!("run_turn {} : {e}", cfg.session_id))?;
+        .map_err(|e| format!("run_turn {}: {e}", cfg.session_id))?;
     let mut events = Vec::new();
     while let Ok(ev) = rx.try_recv() {
         events.push(ev);
@@ -566,11 +566,11 @@ async fn run_engine_turn(
 }
 
 // ---------------------------------------------------------------------------
-// Scénarios store
+// Store scenarios
 // ---------------------------------------------------------------------------
 
-/// Round-trips store de base : la brique de sérialisation n°1 (1 connexion,
-/// 1 mutex, `spawn_blocking` par opération).
+/// Basic store round-trips: serialization building block #1 (1 connection,
+/// 1 mutex, `spawn_blocking` per operation).
 async fn run_store_ops(store: Store) -> Result<(), String> {
     for i in 0..2u64 {
         let sid = format!("bench-store-{i}");
@@ -625,21 +625,21 @@ async fn prepare_store_session(
     Ok((store, sid))
 }
 
-/// Coût unitaire de `next_seq` (3× `MAX(seq)` + upsert) — lot de 200 ops.
+/// Unit cost of `next_seq` (3× `MAX(seq)` + upsert) — batch of 200 ops.
 async fn run_next_seq(store: Store, sid: String) -> Result<(), String> {
     let mut acc = 0i64;
     for _ in 0..200 {
         acc += store.next_seq(&sid).await.map_err(|e| e.to_string())?;
     }
-    // `acc` évite l'élimination de la boucle. `next_seq` démarre à 1
-    // (COALESCE(0) + 1) et croît de 1 : 200 allocations = somme 1..=200.
+    // `acc` prevents loop elimination. `next_seq` starts at 1
+    // (COALESCE(0) + 1) and grows by 1: 200 allocations = sum 1..=200.
     if acc != 20_100 {
-        return Err(format!("next_seq incohérent : {acc}"));
+        return Err(format!("inconsistent next_seq: {acc}"));
     }
     Ok(())
 }
 
-/// Création de session + bornes de tour (3 round-trips), store déjà ouvert.
+/// Session creation + turn boundaries (3 round-trips), store already open.
 async fn run_session_init(store: Store) -> Result<(), String> {
     store
         .create_session("bench-init", "cwd", "mock")
@@ -657,13 +657,13 @@ async fn run_session_init(store: Store) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
-// Scénarios « tour »
+// "Turn" scenarios
 // ---------------------------------------------------------------------------
 
 struct TurnSpec {
     name: &'static str,
     window: u32,
-    /// Nombre de messages assistant pré-remplis (hors chrono).
+    /// Number of prefilled assistant messages (outside the timer).
     prefill: usize,
     files: &'static [&'static str],
     script: Vec<ScriptStep>,
@@ -694,7 +694,7 @@ async fn measure_turn(
 async fn prepare_turn(ctx: &BenchCtx, spec: &TurnSpec, iter: usize) -> Result<TurnFixture, String> {
     let cwd = fresh_dir(ctx, spec.name, iter);
     for f in spec.files {
-        std::fs::write(cwd.join(f), "contenu").map_err(|e| e.to_string())?;
+        std::fs::write(cwd.join(f), "content").map_err(|e| e.to_string())?;
     }
     let store = fresh_store(ctx, spec.name, iter).await?;
     let sid = format!("bench-{}-{iter}", spec.name);
@@ -703,8 +703,8 @@ async fn prepare_turn(ctx: &BenchCtx, spec: &TurnSpec, iter: usize) -> Result<Tu
         .await
         .map_err(|e| e.to_string())?;
 
-    // Pré-remplissage hors chrono : un tour « t0 » et `prefill` messages
-    // assistant encodés en JSON auto-descriptif (format du moteur).
+    // Prefill outside the timer: a "t0" turn and `prefill` assistant
+    // messages encoded as self-describing JSON (engine format).
     if spec.prefill > 0 {
         let t0 = format!("{sid}-t0");
         store
@@ -747,7 +747,7 @@ async fn run_turn_fixture(fixture: TurnFixture) -> Result<(), String> {
     let session = fixture.cfg.session_id.clone();
     let (reason, events) = run_engine_turn(&fixture.engine, &fixture.cfg).await?;
     if reason != StopReason::EndTurn {
-        return Err(format!("{session} : fin de tour inattendue : {reason:?}"));
+        return Err(format!("{session}: unexpected end of turn: {reason:?}"));
     }
     if fixture.require_compaction
         && !events
@@ -755,18 +755,18 @@ async fn run_turn_fixture(fixture: TurnFixture) -> Result<(), String> {
             .any(|e| matches!(e, EngineEvent::Compacted { .. }))
     {
         return Err(format!(
-            "{session} : aucune compaction appliquée (seuil non franchi ?)"
+            "{session}: no compaction applied (threshold not crossed?)"
         ));
     }
     Ok(())
 }
 
 // ---------------------------------------------------------------------------
-// Autres scénarios in-process
+// Other in-process scenarios
 // ---------------------------------------------------------------------------
 
-/// `context_block` sur un dépôt synthétique (200 fichiers × 80 symboles).
-/// Le dépôt est écrit une fois hors chrono par [`write_repo_fixture`].
+/// `context_block` on a synthetic repository (200 files × 80 symbols).
+/// The repository is written once outside the timer by [`write_repo_fixture`].
 fn write_repo_fixture(dir: &Path) -> Result<(), String> {
     for f in 0..200u32 {
         let mut s = String::with_capacity(16_000);
@@ -780,7 +780,7 @@ fn write_repo_fixture(dir: &Path) -> Result<(), String> {
 
 fn acp_assert_result(resp: &Value, method: &str) -> Result<(), String> {
     if resp.get("result").is_none() {
-        return Err(format!("{method} : réponse sans result"));
+        return Err(format!("{method}: response without result"));
     }
     Ok(())
 }
@@ -820,7 +820,7 @@ fn acp_send(
     msg: &Value,
 ) -> Result<(), String> {
     tx.unbounded_send(Ok(msg.to_string()))
-        .map_err(|e| format!("agent ACP fermé : {e}"))
+        .map_err(|e| format!("ACP agent closed: {e}"))
 }
 
 async fn acp_recv(
@@ -831,8 +831,8 @@ async fn acp_recv(
     loop {
         let line = tokio::time::timeout(std::time::Duration::from_secs(30), rx.next())
             .await
-            .map_err(|_| "timeout ACP".to_owned())?
-            .ok_or_else(|| "fil ACP fermé".to_owned())?;
+            .map_err(|_| "ACP timeout".to_owned())?
+            .ok_or_else(|| "ACP stream closed".to_owned())?;
         let v: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
         if v.get("id").and_then(Value::as_i64) == Some(id) {
             return Ok(v);
@@ -840,8 +840,8 @@ async fn acp_recv(
     }
 }
 
-/// Tour ACP complet en mémoire (même transport `Lines` que le TCK) :
-/// initialize → session/new → session/prompt → réponse finale.
+/// Full in-memory ACP turn (same `Lines` transport as the TCK):
+/// initialize → session/new → session/prompt → final response.
 async fn run_acp(mut fx: AcpFixture) -> Result<(), String> {
     acp_send(
         &fx.in_tx,
@@ -864,14 +864,14 @@ async fn run_acp(mut fx: AcpFixture) -> Result<(), String> {
     acp_assert_result(&new_resp, "session/new")?;
     let sid = new_resp["result"]["sessionId"]
         .as_str()
-        .ok_or("session/new : sessionId absent")?
+        .ok_or("session/new: missing sessionId")?
         .to_owned();
 
     acp_send(
         &fx.in_tx,
         &json!({
             "jsonrpc": "2.0", "id": 3, "method": "session/prompt",
-            "params": { "sessionId": sid, "prompt": [{ "type": "text", "text": "bonjour" }] }
+            "params": { "sessionId": sid, "prompt": [{ "type": "text", "text": "hello" }] }
         }),
     )?;
     let final_resp = acp_recv(&mut fx.out_rx, 3).await?;
@@ -910,7 +910,7 @@ async fn run_concurrent(runs: Vec<(TurnEngine, TurnConfig)>) -> Result<(), Strin
         handles.push(tokio::spawn(async move {
             let (reason, _events) = run_engine_turn(&engine, &cfg).await?;
             if reason != StopReason::EndTurn {
-                return Err(format!("concurrency : fin inattendue {reason:?}"));
+                return Err(format!("concurrency: unexpected end {reason:?}"));
             }
             Ok::<(), String>(())
         }));
@@ -921,8 +921,8 @@ async fn run_concurrent(runs: Vec<(TurnEngine, TurnConfig)>) -> Result<(), Strin
     Ok(())
 }
 
-/// Fixture « orchestration » : le board swarm (couche données de
-/// l'orchestration multi-agents — aucun exécuteur n'est branché en prod).
+/// "Orchestration" fixture: the swarm board (data layer of multi-agent
+/// orchestration — no executor is wired in production).
 async fn prepare_swarm(ctx: &BenchCtx, iter: usize) -> Result<(Swarm, String), String> {
     let store = Arc::new(fresh_store(ctx, "swarm_board", iter).await?);
     let sid = format!("bench-swarm-{iter}");
@@ -967,15 +967,15 @@ async fn run_swarm(swarm: Swarm, sid: String) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         total += rows.len();
     }
-    // 8 membres × 100 posts « @all » = 800 lignes lues.
+    // 8 members × 100 "@all" posts = 800 rows read.
     if total != 800 {
-        return Err(format!("swarm_board : board inattendu ({total} lignes)"));
+        return Err(format!("swarm_board: unexpected board ({total} rows)"));
     }
     Ok(())
 }
 
-/// Fixture « interruption » : un tour ouvert + un tool-call `in_progress`,
-/// sans lease (processus mort) — état typique d'un crash.
+/// "Interruption" fixture: an open turn + an `in_progress` tool call,
+/// without lease (dead process) — typical crash state.
 async fn prepare_recovery(ctx: &BenchCtx, iter: usize) -> Result<Store, String> {
     let store = fresh_store(ctx, "recovery", iter).await?;
     store
@@ -1013,7 +1013,7 @@ async fn run_recovery(store: Store) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     if report.sessions != 1 || report.turns_closed != 1 || report.tool_calls_failed != 1 {
         return Err(format!(
-            "recovery inattendu : sessions={} turns={} tools={}",
+            "unexpected recovery: sessions={} turns={} tools={}",
             report.sessions, report.turns_closed, report.tool_calls_failed
         ));
     }
@@ -1021,7 +1021,7 @@ async fn run_recovery(store: Store) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
-// Scénarios process (binaire `nexum` réel)
+// Process scenarios (real `nexum` binary)
 // ---------------------------------------------------------------------------
 
 struct CliFixture {
@@ -1061,8 +1061,8 @@ async fn spawn_cli(
     .map_err(|e| e.to_string())?
 }
 
-/// Prépare un démarrage « froid » (store vierge) ou « chaud » (store déjà
-/// initialisé par un spawn hors chrono).
+/// Prepares a "cold" start (fresh store) or "warm" start (store already
+/// initialized by a spawn outside the timer).
 async fn prepare_cli(
     ctx: &BenchCtx,
     scenario: &'static str,
@@ -1070,7 +1070,7 @@ async fn prepare_cli(
     iter: usize,
 ) -> Result<CliFixture, String> {
     let bin = ctx.nexum_bin.clone().ok_or_else(|| {
-        "binaire `nexum` introuvable (cargo build --release -p nexum-cli)".to_owned()
+        "`nexum` binary not found (cargo build --release -p nexum-cli)".to_owned()
     })?;
     let cwd = fresh_dir(ctx, "cli", iter);
     let store_path = tmp_path(ctx, "cli", iter, ".db");
@@ -1084,7 +1084,7 @@ async fn prepare_cli(
         let out = spawn_cli(&bin, &cwd, &script, &store_path).await?;
         if !out.status.success() {
             return Err(format!(
-                "{scenario} : spawn de chauffe échoué : {}",
+                "{scenario}: warm-up spawn failed: {}",
                 String::from_utf8_lossy(&out.stderr)
             ));
         }
@@ -1101,14 +1101,14 @@ async fn run_cli(fx: CliFixture) -> Result<(), String> {
     let out = spawn_cli(&fx.bin, &fx.cwd, &fx.script, &fx.store_path).await?;
     if !out.status.success() {
         return Err(format!(
-            "cli_run : échec (code {}) : {}",
+            "cli_run: failure (code {}): {}",
             out.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&out.stderr)
         ));
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
     if serde_json::from_str::<Value>(&stdout).is_err() {
-        return Err(format!("cli_run : sortie non JSON : {stdout}"));
+        return Err(format!("cli_run: non-JSON output: {stdout}"));
     }
     Ok(())
 }
@@ -1124,14 +1124,14 @@ mod tests {
         for def in SCENARIOS {
             assert!(
                 names.insert(def.name),
-                "nom de scénario dupliqué : {}",
+                "duplicate scenario name: {}",
                 def.name
             );
             if def.smoke {
                 assert_eq!(
                     def.class,
                     BenchClass::InProcess,
-                    "le mode --smoke doit rester déterministe et sans spawn : {}",
+                    "--smoke mode must remain deterministic and spawn-free: {}",
                     def.name
                 );
             }
@@ -1140,9 +1140,9 @@ mod tests {
 
     #[test]
     fn mission_scenarios_are_registered() {
-        // Couverture minimale des scénarios exigés par la mission
-        // Performance V1 (démarrage, session, tours, historique, compaction,
-        // ACP, store, concurrence, long, reprise, orchestration).
+        // Minimal coverage of the scenarios required by the Performance V1
+        // mission (startup, session, turns, history, compaction, ACP, store,
+        // concurrency, long, recovery, orchestration).
         for name in [
             "cli_cold",
             "cli_warm",
@@ -1163,7 +1163,7 @@ mod tests {
         ] {
             assert!(
                 SCENARIOS.iter().any(|d| d.name == name),
-                "scénario attendu absent du registre : {name}"
+                "expected scenario missing from registry: {name}"
             );
         }
     }
