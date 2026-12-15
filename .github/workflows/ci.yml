@@ -21,8 +21,17 @@ jobs:
         run: cargo fmt --all --check
       - name: Test
         run: cargo test --workspace
-      - name: Bench baseline
-        run: cargo run -p xtask -- bench
+      # Le bench se mesure en release : la baseline commitée est un profil
+      # release (comparer debug contre release serait incomparable — le gate
+      # l'exige explicitement). Le binaire `nexum` release est requis par les
+      # scénarios `process` (cli_cold/cli_warm) — xtask ne dépend pas de
+      # nexum-cli. Aucune baseline Linux n'est commitée : le job mesure en mode
+      # observation (SANS DÉCISION, exit 0). NEXUM_BENCH_REQUIRE_BASELINE=1
+      # n'est pas activé ici. Voir docs/performance/PERFORMANCE_GATES.md.
+      - name: Build nexum release (scénarios process du bench)
+        run: cargo build --release -p nexum-cli
+      - name: Bench (mesure + gate si baseline de l'environnement, release)
+        run: cargo run --release -p xtask -- bench
       - name: TCK (mémoire + transport stdio réel, rapport target/tck/)
         run: cargo run -p xtask -- tck
       - name: Evals (macro + trace, provider mock)
@@ -38,7 +47,11 @@ jobs:
       - name: Build
         run: cargo build --workspace
       # Responsabilités du job Windows : comportements NTFS/PTY spécifiques.
-      # Les gates clippy/fmt/bench restent arbitrées par le job ubuntu seul.
+      # Clippy/fmt restent arbitrées par le job ubuntu. Le bench release
+      # Windows (baseline `windows-x86_64-release`) est validé localement sur
+      # la machine de référence : un runner GitHub windows-latest a un CPU
+      # différent et ne doit pas être comparé à cette baseline.
+      # Voir docs/performance/PERFORMANCE_GATES.md.
       - name: Test nexum-tools (confinement NTFS, shell PTY)
         run: cargo test -p nexum-tools
       - name: Test confinement nexum-core (junctions fail-hard)
