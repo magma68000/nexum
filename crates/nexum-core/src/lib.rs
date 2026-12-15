@@ -1,16 +1,17 @@
-//! `TurnEngine` : la boucle modèle → outils → modèle (spec §5, backlog NX-006→010).
+//! `TurnEngine`: the model → tools → model loop (spec §5, backlog NX-006→010).
 //!
-//! Garanties normatives :
-//! - un tour se termine sur `end_turn | budget | cancelled | error | verified`
-//!   et `turns.ended_at` est écrit (NX-006) ;
-//! - les budgets (tours / tokens / durée) sont persistés et signalés `-32901` (NX-007) ;
-//! - les outils **mutatifs** sont sérialisés par session, les lectures sont
-//!   parallélisées via un `JoinSet` borné (NX-008) ;
-//! - `seq` strictement croissant, unique écrivain = le moteur (NX-009) ;
-//! - `tool_call_id` stable + un statut final sur **tous** les chemins,
-//!   y compris l'annulation (NX-010).
+//! Normative guarantees:
+//! - a turn ends on `end_turn | budget | cancelled | error | verified` and
+//!   `turns.ended_at` is written (NX-006);
+//! - budgets (turns / tokens / duration) are persisted and reported as
+//!   `-32901` (NX-007);
+//! - **mutative** tools are serialized per session, reads are parallelized
+//!   through a bounded `JoinSet` (NX-008);
+//! - `seq` strictly increasing, sole writer = the engine (NX-009);
+//! - stable `tool_call_id` + a final status on **every** path, including
+//!   cancellation (NX-010).
 //!
-//! Règle 6 : toute sortie d'outil est redactée avant retour au modèle.
+//! Rule 6: every tool output is redacted before returning to the model.
 
 pub mod codec;
 pub mod verification;
@@ -22,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use futures::{FutureExt, StreamExt};
 use nexum_compact::{
-    Breaker, CompactMessage, CompactionAction, Role, compute_thresholds, estimate_tokens, evaluate,
-    plan_retention, summary_max_output, summary_prompt,
+    Breaker, CompactMessage, CompactionAction, MAX_CONSECUTIVE_FAILURES, Role, compute_thresholds,
+    estimate_tokens, evaluate, plan_retention, summary_max_output, summary_prompt,
 };
 use nexum_model::{
     ChatMessage, FinishReason, MessageRole, ModelError, ModelEvent, ModelRequest, ModelToolCall,
@@ -31,9 +32,9 @@ use nexum_model::{
 };
 use nexum_tools::{PermissionAction, TruncationPolicy};
 
-// Facade hub (spec §5.2) : `nexum-acp` et `nexum-tui` ne dépendent que de
-// `nexum-core` et récupèrent ici les types model/store/tools qu'ils
-// manipulent, plus les seuils de compaction (règle 7) et le bloc de contexte.
+// Hub facade (spec §5.2): `nexum-acp` and `nexum-tui` depend only on
+// `nexum-core` and pick up here the model/store/tools types they
+// manipulate, plus the compaction thresholds (rule 7) and the context block.
 pub use nexum_compact::DEFAULT_PCT;
 pub use nexum_context::context_block;
 pub use nexum_model::ModelInfo;
@@ -58,14 +59,18 @@ pub use verification::{CompletionCriteria, Verdict};
 
 use codec::history_to_chat;
 
-/// Plafonds d'un tour (NX-007).
+/// System prompt shared by every Nexum front end (TUI, REPL, headless `run`,
+/// ACP server) — single source of truth for the agent identity.
+pub const SYSTEM_PROMPT: &str = "Tu es Nexum, un agent de code. Sois concis.";
+
+/// Per-turn ceilings (NX-007).
 #[derive(Debug, Clone, Copy)]
 pub struct Budgets {
-    /// Nombre maximal d'appels au modèle (itérations).
+    /// Maximum number of model calls (iterations).
     pub max_turns: u32,
-    /// Cumul de tokens (entrée + sortie) sur le tour.
+    /// Token total (input + output) over the turn.
     pub max_tokens: u64,
-    /// Durée maximale du tour.
+    /// Maximum turn duration.
     pub max_duration: Duration,
 }
 
@@ -79,53 +84,53 @@ impl Default for Budgets {
     }
 }
 
-/// Configuration d'un tour.
+/// Turn configuration.
 #[derive(Debug, Clone)]
 pub struct TurnConfig {
-    /// Session d'appartenance.
+    /// Owning session.
     pub session_id: String,
-    /// Identifiant du tour (fourni par l'appelant).
+    /// Turn identifier (provided by the caller).
     pub turn_id: String,
-    /// Message système.
+    /// System message.
     pub system_prompt: String,
-    /// Nom du modèle (stockage + journalisation).
+    /// Model name (storage + logging).
     pub model: String,
-    /// Répertoire de travail de la session (root set).
+    /// Working directory of the session (root set).
     pub cwd: PathBuf,
-    /// Plafonds.
+    /// Ceilings.
     pub budgets: Budgets,
-    /// Message utilisateur du tour (persisté par le moteur, NX-009) ;
-    /// `None` pour un tour sans message utilisateur.
+    /// User message of the turn (persisted by the engine, NX-009);
+    /// `None` for a turn without a user message.
     pub user_message: Option<String>,
-    /// Proportion de la fenêtre avant compaction auto (spec §7.3, Q1) ;
-    /// clampée à [0, 1]. Défaut [`nexum_compact::DEFAULT_PCT`].
+    /// Fraction of the window before auto compaction (spec §7.3, Q1);
+    /// clamped to [0, 1]. Default [`nexum_compact::DEFAULT_PCT`].
     pub compact_pct: f32,
-    /// Critères de complétion (M5, §8.2) : si présents, la fin de tour passe
-    /// par le vérificateur unique (pass → `verified`, fail → mode objectif).
+    /// Completion criteria (M5, §8.2): if present, turn end goes through the
+    /// single verifier (pass → `verified`, fail → objective mode).
     pub completion: Option<CompletionCriteria>,
-    /// Identité du processus (lease) qui pilote la session ; si présente, le
-    /// moteur vérifie la propriété avant d'écrire (NX-FU-01) : `None` = pas
-    /// de vérification (tests, compat).
+    /// Identity of the process (lease) driving the session; if present, the
+    /// engine verifies ownership before writing (NX-FU-01): `None` = no
+    /// verification (tests, compat).
     pub lease_owner: Option<String>,
 }
 
-/// Raison d'arrêt d'un tour (colonne `turns.stop_reason`).
+/// Turn stop reason (`turns.stop_reason` column).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopReason {
-    /// Réponse finale sans appel d'outil.
+    /// Final answer without any tool call.
     EndTurn,
-    /// Budget épuisé (tours, tokens ou durée) → `-32901`.
+    /// Budget exhausted (turns, tokens or duration) → `-32901`.
     Budget,
-    /// Annulé par le client.
+    /// Cancelled by the client.
     Cancelled,
-    /// Erreur (provider ou store) ; le détail est journalisé.
+    /// Error (provider or store); the detail is logged.
     Error,
-    /// Vérification terminale (M6, NX-046) ; non produit en M1.
+    /// Terminal verification (M6, NX-046); not produced in M1.
     Verified,
 }
 
 impl StopReason {
-    /// Valeur persistée.
+    /// Persisted value.
     #[must_use]
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -138,21 +143,21 @@ impl StopReason {
     }
 }
 
-/// Statut final d'un appel d'outil (colonne `tool_calls.status`).
+/// Final status of a tool call (`tool_calls.status` column).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolStatus {
-    /// L'outil a réussi.
+    /// The tool succeeded.
     Completed,
-    /// L'outil a échoué.
+    /// The tool failed.
     Failed,
-    /// Refusé par la politique de permissions.
+    /// Denied by the permission policy.
     Denied,
-    /// Annulé avant achèvement.
+    /// Cancelled before completion.
     Cancelled,
 }
 
 impl ToolStatus {
-    /// Valeur persistée.
+    /// Persisted value.
     #[must_use]
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -164,85 +169,85 @@ impl ToolStatus {
     }
 }
 
-/// Événement émis par le moteur pendant un tour (l'appelant le mappe vers
-/// `session/update` ACP ou la sortie CLI).
+/// Event emitted by the engine during a turn (the caller maps it to the
+/// ACP `session/update` or the CLI output).
 #[derive(Debug, Clone)]
 pub enum EngineEvent {
-    /// Fragment de texte du modèle.
+    /// Model text fragment.
     TextDelta(String),
-    /// Début d'un appel d'outil.
+    /// Start of a tool call.
     ToolCallStarted {
-        /// Identifiant stable (NX-010).
+        /// Stable identifier (NX-010).
         id: String,
-        /// Outil invoqué.
+        /// Invoked tool.
         name: String,
-        /// Titre lisible.
+        /// Human-readable title.
         title: String,
-        /// Famille.
+        /// Family.
         kind: ToolKind,
-        /// Arguments bruts.
+        /// Raw arguments.
         raw_input: serde_json::Value,
     },
-    /// Fin d'un appel d'outil (toujours émise, y compris annulation).
+    /// End of a tool call (always emitted, including cancellation).
     ToolCallFinished {
-        /// Identifiant stable.
+        /// Stable identifier.
         id: String,
-        /// Statut final.
+        /// Final status.
         status: ToolStatus,
-        /// Sortie (redactée + tronquée).
+        /// Output (redacted + truncated).
         output: String,
     },
-    /// Compteur de tokens du dernier appel modèle.
+    /// Token counters of the last model call.
     Usage {
-        /// Tokens d'entrée.
+        /// Input tokens.
         input_tokens: u64,
-        /// Tokens de sortie.
+        /// Output tokens.
         output_tokens: u64,
     },
-    /// Le contexte a franchi le seuil `warn` (notification client, M3).
+    /// The context crossed the `warn` threshold (client notification, M3).
     ContextWarning {
-        /// Estimation du contexte courant (tokens).
+        /// Estimate of the current context (tokens).
         estimated: u64,
-        /// Seuil `warn` franchi (tokens).
+        /// `warn` threshold crossed (tokens).
         warn_threshold: u64,
     },
-    /// Une compaction a été appliquée (M3, ACP `CompactionUpdate`).
+    /// A compaction was applied (M3, ACP `CompactionUpdate`).
     Compacted {
-        /// Déclencheur : `auto` ou `hard`.
+        /// Trigger: `auto` or `hard`.
         trigger: String,
-        /// Tokens d'entrée résumés (préfixe).
+        /// Input tokens summarized (prefix).
         input_tokens: u64,
-        /// Résumé produit (snapshot structuré).
+        /// Produced summary (structured snapshot).
         summary: String,
-        /// Nombre de messages de queue conservés.
+        /// Number of retained tail messages.
         retained: u64,
     },
 }
 
-/// Erreur d'exécution d'un tour.
+/// Turn execution error.
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
-    /// Erreur du store.
+    /// Store error.
     #[error("store : {0}")]
     Store(#[from] nexum_store::Error),
-    /// Erreur du provider.
+    /// Provider error.
     #[error("provider : {0}")]
     Provider(#[from] ModelError),
-    /// Propriété de session perdue (lease expiré ou repris par un autre
-    /// processus) — le tour est abandonné (NX-FU-01).
+    /// Lost session ownership (lease expired or taken over by another
+    /// process) — the turn is dropped (NX-FU-01).
     #[error("propriété de session perdue (lease expiré ou repris par un autre processus)")]
     LeaseLost,
-    /// Autre erreur.
+    /// Other error.
     #[error("{0}")]
     Other(String),
 }
 
-/// Voie d'interrogation de l'utilisateur quand le gate renvoie `Ask`.
+/// Path to query the user when the gate returns `Ask`.
 ///
-/// En M1, l'implémentation ACP ponte vers `session/request_permission` ; la
-/// CLI headless peut répondre automatiquement.
+/// In M1, the ACP implementation bridges to `session/request_permission`;
+/// the headless CLI can answer automatically.
 pub trait PermissionAsk: Send + Sync {
-    /// Demande une décision pour un appel non couvert par une règle.
+    /// Asks for a decision on a call not covered by a rule.
     fn ask<'s>(
         &'s self,
         call: &'s ToolCall,
@@ -251,14 +256,14 @@ pub trait PermissionAsk: Send + Sync {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = PermissionDecision> + Send + 's>>;
 }
 
-/// Elicitation : une question (avec options) posée au client, rendue et
-/// répondue (backlog NX-044). C'est une **capacité** d'interaction, pas un
-/// outil : le déclencheur (qui pose la question) arrive avec `NX-105` (M5).
+/// Elicitation: a question (with options) posed to the client, rendered and
+/// answered (backlog NX-044). This is an interaction **capability**, not a
+/// tool: the trigger (who poses the question) arrives with `NX-105` (M5).
 ///
-/// L'absence de réponse (refus, annulation, timeout) renvoie le **défaut
-/// explicite** — jamais de blocage.
+/// A missing answer (refusal, cancellation, timeout) returns the **explicit
+/// default** — never blocking.
 pub trait Elicit: Send + Sync {
-    /// Pose `question` avec `options` ; renvoie la réponse choisie ou `default`.
+    /// Poses `question` with `options`; returns the chosen answer or `default`.
     fn elicit<'s>(
         &'s self,
         question: &'s str,
@@ -267,7 +272,7 @@ pub trait Elicit: Send + Sync {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = String> + Send + 's>>;
 }
 
-/// Elicitation sans client ACP : renvoie immédiatement le défaut explicite.
+/// Elicitation without an ACP client: immediately returns the explicit default.
 #[derive(Default)]
 pub struct DefaultElicit;
 
@@ -282,24 +287,24 @@ impl Elicit for DefaultElicit {
     }
 }
 
-/// Le moteur de tour.
+/// The turn engine.
 pub struct TurnEngine {
     provider: Arc<dyn ModelProvider>,
     tools: Arc<Registry>,
     gate: Arc<PermissionGate>,
     store: Store,
     ask: Arc<dyn PermissionAsk>,
-    /// Provider dédié au call de résumé (M3, spec §7.3) ; repli sur le
-    /// provider principal s'il est absent (un échec du modèle principal ne
-    /// doit pas bloquer la compaction).
+    /// Provider dedicated to the summary call (M3, spec §7.3); falls back to
+    /// the main provider if absent (a main model failure must not block
+    /// compaction).
     summary_provider: Option<Arc<dyn ModelProvider>>,
-    /// Capacité d'elicitation (NX-044) ; par défaut sans client (défaut
-    /// explicite immédiat).
+    /// Elicitation capability (NX-044); by default without a client (immediate
+    /// explicit default).
     elicit: Arc<dyn Elicit>,
 }
 
 impl TurnEngine {
-    /// Construit le moteur.
+    /// Builds the engine.
     #[must_use]
     pub fn new(
         provider: Arc<dyn ModelProvider>,
@@ -319,8 +324,8 @@ impl TurnEngine {
         }
     }
 
-    /// Capacité d'elicitation (NX-044) : par défaut sans client (défaut
-    /// explicite immédiat). L'implémentation ACP ponce vers
+    /// Elicitation capability (NX-044): by default without a client (immediate
+    /// explicit default). The ACP implementation bridges to
     /// `elicitation/create`.
     #[must_use]
     pub fn with_elicit(mut self, elicit: Arc<dyn Elicit>) -> Self {
@@ -328,27 +333,27 @@ impl TurnEngine {
         self
     }
 
-    /// La capacité d'elicitation du moteur (accès pour les déclencheurs).
+    /// The engine's elicitation capability (access for triggers).
     #[must_use]
     pub fn elicit(&self) -> &Arc<dyn Elicit> {
         &self.elicit
     }
 
-    /// Provider dédié à la compaction (spec §7.3 : modèle dédié requis).
+    /// Provider dedicated to compaction (spec §7.3: dedicated model required).
     #[must_use]
     pub fn with_summary_provider(mut self, provider: Arc<dyn ModelProvider>) -> Self {
         self.summary_provider = Some(provider);
         self
     }
 
-    /// Le provider du call de résumé (provider dédié, sinon principal).
+    /// The summary-call provider (dedicated provider, or the main one).
     fn summary_provider(&self) -> &Arc<dyn ModelProvider> {
         self.summary_provider.as_ref().unwrap_or(&self.provider)
     }
 
-    /// Prompt système enrichi du contexte injecté **en début de tour** (FR-6) :
-    /// mémoires du workspace, AGENTS.md de racine, repo map compacte. Un bloc
-    /// vide laisse le prompt système inchangé.
+    /// System prompt enriched with the context injected **at turn start** (FR-6):
+    /// workspace memories, root AGENTS.md, compact repo map. An empty block
+    /// leaves the system prompt unchanged.
     async fn injected_system(&self, cfg: &TurnConfig) -> String {
         match nexum_context::context_block(&self.store, &cfg.cwd).await {
             Some(block) => format!("{}\n\n{block}", cfg.system_prompt),
@@ -356,18 +361,18 @@ impl TurnEngine {
         }
     }
 
-    /// Exécute un tour complet ; émet des `EngineEvent` sur `events`.
+    /// Runs a full turn; emits `EngineEvent`s on `events`.
     ///
-    /// `turns.ended_at` est écrit sur **tout** chemin (NX-006) : en cas
-    /// d'erreur interne, le tour se termine en `error`.
+    /// `turns.ended_at` is written on **every** path (NX-006): on internal
+    /// error, the turn ends in `error`.
     pub async fn run_turn(
         &self,
         cfg: &TurnConfig,
         cancel: &CancellationToken,
         events: mpsc::UnboundedSender<EngineEvent>,
     ) -> Result<StopReason, EngineError> {
-        // NX-FU-01 : la propriété de la session (lease) est vérifiée avant
-        // toute écriture store — un lease perdu n'ouvre jamais un tour.
+        // NX-FU-01: session ownership (lease) is checked before any store
+        // write — a lost lease never opens a turn.
         if let Some(owner) = &cfg.lease_owner
             && !self
                 .store
@@ -377,20 +382,10 @@ impl TurnEngine {
             return Err(EngineError::LeaseLost);
         }
         self.store.begin_turn(&cfg.turn_id, &cfg.session_id).await?;
-        // Le moteur est l'unique écrivain de l'historique (NX-009) : le
-        // message utilisateur entre ici, après `begin_turn`.
+        // The engine is the sole writer of the history (NX-009): the user
+        // message enters here, after `begin_turn`.
         if let Some(user_message) = &cfg.user_message {
-            let seq = self.store.next_seq(&cfg.session_id).await?;
-            self.store
-                .append_message(
-                    &format!("{sid}-m-{seq}", sid = cfg.session_id),
-                    &cfg.session_id,
-                    &cfg.turn_id,
-                    seq,
-                    "user",
-                    user_message,
-                    None,
-                )
+            self.append_message_row(&cfg.session_id, &cfg.turn_id, "user", user_message, None)
                 .await?;
         }
         self.store
@@ -422,23 +417,22 @@ impl TurnEngine {
             .await
         {
             Ok(r) => r,
-            // NX-FU-01 : la perte de propriété (lease) constatée en cours de
-            // tour est propagée TEL QUEL, SANS `end_turn` : le tour reste
-            // ouvert dans le store, et la reprise de l'autre owner (steal du
-            // lease) le fermera en `cancelled` — cohérent avec la sémantique
-            // de reprise inter-processus. Un `end_turn("error")` ici
-            // masquerait la perte de propriété et fermerait le tour avant la
-            // reprise. Les autres erreurs gardent le comportement existant
-            // (warn + fermeture en `error`).
+            // NX-FU-01: ownership (lease) loss detected mid-turn is
+            // propagated AS-IS, WITHOUT `end_turn`: the turn stays open in
+            // the store, and the other owner's takeover (lease steal) will
+            // close it as `cancelled` — consistent with inter-process
+            // takeover semantics. An `end_turn("error")` here would mask the
+            // ownership loss and close the turn before the takeover. Other
+            // errors keep the existing behavior (warn + close as `error`).
             Err(EngineError::LeaseLost) => return Err(EngineError::LeaseLost),
             Err(e) => {
                 tracing::warn!(turn = %cfg.turn_id, "tour en erreur : {e}");
                 StopReason::Error
             }
         };
-        // NX-FU-01 : un tour déjà clos par la reprise ne doit pas se terminer
-        // en silence — l'échec d'`end_turn` (dont `TurnAlreadyClosed`) est
-        // journalisé puis propagé.
+        // NX-FU-01: a turn already closed by the takeover must not end
+        // silently — the `end_turn` failure (including `TurnAlreadyClosed`)
+        // is logged then propagated.
         if let Err(e) = self.store.end_turn(&cfg.turn_id, reason.as_str()).await {
             tracing::warn!(turn = %cfg.turn_id, "end_turn : {e}");
             return Err(EngineError::Store(e));
@@ -456,16 +450,17 @@ impl TurnEngine {
     ) -> Result<StopReason, EngineError> {
         let mut total_tokens: u64 = 0;
         let started = Instant::now();
-        // Compaction (M3, spec §7.3) : dernière mesure API d'entrée (prime sur
-        // l'estimation) et drapeau « warn déjà signalé ce tour ».
+        // Compaction (M3, spec §7.3): last API input measurement (takes
+        // precedence over the estimate) and the "warn already signaled this
+        // turn" flag.
         let mut measured_input: Option<u32> = None;
         let mut warned = false;
-        // Mode objectif (M5, §8.2.1) : compte de reprises après un verdict fail.
+        // Objective mode (M5, §8.2.1): retry count after a fail verdict.
         let mut objective_retries: u32 = 0;
 
         for _ in 0..cfg.budgets.max_turns {
-            // NX-FU-01 : re-vérification de la propriété avant chaque appel
-            // modèle — borne la fenêtre zombie à un aller-retour modèle.
+            // NX-FU-01: ownership re-check before each model call — bounds
+            // the zombie window to one model round trip.
             if let Some(owner) = &cfg.lease_owner
                 && !self
                     .store
@@ -481,8 +476,8 @@ impl TurnEngine {
                 return Ok(StopReason::Budget);
             }
 
-            // Déclenchement warn/auto/hard sur la pression du contexte, avant
-            // chaque appel modèle (M3).
+            // warn/auto/hard trigger on context pressure, before each model
+            // call (M3).
             self.maybe_compact(cfg, cancel, events, messages, measured_input, &mut warned)
                 .await?;
 
@@ -530,18 +525,18 @@ impl TurnEngine {
                 unreachable!("la boucle ne sort que sur Final ou retour direct");
             };
 
-            // Budget : dépense comptabilisée et persistée (NX-007).
+            // Budget: spend counted and persisted (NX-007).
             total_tokens += u64::from(usage.total());
-            // Mesure API d'entrée (prime sur l'estimation pour le déclencheur,
-            // M3) : le contexte effectivement envoyé à ce call.
+            // API input measurement (takes precedence over the estimate for
+            // the trigger, M3): the context actually sent to this call.
             measured_input = Some(usage.input_tokens);
             let _ = events.send(EngineEvent::Usage {
                 input_tokens: u64::from(usage.input_tokens),
                 output_tokens: u64::from(usage.output_tokens),
             });
-            // P0-B : delta de l'itération — le store additionne (sémantique
-            // additive de `bump_budget`). Le cumul en mémoire (`total_tokens`)
-            // ne pilote que l'arrêt budgétaire ci-dessous.
+            // P0-B: iteration delta — the store adds (additive semantics of
+            // `bump_budget`). The in-memory running total (`total_tokens`)
+            // only drives the budget stop below.
             let _ = self
                 .store
                 .bump_budget(&cfg.session_id, 1, i64::from(usage.total()))
@@ -550,39 +545,36 @@ impl TurnEngine {
                 return Ok(StopReason::Budget);
             }
 
-            // Message assistant persisté (seq, NX-009).
+            // Persisted assistant message (seq, NX-009).
             let assistant = ChatMessage::assistant_with_calls(content.clone(), tool_calls.clone());
-            let seq = self.store.next_seq(&cfg.session_id).await?;
-            self.store
-                .append_message(
-                    &format!("{sid}-m-{seq}", sid = cfg.session_id),
-                    &cfg.session_id,
-                    &cfg.turn_id,
-                    seq,
-                    "assistant",
-                    &codec::encode_assistant(&assistant),
-                    Some(&cfg.model),
-                )
-                .await?;
+            self.append_message_row(
+                &cfg.session_id,
+                &cfg.turn_id,
+                "assistant",
+                &codec::encode_assistant(&assistant),
+                Some(&cfg.model),
+            )
+            .await?;
             messages.push(assistant);
 
             if tool_calls.is_empty() {
-                // Sans critères : fin de tour simple.
+                // No criteria: plain turn end.
                 let Some(criteria) = &cfg.completion else {
                     return Ok(StopReason::EndTurn);
                 };
-                // Vérification unique (M5, §8.2 / NX-065) : vérificateur dédié
-                // sur trace bornée ; le contrôle d'évidence déterministe prime.
+                // Single verification (M5, §8.2 / NX-065): dedicated verifier
+                // on a bounded trace; the deterministic evidence check takes
+                // precedence.
                 let verdict = self.run_verifier(cfg, cancel, messages, criteria).await;
                 if verdict.pass {
-                    // Walkthrough (NX-064) : résumé de la vérification au client.
+                    // Walkthrough (NX-064): verification summary to the client.
                     let _ = events.send(EngineEvent::TextDelta(format!(
                         "[vérification : pass — {}]",
                         criteria.outcome
                     )));
                     return Ok(StopReason::Verified);
                 }
-                // Fail → mode objectif (NX-103) : ≤ 3 reprises, puis `budget`.
+                // Fail → objective mode (NX-103): ≤ 3 retries, then `budget`.
                 objective_retries += 1;
                 if objective_retries > verification::MAX_OBJECTIVE_RETRIES {
                     return Ok(StopReason::Budget);
@@ -592,37 +584,27 @@ impl TurnEngine {
                     objective_retries,
                     started.elapsed().as_millis(),
                 );
-                let seq = self.store.next_seq(&cfg.session_id).await?;
-                self.store
-                    .append_message(
-                        &format!("{sid}-m-{seq}", sid = cfg.session_id),
-                        &cfg.session_id,
-                        &cfg.turn_id,
-                        seq,
-                        "user",
-                        &reminder,
-                        None,
-                    )
+                self.append_message_row(&cfg.session_id, &cfg.turn_id, "user", &reminder, None)
                     .await?;
                 messages.push(ChatMessage::text(MessageRole::User, reminder));
                 continue;
             }
 
-            // Exécution des appels d'outils (NX-008).
+            // Tool call execution (NX-008).
             let executions = self
                 .execute_tools(cfg, cancel, events.clone(), &tool_calls)
                 .await?;
 
-            // Résultats persistés et réinjectés dans l'historique (même
-            // logique d'append que le chemin d'erreur mutatif).
+            // Results persisted and re-injected into the history (same
+            // append logic as the mutative error path).
             self.append_tool_replies(&cfg.session_id, &cfg.turn_id, &executions)
                 .await?;
             for ex in &executions {
                 messages.push(ChatMessage::tool(&ex.id, &ex.output));
             }
 
-            // L'annulation peut survenir pendant l'exécution : le tour s'arrête
-            // en `cancelled`, après livraison de tous les statuts finals.
+            // Cancellation may occur during execution: the turn stops as
+            // `cancelled`, after all final statuses have been delivered.
             if cancel.is_cancelled() {
                 return Ok(StopReason::Cancelled);
             }
@@ -630,11 +612,37 @@ impl TurnEngine {
         Ok(StopReason::Budget)
     }
 
-    /// Persiste les réponses tool d'un lot d'exécutions (chemin nominal de
-    /// `loop_turn` et chemin d'erreur mutatif de `execute_tools` — même
-    /// logique d'append, `seq` allouée par le même upsert atomique que
-    /// `next_seq`). Les sorties sont déjà redigées à la source
-    /// (`run_tool` / sorties fixes), comme sur le chemin nominal.
+    /// Persists one message row with the next sequence number (NX-009, the
+    /// engine is the sole writer): the id follows the
+    /// `{session_id}-m-{seq}` convention shared by every engine-written row.
+    async fn append_message_row(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        role: &str,
+        content: &str,
+        model: Option<&str>,
+    ) -> Result<(), EngineError> {
+        let seq = self.store.next_seq(session_id).await?;
+        self.store
+            .append_message(
+                &format!("{session_id}-m-{seq}"),
+                session_id,
+                turn_id,
+                seq,
+                role,
+                content,
+                model,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Persists the tool replies of a batch of executions (`loop_turn`
+    /// nominal path and `execute_tools` mutative error path — same append
+    /// logic, `seq` allocated by the same atomic upsert as `next_seq`).
+    /// Outputs are already redacted at the source (`run_tool` / fixed
+    /// outputs), as on the nominal path.
     async fn append_tool_replies(
         &self,
         session_id: &str,
@@ -642,29 +650,26 @@ impl TurnEngine {
         executions: &[ToolExecution],
     ) -> Result<(), EngineError> {
         for ex in executions {
-            let seq = self.store.next_seq(session_id).await?;
-            self.store
-                .append_message(
-                    &format!("{sid}-m-{seq}", sid = session_id),
-                    session_id,
-                    turn_id,
-                    seq,
-                    "tool",
-                    &codec::encode_tool(&ex.id, &ex.output),
-                    None,
-                )
-                .await?;
+            self.append_message_row(
+                session_id,
+                turn_id,
+                "tool",
+                &codec::encode_tool(&ex.id, &ex.output),
+                None,
+            )
+            .await?;
         }
         Ok(())
     }
 
-    /// Vérification unique de fin de tour (M5, §8.2) : le vérificateur (call
-    /// dédié) reçoit la trace bornée et rend un verdict ; le contrôle
-    /// d'évidence déterministe prime (« pas d'évidence ⇒ pas fini »).
+    /// Single end-of-turn verification (M5, §8.2): the verifier (dedicated
+    /// call) receives the bounded trace and renders a verdict; the
+    /// deterministic evidence check takes precedence ("no evidence ⇒
+    /// not done").
     ///
-    /// Le verdict renvoyé est celui du contrôle d'évidence (source de vérité
-    /// du moteur). En cas d'indisponibilité du vérificateur, le verdict est un
-    /// échec explicite (on ne déclare pas `verified` sans preuve).
+    /// The returned verdict is that of the evidence check (the engine's
+    /// source of truth). If the verifier is unavailable, the verdict is an
+    /// explicit failure (we do not declare `verified` without proof).
     async fn run_verifier(
         &self,
         cfg: &TurnConfig,
@@ -703,7 +708,7 @@ impl TurnEngine {
             Ok(v) => v,
             Err(_) => return Verdict::fail_all(criteria),
         };
-        // Tool-calls réels de la session (pour le contrôle d'évidence).
+        // Actual tool calls of the session (for the evidence check).
         let calls = self
             .store
             .load_tool_calls(&cfg.session_id)
@@ -720,13 +725,13 @@ impl TurnEngine {
         verification::check_evidence(&parsed, criteria, &calls)
     }
 
-    /// Déclenchement warn/auto/hard (M3, spec §7.3), avant chaque appel modèle.
+    /// warn/auto/hard trigger (M3, spec §7.3), before each model call.
     ///
-    /// La mesure API prime, l'estimation fait office de filet. `warn` →
-    /// notification client + signal au modèle (donnée, pas injonction) ;
-    /// `auto` → compaction (soumise au breaker) ; `hard` → compaction forcée
-    /// (bypasse le breaker). Modifie `messages` sur place si une compaction est
-    /// appliquée.
+    /// The API measurement takes precedence, the estimate acts as a safety
+    /// net. `warn` → client notification + signal to the model (data, not
+    /// an injunction); `auto` → compaction (subject to the breaker);
+    /// `hard` → forced compaction (bypasses the breaker). Mutates `messages`
+    /// in place if a compaction is applied.
     async fn maybe_compact(
         &self,
         cfg: &TurnConfig,
@@ -762,7 +767,7 @@ impl TurnEngine {
             }
             CompactionAction::Auto | CompactionAction::Hard => {
                 let is_hard = matches!(action, CompactionAction::Hard);
-                // Breaker : l'auto est NOOP si ouvert ; le hard bypasse (§7.3).
+                // Breaker: auto is NOOP if open; hard bypasses (§7.3).
                 if !is_hard {
                     let failures = self.store.compaction_failures(&cfg.session_id).await?;
                     if (Breaker {
@@ -781,19 +786,19 @@ impl TurnEngine {
                     .do_compact(cfg, cancel, events, messages, is_hard)
                     .await?;
                 if applied {
-                    *warned = false; // le contexte a rétréci : on peut re-alerter
+                    *warned = false; // the context shrank: we can re-alert
                 }
                 Ok(())
             }
         }
     }
 
-    /// Applique une compaction : call de résumé (provider dédié), mise à jour
-    /// du store (suppression du préfixe + ligne `compaction` à la frontière),
-    /// reconstruction du contexte en mémoire.
+    /// Applies a compaction: summary call (dedicated provider), store update
+    /// (prefix deletion + `compaction` row at the boundary), in-memory
+    /// context rebuild.
     ///
-    /// Renvoie `true` si appliquée. Un échec (provider, ou
-    /// `finish_reason = max_tokens` → NOOP) est compté pour le breaker.
+    /// Returns `true` if applied. A failure (provider, or
+    /// `finish_reason = max_tokens` → NOOP) is counted for the breaker.
     async fn do_compact(
         &self,
         cfg: &TurnConfig,
@@ -803,8 +808,8 @@ impl TurnEngine {
         is_hard: bool,
     ) -> Result<bool, EngineError> {
         let stored = self.store.load_messages(&cfg.session_id).await?;
-        // Le plan de rétention porte sur les messages du store (le système n'y
-        // figure pas).
+        // The retention plan covers store messages (the system message is
+        // not among them).
         let compact: Vec<CompactMessage> = stored
             .iter()
             .map(|m| CompactMessage {
@@ -813,13 +818,13 @@ impl TurnEngine {
             })
             .collect();
         let split = plan_retention(&compact);
-        // split == 0 : historique trop court ou dernier utilisateur en tête,
-        // rien à résumer. split == 1 : le préfixe est réduit au résumé
-        // existant (état post-compaction : `[compaction, user, …]`) —
-        // re-compacter la même frontière heurterait la PK de `compactions`
-        // (`{sid}-c-{seq}` déjà tracée, les traces ne sont jamais purgées) ;
-        // NOOP renvoyé AVANT tout call provider (aucun coût, aucun burn de
-        // breaker).
+        // split == 0: history too short or last user message at the front,
+        // nothing to summarize. split == 1: the prefix is reduced to the
+        // existing summary (post-compaction state: `[compaction, user, …]`)
+        // — re-compacting the same boundary would hit the PK of
+        // `compactions` (`{sid}-c-{seq}` already traced, traces are never
+        // purged); NOOP returned BEFORE any provider call (no cost, no
+        // breaker burn).
         if split <= 1 {
             return Ok(false);
         }
@@ -830,7 +835,7 @@ impl TurnEngine {
             .await?
             .map(|c| c.summary);
         let prompt = summary_prompt(previous_summary.as_deref(), None);
-        // Budget du call de résumé : entrée (préfixe + prompt) + sortie ≤ window.
+        // Summary call budget: input (prefix + prompt) + output ≤ window.
         let prefix_tokens: u32 = compact[..split]
             .iter()
             .map(|m| m.tokens)
@@ -884,7 +889,7 @@ impl TurnEngine {
             self.record_compaction_failure(cfg).await?;
             return Ok(false);
         };
-        // `finish_reason = max_tokens` → NOOP compté comme échec (§7.3).
+        // `finish_reason = max_tokens` → NOOP counted as a failure (§7.3).
         if finish_reason == FinishReason::MaxTokens {
             tracing::info!(
                 turn = %cfg.turn_id,
@@ -897,12 +902,12 @@ impl TurnEngine {
 
         let trigger = if is_hard { "hard" } else { "auto" };
         let retained = (stored.len() - split) as i64;
-        // C9 : les trois écritures (delete du préfixe + résumé à la frontière
-        // + trace `compactions`) sont atomiques — un crash entre elles ne peut
-        // plus laisser un préfixe perdu sans résumé, ni un résumé sans trace
-        // (KPI faux, prochain `previous_summary` faux). Un échec transactionnel
-        // rollback côté store (historique conservé) et est compté pour le
-        // breaker, comme les autres échecs de compaction.
+        // C9: the three writes (prefix delete + summary at the boundary +
+        // `compactions` trace) are atomic — a crash between them can no
+        // longer leave a lost prefix without a summary, or a summary without
+        // a trace (false KPI, false next `previous_summary`). A transactional
+        // failure rolls back on the store side (history preserved) and is
+        // counted for the breaker, like the other compaction failures.
         if let Err(e) = self
             .store
             .apply_compaction(
@@ -920,16 +925,15 @@ impl TurnEngine {
             self.record_compaction_failure(cfg).await?;
             return Ok(false);
         }
-        // Compaction réussie (auto ou forcée) : le breaker se réinitialise.
-        // Hors de la transaction atomique : pure comptabilité (non critique) —
-        // un crash ici ne dégrade que le compteur du breaker, jamais
-        // l'historique.
+        // Successful compaction (auto or forced): the breaker resets.
+        // Outside the atomic transaction: pure bookkeeping (non-critical) —
+        // a crash here only degrades the breaker counter, never the history.
         self.store
             .set_compaction_failures(&cfg.session_id, 0, None)
             .await?;
 
-        // Contexte en mémoire reconstruit (système + résumé + suffixe), avec
-        // le contexte injecté identique au début de tour (FR-6).
+        // In-memory context rebuilt (system + summary + suffix), with the
+        // injected context identical to turn start (FR-6).
         let reloaded = self.store.load_messages(&cfg.session_id).await?;
         *messages = codec::history_to_chat(&self.injected_system(cfg).await, &reloaded);
 
@@ -949,15 +953,12 @@ impl TurnEngine {
         Ok(true)
     }
 
-    /// Comptabilise un échec de compaction pour le breaker (état persisté,
-    /// survit au crash — spec §7.3).
+    /// Records a compaction failure for the breaker (persisted state,
+    /// survives the crash — spec §7.3).
     async fn record_compaction_failure(&self, cfg: &TurnConfig) -> Result<(), EngineError> {
         let failures = self.store.compaction_failures(&cfg.session_id).await?;
-        let opened = (Breaker {
-            consecutive_failures: failures,
-        })
-        .record_failure();
         let new_failures = failures.saturating_add(1);
+        let opened = new_failures == MAX_CONSECUTIVE_FAILURES;
         self.store
             .set_compaction_failures(&cfg.session_id, new_failures, Some(nexum_store::now_ms()))
             .await?;
@@ -971,15 +972,15 @@ impl TurnEngine {
         Ok(())
     }
 
-    /// Exécute un lot d'appels d'outils et persiste leur trace.
+    /// Executes a batch of tool calls and persists their trace.
     ///
-    /// C3 : le drain du `JoinSet` est **exhaustif** — chaque tâche reçoit son
-    /// état terminal (succès, erreur moteur ou panic intercepté), jamais de
-    /// sortie anticipée qui abandonnerait les sœurs en vol (rows
-    /// `in_progress` orphelines) ou perdrait des résultats déjà terminés.
-    /// Un panic de handler est intercepté **dans** la tâche
-    /// (`catch_unwind`) : le tuple `(idx, issue)` porte toujours l'index,
-    /// même en cas de panic (`JoinError` n'en porte pas).
+    /// C3: the drain of the `JoinSet` is **exhaustive** — every task receives
+    /// its terminal state (success, engine error or intercepted panic), never
+    /// an early exit that would abandon in-flight sisters (orphaned
+    /// `in_progress` rows) or lose already-finished results. A handler panic
+    /// is intercepted **inside** the task (`catch_unwind`): the
+    /// `(idx, issue)` tuple always carries the index, even on panic
+    /// (`JoinError` does not).
     async fn execute_tools(
         &self,
         cfg: &TurnConfig,
@@ -992,10 +993,13 @@ impl TurnEngine {
         let mut reads: JoinSet<(usize, Result<ToolExecution, ToolTaskFailure>)> = JoinSet::new();
 
         for (idx, call) in calls.iter().enumerate() {
-            let mutates = self
-                .tools
-                .describe(&call.name, &call.arguments)
-                .map(|(_, m, _, _)| m)
+            // Tool metadata is derived ONCE per call: the routing decision
+            // (serialized mutative vs parallel read) and the tuple handed to
+            // `execute_one`.
+            let desc = self.tools.describe(&call.name, &call.arguments);
+            let mutates = desc
+                .as_ref()
+                .map(|(_, m, _, _)| *m)
                 .unwrap_or(call.name == "shell");
 
             if !mutates {
@@ -1010,11 +1014,11 @@ impl TurnEngine {
                 let call = call.clone();
                 let task_events = events.clone();
                 reads.spawn(async move {
-                    // `AssertUnwindSafe` : un panic du handler est un échec
-                    // terminal de CET appel (statut `failed`, tour continué),
-                    // pas la mort du drain. Le chemin mutatif inline reste hors
-                    // périmètre : un panic sur ce chemin est un unwind
-                    // (frontière ACP, C35).
+                    // `AssertUnwindSafe`: a handler panic is a terminal
+                    // failure of THIS call (status `failed`, turn continued),
+                    // not the death of the drain. The inline mutative path
+                    // stays out of scope: a panic on that path is an unwind
+                    // (ACP boundary, C35).
                     let issue = match AssertUnwindSafe(execute_one(
                         &tools,
                         &gate,
@@ -1026,6 +1030,7 @@ impl TurnEngine {
                         &cancel,
                         &task_events,
                         &call,
+                        desc,
                     ))
                     .catch_unwind()
                     .await
@@ -1033,9 +1038,8 @@ impl TurnEngine {
                         Ok(Ok(ex)) => Ok(ex),
                         Ok(Err(e)) => Err(ToolTaskFailure::Engine(e)),
                         Err(payload) => {
-                            // Payload du panic : journalisation Debug
-                            // uniquement — jamais dans la sortie modèle
-                            // (règle 6).
+                            // Panic payload: Debug logging only — never in
+                            // the model output (rule 6).
                             let detail = payload
                                 .downcast_ref::<&str>()
                                 .copied()
@@ -1047,12 +1051,12 @@ impl TurnEngine {
                     };
                     (idx, issue)
                 });
-                // Borner la parallélisation des lectures (NX-008).
+                // Bound the read parallelism (NX-008).
                 if reads.len() >= READ_PARALLELISM {
                     join_one_read(&mut reads, &mut results, calls, &self.store, &events).await;
                 }
             } else {
-                // Mutatif : sérialisé, jamais en parallèle d'un autre mutatif.
+                // Mutative: serialized, never parallel with another mutative.
                 match execute_one(
                     &self.tools,
                     &self.gate,
@@ -1064,56 +1068,45 @@ impl TurnEngine {
                     cancel,
                     &events,
                     call,
+                    desc,
                 )
                 .await
                 {
                     Ok(ex) => results[idx] = Some(ex),
                     Err(e) => {
-                        // C3 : avant de propager l'erreur, l'appel mutatif
-                        // reçoit d'abord son état terminal synthétique
-                        // (clôture `failed` best-effort + sortie fixe, même
-                        // style que les lectures en échec — jamais le détail
-                        // de l'erreur store, règle 6) ; puis les lectures en
-                        // vol sont drainées — chaque sœur reçoit son état
-                        // terminal, et le balayage final de `drain_reads`
-                        // couvre les lectures jamais lancées.
-                        if let Err(fe) = self
-                            .store
-                            .finish_tool_call(
-                                &call.id,
-                                ToolStatus::Failed.as_str(),
-                                Some(ENGINE_CLOSE),
-                            )
-                            .await
-                        {
-                            // NX-FU-01 : l'appel est déjà clos (reprise) —
-                            // ignoré ; le reste est journalisé.
-                            if !matches!(fe, nexum_store::Error::ToolCallAlreadyClosed(_)) {
-                                tracing::warn!(tool_call = %call.id, "finish_tool_call : {fe}");
-                            }
-                        }
-                        let _ = events.send(EngineEvent::ToolCallFinished {
-                            id: call.id.clone(),
-                            status: ToolStatus::Failed,
-                            output: ENGINE_OUTPUT.to_owned(),
-                        });
-                        results[idx] = Some(ToolExecution {
-                            id: call.id.clone(),
-                            output: ENGINE_OUTPUT.to_owned(),
-                        });
+                        // C3: before propagating the error, the mutative
+                        // call first receives its synthetic terminal state
+                        // (best-effort `failed` close + fixed output, same
+                        // style as failed reads — never the store error
+                        // detail, rule 6); then the in-flight reads are
+                        // drained — every sister receives its terminal
+                        // state, and the final sweep of `drain_reads`
+                        // covers the reads never launched.
+                        let failure = ToolTaskFailure::Engine(e);
+                        results[idx] = Some(
+                            failed_call_terminal(&self.store, &events, &call.id, &failure).await,
+                        );
                         drain_reads(&mut reads, &mut results, calls, &self.store, &events).await;
-                        // Historique valide malgré l'erreur : l'assistant
-                        // (avec ses calls) est déjà persisté — une réponse
-                        // tool par call est écrite (sorties réelles ou
-                        // synthétiques, redigées à la source comme le chemin
-                        // nominal), sinon le prompt suivant projetterait un
-                        // historique invalide pour un provider strict et
-                        // bloquerait la session.
+                        // Valid history despite the error: the assistant
+                        // (with its calls) is already persisted — a tool
+                        // reply per call is written (actual or synthetic
+                        // outputs, redacted at the source like the nominal
+                        // path), otherwise the next prompt would project an
+                        // invalid history for a strict provider and block
+                        // the session.
                         let executions: Vec<ToolExecution> =
                             results.into_iter().flatten().collect();
                         self.append_tool_replies(&cfg.session_id, &cfg.turn_id, &executions)
                             .await?;
-                        return Err(e);
+                        // `failure` carries the exact engine error to
+                        // propagate (`Panic` is only produced by read tasks,
+                        // never on this mutative path).
+                        return Err(match failure {
+                            ToolTaskFailure::Engine(e) => e,
+                            ToolTaskFailure::Panic => {
+                                unreachable!("mutative path only carries engine errors")
+                            }
+                        });
                     }
                 }
             }
@@ -1124,24 +1117,24 @@ impl TurnEngine {
     }
 }
 
-/// Échec interne d'une tâche de lecture (C3) : erreur moteur remontée par
-/// `execute_one`, ou panic du handler intercepté dans la tâche. Le tuple
-/// `(idx, Result)` de la tâche reste complet dans les deux cas.
+/// Internal failure of a read task (C3): engine error surfaced by
+/// `execute_one`, or handler panic intercepted inside the task. The task's
+/// `(idx, Result)` tuple stays complete in both cases.
 #[derive(Debug)]
 enum ToolTaskFailure {
-    /// Erreur moteur (store) remontée par `execute_one`.
+    /// Engine (store) error surfaced by `execute_one`.
     Engine(EngineError),
-    /// Panic intercepté (payload journalisé en Debug, jamais propagé).
+    /// Intercepted panic (payload logged in Debug, never propagated).
     Panic,
 }
 
-/// Joint **une** tâche de lecture et affecte son slot (C3) : succès →
-/// résultat ; échec moteur ou panic intercepté → état terminal synthétique.
-/// Ne sort jamais sur une erreur — une `JoinError` inattendue (inatteignable
-/// en pratique, le panic étant intercepté dans la tâche) est journalisée et
-/// le drain continue ; le balayage final (`finalize_lost_slots`) garantit
-/// ensuite un état terminal pour tout slot resté `None` — filet désormais
-/// inconditionnel.
+/// Joins **one** read task and fills its slot (C3): success → result;
+/// engine failure or intercepted panic → synthetic terminal state.
+/// Never exits on an error — an unexpected `JoinError` (unreachable in
+/// practice, the panic being intercepted inside the task) is logged and the
+/// drain continues; the final sweep (`finalize_lost_slots`) then guarantees
+/// a terminal state for every slot left `None` — a net that is now
+/// unconditional.
 async fn join_one_read(
     reads: &mut JoinSet<(usize, Result<ToolExecution, ToolTaskFailure>)>,
     results: &mut [Option<ToolExecution>],
@@ -1161,9 +1154,9 @@ async fn join_one_read(
     }
 }
 
-/// Drain exhaustif des lectures en vol (C3) : boucle jusqu'à ce que le
-/// `JoinSet` soit vide, quelle que soit l'issue de chaque tâche, puis
-/// balayage final inconditionnel des slots restés sans état terminal.
+/// Exhaustive drain of in-flight reads (C3): loop until the `JoinSet` is
+/// empty, whatever the outcome of each task, then unconditional final sweep
+/// of the slots left without a terminal state.
 async fn drain_reads(
     reads: &mut JoinSet<(usize, Result<ToolExecution, ToolTaskFailure>)>,
     results: &mut [Option<ToolExecution>],
@@ -1177,14 +1170,14 @@ async fn drain_reads(
     finalize_lost_slots(results, calls, store, events).await;
 }
 
-/// Filet final (C3) : tout slot resté `None` après le drain — une
-/// `JoinError` (tâche abortée, inatteignable en pratique) dans
-/// `join_one_read`, ou une lecture jamais lancée après l'échec du chemin
-/// mutatif — reçoit un état terminal synthétique : clôture `failed`
-/// best-effort (`ToolCallAlreadyClosed` ignoré, NX-FU-01), événement
-/// `ToolCallFinished{Failed}` émis (invariant « toujours émise », NX-010),
-/// sortie fixe vers le modèle (jamais le détail interne, règle 6). Coût
-/// O(batch) — aucun slot `None` sur le chemin nominal.
+/// Final safety net (C3): every slot left `None` after the drain — a
+/// `JoinError` (aborted task, unreachable in practice) in
+/// `join_one_read`, or a read never launched after the mutative path
+/// failure — receives a synthetic terminal state: best-effort `failed`
+/// close (`ToolCallAlreadyClosed` ignored, NX-FU-01),
+/// `ToolCallFinished{Failed}` event emitted ("always emitted" invariant,
+/// NX-010), fixed output to the model (never the internal detail, rule 6).
+/// O(batch) cost — no `None` slot on the nominal path.
 async fn finalize_lost_slots(
     results: &mut [Option<ToolExecution>],
     calls: &[ModelToolCall],
@@ -1198,17 +1191,7 @@ async fn finalize_lost_slots(
             continue;
         }
         let id = &calls[i].id;
-        if let Err(e) = store
-            .finish_tool_call(id, ToolStatus::Failed.as_str(), Some(LOST_CLOSE))
-            .await
-        {
-            // NX-FU-01 : l'appel est déjà clos (reprise) — ignoré ; le reste
-            // (dont une row absente pour une lecture jamais lancée) est
-            // journalisé sans interrompre le balayage.
-            if !matches!(e, nexum_store::Error::ToolCallAlreadyClosed(_)) {
-                tracing::warn!(tool_call = %id, "finish_tool_call : {e}");
-            }
-        }
+        finish_best_effort(store, id, ToolStatus::Failed.as_str(), Some(LOST_CLOSE)).await;
         let _ = events.send(EngineEvent::ToolCallFinished {
             id: id.to_owned(),
             status: ToolStatus::Failed,
@@ -1221,16 +1204,46 @@ async fn finalize_lost_slots(
     }
 }
 
-/// Sorties fixes des états terminaux synthétiques d'échec interne — jamais
-/// le détail de l'erreur ni le payload d'un panic (règle 6).
+/// Fixed outputs of the synthetic terminal states for internal failure —
+/// never the error detail nor a panic payload (rule 6).
 const ENGINE_CLOSE: &str = "erreur interne du harness ; état incertain";
 const ENGINE_OUTPUT: &str = "erreur interne : échec de l'exécution de l'outil";
 
-/// État terminal d'un appel dont l'exécution interne a échoué (erreur store
-/// moteur) ou paniqué (intercepté, C3) : clôture best-effort en `failed`
-/// (`ToolCallAlreadyClosed` ignoré, NX-FU-01), événement
-/// `ToolCallFinished{Failed}` émis, sortie fixe vers le modèle — JAMAIS le
-/// détail de l'erreur ni le payload du panic (règle 6).
+/// Best-effort terminal close of a tool call (NX-010): a call already
+/// closed by a takeover is silently ignored (`ToolCallAlreadyClosed`,
+/// NX-FU-01); any other store error is logged and the caller continues.
+async fn finish_best_effort(store: &Store, id: &str, status: &str, close: Option<&str>) {
+    if let Err(e) = store.finish_tool_call(id, status, close).await
+        && !matches!(e, nexum_store::Error::ToolCallAlreadyClosed(_))
+    {
+        tracing::warn!(tool_call = %id, "finish_tool_call : {e}");
+    }
+}
+
+/// Propagating terminal close of a tool call (NX-010): a call already
+/// closed by a takeover is warned and swallowed (NX-FU-01 — the turn is
+/// dropped at the next lease check); any other store error is propagated.
+async fn finish_or_err(
+    store: &Store,
+    id: &str,
+    status: &str,
+    close: Option<&str>,
+) -> Result<(), EngineError> {
+    match store.finish_tool_call(id, status, close).await {
+        Ok(()) => Ok(()),
+        Err(e) if matches!(e, nexum_store::Error::ToolCallAlreadyClosed(_)) => {
+            tracing::warn!(tool_call = %id, "finish_tool_call : {e}");
+            Ok(())
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Terminal state of a call whose internal execution failed (engine store
+/// error) or panicked (intercepted, C3): best-effort `failed` close
+/// (`ToolCallAlreadyClosed` ignored, NX-FU-01),
+/// `ToolCallFinished{Failed}` event emitted, fixed output to the model —
+/// NEVER the error detail nor the panic payload (rule 6).
 async fn failed_call_terminal(
     store: &Store,
     events: &mpsc::UnboundedSender<EngineEvent>,
@@ -1241,22 +1254,12 @@ async fn failed_call_terminal(
     const PANIC_OUTPUT: &str = "erreur interne : panic de l'outil";
     let (close, output) = match failure {
         ToolTaskFailure::Engine(e) => {
-            tracing::warn!(tool_call = %id, error = %e, "tâche de lecture en échec");
+            tracing::warn!(tool_call = %id, error = %e, "tool execution failed");
             (ENGINE_CLOSE, ENGINE_OUTPUT)
         }
         ToolTaskFailure::Panic => (PANIC_CLOSE, PANIC_OUTPUT),
     };
-    if let Err(e) = store
-        .finish_tool_call(id, ToolStatus::Failed.as_str(), Some(close))
-        .await
-    {
-        // NX-FU-01 : l'appel est déjà clos (reprise) — ignoré ; le reste est
-        // journalisé sans interrompre le drain (les sœurs reçoivent leur
-        // état terminal).
-        if !matches!(e, nexum_store::Error::ToolCallAlreadyClosed(_)) {
-            tracing::warn!(tool_call = %id, "finish_tool_call : {e}");
-        }
-    }
+    finish_best_effort(store, id, ToolStatus::Failed.as_str(), Some(close)).await;
     let _ = events.send(EngineEvent::ToolCallFinished {
         id: id.to_owned(),
         status: ToolStatus::Failed,
@@ -1268,18 +1271,18 @@ async fn failed_call_terminal(
     }
 }
 
-/// Résultat d'un appel d'outil (persisté + réinjecté dans l'historique).
+/// Result of a tool call (persisted + re-injected into the history).
 #[derive(Debug, Clone)]
 struct ToolExecution {
     id: String,
     output: String,
 }
 
-/// Exécute un appel d'outil unique : permission, dispatch, redaction,
-/// tronquage, trace persistée, événement final (NX-010).
+/// Executes a single tool call: permission, dispatch, redaction,
+/// truncation, persisted trace, final event (NX-010).
 #[expect(
     clippy::too_many_arguments,
-    reason = "contexte du tour + appel ; le moteur passe tout par référence"
+    reason = "turn context + call; the engine passes everything by reference"
 )]
 async fn execute_one(
     tools: &Registry,
@@ -1292,10 +1295,13 @@ async fn execute_one(
     cancel: &CancellationToken,
     events: &mpsc::UnboundedSender<EngineEvent>,
     call: &ModelToolCall,
+    desc: Option<(ToolKind, bool, String, SideEffect)>,
 ) -> Result<ToolExecution, EngineError> {
-    let (kind, mutates, title, side_effect) = tools
-        .describe(&call.name, &call.arguments)
-        .unwrap_or((ToolKind::Other, false, call.name.clone(), SideEffect::None));
+    // Fallback intentionally diverging from the routing decision in
+    // `execute_tools` (unknown tool: routed by `call.name == "shell"` there,
+    // `mutates = false` here for the trace).
+    let (kind, mutates, title, side_effect) =
+        desc.unwrap_or((ToolKind::Other, false, call.name.clone(), SideEffect::None));
 
     let tool_call = ToolCall {
         id: call.id.clone(),
@@ -1315,7 +1321,7 @@ async fn execute_one(
         raw_input: call.arguments.clone(),
     });
 
-    // Trace : statut initial `in_progress` (NX-010).
+    // Trace: initial status `in_progress` (NX-010).
     let seq = store.next_seq(session).await?;
     store
         .record_tool_call(
@@ -1330,7 +1336,7 @@ async fn execute_one(
         )
         .await?;
 
-    // Médiation de permissions (NX-032).
+    // Permission mediation (NX-032).
     let decision = match gate.evaluate(session, &scope, &target).await {
         PermissionAction::Allow => PermissionDecision::AllowOnce,
         PermissionAction::Deny => PermissionDecision::Deny,
@@ -1338,22 +1344,13 @@ async fn execute_one(
     };
 
     if decision == PermissionDecision::Deny {
-        if let Err(e) = store
-            .finish_tool_call(
-                &call.id,
-                ToolStatus::Denied.as_str(),
-                Some("refusé par politique"),
-            )
-            .await
-        {
-            // NX-FU-01 : l'appel est déjà clos (reprise) — avertissement et
-            // continuation ; le tour est abandonné au prochain contrôle de
-            // lease.
-            if !matches!(e, nexum_store::Error::ToolCallAlreadyClosed(_)) {
-                return Err(e.into());
-            }
-            tracing::warn!(tool_call = %call.id, "finish_tool_call : {e}");
-        }
+        finish_or_err(
+            store,
+            &call.id,
+            ToolStatus::Denied.as_str(),
+            Some("refusé par politique"),
+        )
+        .await?;
         let _ = events.send(EngineEvent::ToolCallFinished {
             id: call.id.clone(),
             status: ToolStatus::Denied,
@@ -1366,23 +1363,22 @@ async fn execute_one(
     }
 
     if decision == PermissionDecision::AllowAlways {
-        // P0-E : garde fail-closed — une commande shell composée (`&&`,
-        // `||`, `|`, `;`, `&`, backtick, `$(`, redirections, retour à la
-        // ligne aplati en `"; "`) ne persiste **jamais** de règle, une
-        // cible **vide** non plus (M3 : une cible vide donnerait une règle
-        // `{}` = tout le scope en auto-allow pour la session, quel que soit
-        // le scope), et une cible portant un **secret** encore moins (C7 :
-        // le préfixe serait persisté en clair dans `permission_rules.rule`).
-        // Dans tous les cas : downgrade en AllowOnce (l'outil s'exécute,
-        // sans `remember`). La voie ACP ne propose l'option « toujours »
-        // dans aucun de ces cas (P0-E ; le point ACP est pris en charge
-        // séparément) ; ici la garde couvre les autres voies et un vote
-        // tardif d'un client non conforme — défense en profondeur. `target`
-        // est la cible produite par `scope_and_target` (commande complète
-        // normalisée pour `shell`). `contains_secret` (une passe de
-        // redaction) n'est évaluée QUE sur ce chemin rare (vote « toujours »)
-        // : le matching des règles (`evaluate`, `matches_rule`) reste
-        // inchangé, aucun travail ajouté sur le chemin chaud.
+        // P0-E: fail-closed guard — a compound shell command (`&&`, `||`,
+        // `|`, `;`, `&`, backtick, `$(`, redirections, newline flattened
+        // into `"; "`) never persists **any** rule, neither does an
+        // **empty** target (M3: an empty target would yield a rule `{}` =
+        // the whole scope auto-allowed for the session, whatever the scope),
+        // and a target carrying a **secret** even less (C7: the prefix would
+        // be persisted in clear in `permission_rules.rule`). In every case:
+        // downgrade to AllowOnce (the tool runs, without `remember`). The
+        // ACP path does not offer the "always" option in any of these cases
+        // (P0-E; the ACP side is handled separately); here the guard covers
+        // the other paths and a late vote from a non-compliant client —
+        // defense in depth. `target` is the target produced by
+        // `scope_and_target` (full normalized command for `shell`).
+        // `contains_secret` (one redaction pass) is evaluated ONLY on this
+        // rare path ("always" vote): rule matching (`evaluate`,
+        // `matches_rule`) is unchanged, no work added on the hot path.
         if (scope == "shell" && is_compound_shell(&target))
             || target.is_empty()
             || nexum_store::contains_secret(&target)
@@ -1396,9 +1392,9 @@ async fn execute_one(
         }
     }
 
-    let (status, output) = run_tool(tools, cwd, session, cancel, call).await;
-    // §7.5 : un tool annulé reçoit un contenu explicite « annulé avant
-    // achèvement » ; un tool déjà terminé garde `completed`.
+    let (status, output) = run_tool(tools, cwd, session, cancel, &tool_call).await;
+    // §7.5: a cancelled tool receives explicit "cancelled before completion"
+    // content; a tool already finished keeps `completed`.
     let (status, output) = if cancel.is_cancelled() && !matches!(status, ToolStatus::Completed) {
         (
             ToolStatus::Cancelled,
@@ -1407,18 +1403,7 @@ async fn execute_one(
     } else {
         (status, output)
     };
-    if let Err(e) = store
-        .finish_tool_call(&call.id, status.as_str(), Some(&output))
-        .await
-    {
-        // NX-FU-01 : l'appel est déjà clos (reprise) — avertissement et
-        // continuation ; le tour est abandonné au prochain contrôle de lease.
-        // Les autres erreurs conservent le comportement existant.
-        if !matches!(e, nexum_store::Error::ToolCallAlreadyClosed(_)) {
-            return Err(e.into());
-        }
-        tracing::warn!(tool_call = %call.id, "finish_tool_call : {e}");
-    }
+    finish_or_err(store, &call.id, status.as_str(), Some(&output)).await?;
     let _ = events.send(EngineEvent::ToolCallFinished {
         id: call.id.clone(),
         status,
@@ -1436,47 +1421,42 @@ async fn run_tool(
     cwd: &std::path::Path,
     session: &str,
     cancel: &CancellationToken,
-    call: &ModelToolCall,
+    tool_call: &ToolCall,
 ) -> (ToolStatus, String) {
     let cwd = cwd.to_path_buf();
     let ctx = ToolCtx {
         cancel: cancel.clone(),
         cwd: cwd.clone(),
         roots: vec![cwd.clone()],
-        // NX-FU-04/R2 : le composant `session` est assaini (aucun séparateur
-        // ni `..` ne peut s'insérer dans le chemin d'artefacts).
+        // NX-FU-04/R2: the `session` component is sanitized (no separator or
+        // `..` can be inserted into the artifact path).
         artifacts_dir: cwd
             .join(".nexum")
             .join("artifacts")
             .join(nexum_tools::confinement::sanitize_filename(session)),
     };
-    let tool_call = ToolCall {
-        id: call.id.clone(),
-        name: call.name.clone(),
-        arguments: call.arguments.clone(),
-        kind: ToolKind::Other,
-        mutates: true,
-        title: String::new(),
-    };
     let policy = TruncationPolicy::default();
-    match tools.dispatch(&tool_call, &ctx).await {
+    match tools.dispatch(tool_call, &ctx).await {
         Ok(result) => {
-            // Règle 6 : redaction avant retour au modèle ; puis tronquage
-            // avec artefact de conservation (NX-026/027).
+            // Rule 6: redaction before returning to the model; then
+            // truncation with a retention artifact (NX-026/027).
             let redacted = nexum_store::redact(&result.output);
-            // NX-FU-04 : l'artefact est un effet interne privilégié du
-            // harness (jamais déclenché par un appel modèle direct) — pas de
-            // gate de permission, mais le chemin est validé AVANT écriture
-            // par le confinement partagé (canonicalisation + sous-root,
-            // `deny_nexum = false` : `.nexum/artifacts` est notre propre
-            // réserve interne) ; le nom de fichier est assaini (R2, réserve
-            // du lot P0-A). Refus (ex. `.nexum` redirigé hors workspace par
-            // une jonction) → pas d'artefact : `artifact_path = None`, le
-            // marqueur signale une sortie tronquée sans version complète —
-            // comportement dégradé explicite, l'opération d'outil ne
-            // échoue pas. Limite TOCTOU : voir `nexum_tools::confinement`.
-            let artifact_name =
-                nexum_tools::confinement::sanitize_filename(&format!("{}-{}", call.name, call.id));
+            // NX-FU-04: the artifact is a privileged internal effect of the
+            // harness (never triggered by a direct model call) — no
+            // permission gate, but the path is validated BEFORE writing by
+            // the shared confinement (canonicalization + under-root,
+            // `deny_nexum = false`: `.nexum/artifacts` is our own internal
+            // store); the file name is sanitized (R2, P0-A batch
+            // reservation). Refusal (e.g. `.nexum` redirected out of the
+            // workspace by a junction) → no artifact: `artifact_path =
+            // None`, the marker signals a truncated output without a
+            // complete version — explicit degraded behavior, the tool
+            // operation does not fail. TOCTOU limit: see
+            // `nexum_tools::confinement`.
+            let artifact_name = nexum_tools::confinement::sanitize_filename(&format!(
+                "{}-{}",
+                tool_call.name, tool_call.id
+            ));
             let artifact = ctx.artifacts_dir.join(format!("{artifact_name}.txt"));
             let artifact = nexum_tools::confinement::Confine::confine(
                 std::slice::from_ref(&cwd),
@@ -1501,15 +1481,15 @@ async fn run_tool(
     }
 }
 
-/// Estimation du contexte courant (filet du déclencheur, M3) : somme des
-/// tokens estimés des messages (chars/4, CJK ×1.5).
+/// Current context estimate (trigger safety net, M3): sum of the estimated
+/// tokens of the messages (chars/4, CJK ×1.5).
 #[must_use]
 fn estimate_context(messages: &[ChatMessage]) -> u32 {
     messages.iter().map(|m| estimate_tokens(&m.content)).sum()
 }
 
-/// Rôle projeté pour le plan de rétention (le résumé `compaction` compte
-/// comme du système : il n'ordonnne pas la coupe).
+/// Role projected for the retention plan (the `compaction` summary counts
+/// as system: it does not drive the cut).
 #[must_use]
 fn stored_role(role: &str) -> Role {
     match role {
@@ -1520,8 +1500,8 @@ fn stored_role(role: &str) -> Role {
     }
 }
 
-/// Représentation texte d'un message pour la trace du vérificateur : les ids
-/// d'appels d'outils et leurs résultats y figurent (base de l'évidence).
+/// Text representation of a message for the verifier trace: tool call ids
+/// and their results are included (basis of the evidence).
 fn trace_entries(messages: &[ChatMessage]) -> Vec<String> {
     messages
         .iter()
@@ -1551,7 +1531,8 @@ fn trace_entries(messages: &[ChatMessage]) -> Vec<String> {
         .collect()
 }
 
-/// Tronque une sortie pour la trace (le bornage global 256 Ko est fait ensuite).
+/// Truncates an output for the trace (the global 256 KiB bound is applied
+/// afterwards).
 fn truncate_for_trace(s: &str) -> String {
     const MAX: usize = 2_000;
     if s.len() <= MAX {
@@ -1573,8 +1554,7 @@ mod tests {
 
     type TestBoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
-    /// Outil de test qui panique (C3) : registre construit dans le test,
-    /// jamais en prod.
+    /// Test tool that panics (C3): registry built in the test, never in prod.
     struct PanicTool;
 
     impl ToolHandler for PanicTool {
@@ -1587,8 +1567,8 @@ mod tests {
         }
     }
 
-    /// Outil de test lent (C3) : laisse les lectures « en vol » pendant que le
-    /// chemin mutatif échoue.
+    /// Slow test tool (C3): keeps the reads "in flight" while the mutative
+    /// path fails.
     struct SlowTool;
 
     impl ToolHandler for SlowTool {
@@ -1618,7 +1598,7 @@ mod tests {
         }
     }
 
-    /// Vote « toujours » systématique (tests du chemin `AllowAlways`, P0-E).
+    /// Systematic "always" vote (tests of the `AllowAlways` path, P0-E).
     struct AllowAlwaysAsk;
 
     impl PermissionAsk for AllowAlwaysAsk {
@@ -1633,9 +1613,9 @@ mod tests {
         }
     }
 
-    /// Vote « toujours » et COMPTE les sollicitations (C7) : une règle
-    /// persistée court-circuiterait le vote (`Allow` sans `ask`) — le
-    /// compteur prouve que chaque tour repasse par le vote.
+    /// "Always" vote that COUNTS the solicitations (C7): a persisted rule
+    /// would short-circuit the vote (`Allow` without `ask`) — the counter
+    /// proves that every turn goes through the vote again.
     struct CountingAllowAlwaysAsk {
         asks: std::sync::atomic::AtomicUsize,
     }
@@ -1755,8 +1735,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// P0-E : un AllowAlways sur une commande shell composée ne persiste
-    /// **aucune** règle (downgrade AllowOnce) — l'outil s'exécute quand même.
+    /// P0-E: an AllowAlways on a compound shell command persists **no**
+    /// rule (downgrade to AllowOnce) — the tool still runs.
     #[tokio::test]
     async fn allow_always_on_compound_shell_persists_no_rule() {
         let tmp = std::env::temp_dir().join(format!("nexum-core-aa-x-{}", std::process::id()));
@@ -1807,8 +1787,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// P0-E : AllowAlways sur une commande simple persiste la règle
-    /// (comportement inchangé).
+    /// P0-E: AllowAlways on a simple command persists the rule (unchanged
+    /// behavior).
     #[tokio::test]
     async fn allow_always_on_simple_shell_persists_rule() {
         let tmp = std::env::temp_dir().join(format!("nexum-core-aa-s-{}", std::process::id()));
@@ -1854,12 +1834,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// P0-E (M3) : AllowAlways sur une cible **vide** (`command`/`path`
-    /// absents des arguments) ne persiste **aucune** règle — une cible vide
-    /// donnerait une règle `{}` = tout le scope en auto-allow pour la
-    /// session (persistée avant même l'échec de dispatch). Comportement
-    /// AllowOnce : l'appel n'est pas bloqué (statut final écrit ; l'échec
-    /// éventuel vient du dispatch, pas du gate).
+    /// P0-E (M3): AllowAlways on an **empty** target (`command`/`path`
+    /// absent from the arguments) persists **no** rule — an empty target
+    /// would yield a rule `{}` = the whole scope auto-allowed for the
+    /// session (persisted before the dispatch failure even happens).
+    /// AllowOnce behavior: the call is not blocked (final status written;
+    /// any failure comes from the dispatch, not from the gate).
     #[tokio::test]
     async fn allow_always_on_empty_target_persists_no_rule() {
         let tmp = std::env::temp_dir().join(format!("nexum-core-aa-e-{}", std::process::id()));
@@ -1893,8 +1873,8 @@ mod tests {
         );
         let (reason, events) = run(&eng, &cfg(&tmp)).await;
         assert_eq!(reason, StopReason::EndTurn);
-        // Comportement AllowOnce : l'appel suit son cours (statut final
-        // écrit), il n'est ni refusé ni re-soumis au vote.
+        // AllowOnce behavior: the call proceeds (final status written), it
+        // is neither denied nor re-submitted to the vote.
         assert!(
             events.iter().any(|e| matches!(
                 e,
@@ -1912,14 +1892,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// C7 : un AllowAlways sur une cible contenant un secret (marqueur
-    /// factice, famille clé nommée ; commande SIMPLE — aucun opérateur de
-    /// composition — donc seul `contains_secret` dégrade) devient un
-    /// AllowOnce : l'outil s'exécute, AUCUNE règle n'est persistée, et la
-    /// commande suivante IDENTIQUE repasse par le vote (le compteur `ask`
-    /// le prouve : une règle persistée aurait court-circuité le vote).
-    /// La règle ordinaire persiste, elle, normalement
-    /// (`allow_always_on_simple_shell_persists_rule`).
+    /// C7: an AllowAlways on a target containing a secret (dummy marker,
+    /// named key family; SIMPLE command — no composition operator — so only
+    /// `contains_secret` degrades it) becomes an AllowOnce: the tool runs,
+    /// NO rule is persisted, and the next IDENTICAL command goes through
+    /// the vote again (the `ask` counter proves it: a persisted rule would
+    /// have short-circuited the vote). The ordinary rule, in contrast,
+    /// persists normally (`allow_always_on_simple_shell_persists_rule`).
     #[tokio::test]
     async fn allow_always_on_secret_target_persists_no_rule() {
         let tmp = std::env::temp_dir().join(format!("nexum-core-aa-sec-{}", std::process::id()));
@@ -1936,9 +1915,10 @@ mod tests {
             asks: std::sync::atomic::AtomicUsize::new(0),
         });
         let command = "echo AWS_SECRET_ACCESS_KEY=syntheticawskey9999Xyz";
-        // Seed d'ids de tool-call distinct par tour : deux providers mock
-        // génèrent sinon les mêmes ids (`call-mock-N`) et le 2ᵉ tour échoue
-        // en `ToolCallAlreadyClosed` — artefact de test, hors sujet du test.
+        // Distinct tool-call id seed per turn: two mock providers would
+        // otherwise generate the same ids (`call-mock-N`) and the 2nd turn
+        // fails with `ToolCallAlreadyClosed` — test artifact, off-topic
+        // for the test.
         for (seed, turn_id) in [(1u64, "t1"), (2u64, "t2")] {
             let provider = Arc::new(MockProvider::with_call_id_seed(
                 vec![
@@ -1977,8 +1957,9 @@ mod tests {
                 "la commande s'exécute (comportement AllowOnce)"
             );
         }
-        // Deux tours → deux votes : la 2ᵉ commande identique repasse par le
-        // vote (Ask), la 1ʳᵉ n'ayant rien persisté qui court-circuiterait.
+        // Two turns → two votes: the 2nd identical command goes through the
+        // vote (Ask) again, the 1st having persisted nothing that would
+        // short-circuit it.
         assert_eq!(
             asker.asks.load(std::sync::atomic::Ordering::Relaxed),
             2,
@@ -2016,11 +1997,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// NX-FU-01 (F-1) : `LeaseLost` est propagé tel quel par `run_turn`,
-    /// SANS `end_turn` silencieux — le tour reste ouvert dans le store
-    /// (la reprise de l'autre owner le fermera `cancelled`). Le check de
-    /// début de tour suffit pour un test déterministe ; le check mid-tour
-    /// est le même code path propagé.
+    /// NX-FU-01 (F-1): `LeaseLost` is propagated as-is by `run_turn`,
+    /// WITHOUT a silent `end_turn` — the turn stays open in the store (the
+    /// other owner's takeover will close it `cancelled`). The turn-start
+    /// check is enough for a deterministic test; the mid-turn check is the
+    /// same propagated code path.
     #[tokio::test]
     async fn lease_lost_mid_turn_propagates() {
         let tmp = std::env::temp_dir().join(format!("nexum-core-lease-{}", std::process::id()));
@@ -2038,8 +2019,8 @@ mod tests {
         .await;
         let mut c = cfg(&tmp);
         c.lease_owner = Some("owner-x".into());
-        // Aucun lease acquis pour la session : le premier contrôle de
-        // propriété (début de tour) échoue.
+        // No lease acquired for the session: the first ownership check
+        // (turn start) fails.
         let cancel = CancellationToken::new();
         let (tx, _rx) = mpsc::unbounded_channel();
         let err = eng.run_turn(&c, &cancel, tx).await.unwrap_err();
@@ -2047,7 +2028,7 @@ mod tests {
             matches!(err, EngineError::LeaseLost),
             "erreur inattendue : {err:?}"
         );
-        // Le tour est resté ouvert : aucun `end_turn` silencieux.
+        // The turn stayed open: no silent `end_turn`.
         let check = Store::open(&tmp.join(format!("core-{}.db", std::process::id())))
             .await
             .unwrap();
@@ -2079,10 +2060,10 @@ mod tests {
         TurnEngine::new(provider, registry, gate, store, Arc::new(AllowAllAsk))
     }
 
-    /// « Fausse complétion » rejetée (M5, gate) : le modèle affirme la fin
-    /// sans preuve ; le vérificateur (mock) prétend `pass` mais cite un
-    /// tool-call inexistant → le contrôle d'évidence impose `fail` → mode
-    /// objectif → `budget` après 3 reprises. Jamais de `verified`.
+    /// "False completion" rejected (M5, gate): the model claims the end
+    /// without proof; the verifier (mock) claims `pass` but cites a
+    /// non-existent tool call → the evidence check forces `fail` →
+    /// objective mode → `budget` after 3 retries. Never `verified`.
     #[tokio::test]
     async fn false_completion_rejected() {
         let tmp = std::env::temp_dir().join(format!("nexum-core-fc-{}", std::process::id()));
@@ -2128,8 +2109,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// NX-065 : sur un tour multi-outils, **un seul** appel vérificateur (pas de
-    /// vérification par tool-call) ; pass → `verified`.
+    /// NX-065: on a multi-tool turn, **a single** verifier call (no
+    /// per-tool-call verification); pass → `verified`.
     #[tokio::test]
     async fn one_verifier_call_for_many_tools() {
         let tmp = std::env::temp_dir().join(format!("nexum-core-1v-{}", std::process::id()));
@@ -2167,15 +2148,16 @@ mod tests {
         let (tx, _rx) = mpsc::unbounded_channel();
         let reason = eng.run_turn(&cfg, &cancel, tx).await.unwrap();
         assert_eq!(reason, StopReason::Verified, "pass prouvé → `verified`");
-        // 3 appels modèle au total (2 principaux + 1 vérificateur) : pas de
-        // vérification par tool-call (10 outils ≠ 10 vérifications).
+        // 3 model calls in total (2 main + 1 verifier): no per-tool-call
+        // verification (10 tools ≠ 10 verifications).
         assert_eq!(provider.remaining_steps(), 0);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    // ---- P0-B : sur-comptage quadratique de `spent_tokens` ----
+    // ---- P0-B: quadratic over-counting of `spent_tokens` ----
 
-    /// Somme des usages émis par le provider au fil des itérations d'un tour.
+    /// Sum of the usages emitted by the provider across the iterations of a
+    /// turn.
     fn sum_usage(events: &[EngineEvent]) -> i64 {
         events
             .iter()
@@ -2189,17 +2171,18 @@ mod tests {
             .sum()
     }
 
-    /// P0-B : `spent_tokens` cumule les deltas d'itération — K itérations
-    /// d'usage connu donnent Σ usage.total(), pas la somme des cumuls
-    /// (sur-comptage quadratique x·k·(k+1)/2). Le mock émet `12 + nb de
-    /// caractères du texte` par itération ; ici 3×(12+0) + (12+3) = 51.
+    /// P0-B: `spent_tokens` accumulates the iteration deltas — K iterations
+    /// of known usage yield Σ usage.total(), not the sum of the running
+    /// totals (quadratic over-counting x·k·(k+1)/2). The mock emits
+    /// `12 + number of characters in the text` per iteration; here
+    /// 3×(12+0) + (12+3) = 51.
     #[tokio::test]
     async fn spent_tokens_sum_of_iteration_deltas() {
         let tmp = std::env::temp_dir().join(format!("nexum-core-p0b-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&tmp);
         std::fs::write(tmp.join("a.txt"), "contenu").unwrap();
-        // 3 itérations d'appels d'outils (1 step chacune, usage 12+0) puis
-        // 1 itération texte (« fin », usage 12+3) : Σ = 3×12 + 15 = 51.
+        // 3 tool-call iterations (1 step each, usage 12+0) then 1 text
+        // iteration ("fin", usage 12+3): Σ = 3×12 + 15 = 51.
         let mut script: Vec<nexum_model::mock::ScriptStep> = (0..3)
             .map(|_| {
                 nexum_model::mock::ScriptStep::ToolCalls(vec![(
@@ -2226,8 +2209,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// P0-B : deux tours successifs — le 2ᵉ tour additionne ses deltas à ceux
-    /// du 1ᵉʳ, sans reset ni double comptage.
+    /// P0-B: two successive turns — the 2nd turn adds its deltas to the
+    /// 1st's, without reset or double counting.
     #[tokio::test]
     async fn two_turns_accumulate_spent_tokens() {
         let tmp = std::env::temp_dir().join(format!("nexum-core-p0b2-{}", std::process::id()));
@@ -2246,13 +2229,13 @@ mod tests {
         )
         .await;
 
-        // Tour 1 : 2 itérations → 12 + (12 + 7) = 31.
+        // Turn 1: 2 iterations → 12 + (12 + 7) = 31.
         let (r1, e1) = run(&eng, &cfg(&tmp)).await;
         assert_eq!(r1, StopReason::EndTurn);
         let d1 = sum_usage(&e1);
         assert_eq!(d1, 31);
 
-        // Tour 2 : 1 itération → 12 + 6 = 18.
+        // Turn 2: 1 iteration → 12 + 6 = 18.
         let mut c2 = cfg(&tmp);
         c2.turn_id = "t2".into();
         let (r2, e2) = run(&eng, &c2).await;
@@ -2273,8 +2256,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// Non-régression (P0-B) : l'arrêt budgétaire EN MÉMOIRE est inchangé —
-    /// le cumul `total_tokens` dépasse `max_tokens` → `StopReason::Budget`.
+    /// Non-regression (P0-B): the IN-MEMORY budget stop is unchanged — the
+    /// `total_tokens` running total exceeds `max_tokens` →
+    /// `StopReason::Budget`.
     #[tokio::test]
     async fn budget_stop_when_max_tokens_exceeded() {
         let tmp = std::env::temp_dir().join(format!("nexum-core-p0b3-{}", std::process::id()));
@@ -2285,19 +2269,19 @@ mod tests {
         )
         .await;
         let mut c = cfg(&tmp);
-        c.budgets.max_tokens = 10; // 1ʳᵉ itération : 12 + 7 = 19 > 10.
+        c.budgets.max_tokens = 10; // 1st iteration: 12 + 7 = 19 > 10.
         let (reason, _) = run(&eng, &c).await;
         assert_eq!(reason, StopReason::Budget);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    // ---- C3 : drain exhaustif du JoinSet dans `execute_tools` ----
+    // ---- C3: exhaustive JoinSet drain in `execute_tools` ----
 
-    /// C3 : un panic dans une tâche de lecture est un échec terminal de CET
-    /// appel (statut `failed` persisté avec le texte « effet externe
-    /// incertain », événement Failed émis, sortie fixe sans payload) — le
-    /// tour continue et la sœur livre son résultat : une réponse tool par
-    /// appel dans `load_messages`.
+    /// C3: a panic in a read task is a terminal failure of THIS call (status
+    /// `failed` persisted with the "uncertain external effect" text, Failed
+    /// event emitted, fixed output without payload) — the turn continues and
+    /// the sister delivers its result: one tool reply per call in
+    /// `load_messages`.
     #[tokio::test]
     async fn panicking_read_tool_fails_terminal_and_turn_continues() {
         let tmp = std::env::temp_dir().join(format!("nexum-core-panic-{}", std::process::id()));
@@ -2341,7 +2325,7 @@ mod tests {
             "le tour continue après le panic"
         );
 
-        // Événement Failed émis avec la sortie fixe (payload du panic absent).
+        // Failed event emitted with the fixed output (panic payload absent).
         assert!(
             events.iter().any(|e| matches!(e,
                 EngineEvent::ToolCallFinished { status: ToolStatus::Failed, output, .. }
@@ -2350,8 +2334,8 @@ mod tests {
             "événement Failed attendu : {events:?}"
         );
 
-        // Trace persistée : le paniqué est `failed` avec le texte terminal,
-        // la sœur est `completed`.
+        // Persisted trace: the panicked one is `failed` with the terminal
+        // text, the sister is `completed`.
         let calls = store.load_tool_calls("s1").await.unwrap();
         assert_eq!(calls.len(), 2);
         let panicked = calls
@@ -2371,7 +2355,7 @@ mod tests {
             "la sœur a livré son résultat : {calls:?}"
         );
 
-        // Exactement une réponse tool par appel dans l'historique.
+        // Exactly one tool reply per call in the history.
         let msgs = store.load_messages("s1").await.unwrap();
         let tools: Vec<&StoredMessage> = msgs.iter().filter(|m| m.role == "tool").collect();
         assert_eq!(tools.len(), 2, "une réponse tool par appel : {tools:?}");
@@ -2384,11 +2368,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// C3 : une tâche de lecture en erreur store (collision UNIQUE volontaire
-    /// sur `tool_calls.id` — l'id `call-mock-2` est pré-écrit et déjà clos)
-    /// reçoit un état terminal synthétique (`failed` en mémoire, événement
-    /// Failed) sans abandonner la sœur — qui reste `completed` — et une
-    /// réponse tool par appel est bien persistée.
+    /// C3: a read task with a store error (intentional UNIQUE collision on
+    /// `tool_calls.id` — the id `call-mock-2` is pre-written and already
+    /// closed) receives a synthetic terminal state (`failed` in memory,
+    /// Failed event) without abandoning the sister — which stays
+    /// `completed` — and one tool reply per call is properly persisted.
     #[tokio::test]
     async fn read_task_store_error_gets_terminal_state() {
         let tmp = std::env::temp_dir().join(format!("nexum-core-readfail-{}", std::process::id()));
@@ -2402,9 +2386,9 @@ mod tests {
             .create_session("s1", tmp.to_str().unwrap(), "mock")
             .await
             .unwrap();
-        // Pré-écrit l'id que le mock attribuera au 2ᵉ appel (`call-mock-2`),
-        // déjà clos sur un tour dédié (FK `turns`) : `record_tool_call`
-        // échouera (UNIQUE(id)) en pleine exécution de la tâche.
+        // Pre-writes the id the mock will assign to the 2nd call
+        // (`call-mock-2`), already closed on a dedicated turn (FK `turns`):
+        // `record_tool_call` will fail (UNIQUE(id)) mid-task execution.
         store.begin_turn("tpre", "s1").await.unwrap();
         let seq = store.next_seq("s1").await.unwrap();
         store
@@ -2454,7 +2438,7 @@ mod tests {
             "les sœurs livrent, le tour finit"
         );
 
-        // Événement Failed avec la sortie fixe (détail de l'erreur store absent).
+        // Failed event with the fixed output (store error detail absent).
         assert!(
             events.iter().any(|e| matches!(e,
                 EngineEvent::ToolCallFinished { status: ToolStatus::Failed, output, .. }
@@ -2463,8 +2447,9 @@ mod tests {
             "événement Failed attendu : {events:?}"
         );
 
-        // La sœur est complète ; la row pré-écrite (déjà close) est préservée
-        // telle quelle — la clôture best-effort n'écrase pas un statut final.
+        // The sister is complete; the pre-written row (already closed) is
+        // preserved as-is — the best-effort close does not overwrite a
+        // final status.
         let calls = store.load_tool_calls("s1").await.unwrap();
         let s1 = calls.iter().find(|c| c.id == "call-mock-1").unwrap();
         assert_eq!(s1.status, "completed", "sœur complète : {calls:?}");
@@ -2474,7 +2459,7 @@ mod tests {
             "row pré-close préservée : {calls:?}"
         );
 
-        // Une réponse tool par appel, y compris pour l'appel en échec.
+        // One tool reply per call, including for the failed call.
         let msgs = store.load_messages("s1").await.unwrap();
         let tools: Vec<&StoredMessage> = msgs.iter().filter(|m| m.role == "tool").collect();
         assert_eq!(tools.len(), 2, "une réponse tool par appel : {tools:?}");
@@ -2487,9 +2472,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// C3 : le chemin mutatif en erreur draine d'abord les lectures en vol —
-    /// chaque sœur reçoit un statut final (aucune row `in_progress`
-    /// orpheline) — puis l'erreur se propage (tour en `error`).
+    /// C3: the mutative error path first drains the in-flight reads — each
+    /// sister receives a final status (no orphaned `in_progress` row) —
+    /// then the error propagates (turn in `error`).
     #[tokio::test]
     async fn mutative_error_drains_in_flight_reads_before_propagating() {
         let tmp = std::env::temp_dir().join(format!("nexum-core-mutfail-{}", std::process::id()));
@@ -2501,9 +2486,9 @@ mod tests {
             .create_session("s1", tmp.to_str().unwrap(), "mock")
             .await
             .unwrap();
-        // Deux lectures lentes (en vol) + un mutatif dont l'id
-        // (`call-mock-3`) est pré-écrit clos → `record_tool_call` échoue en
-        // quelques microsecondes, pendant que les lectures dorment.
+        // Two slow reads (in flight) + a mutative call whose id
+        // (`call-mock-3`) is pre-written closed → `record_tool_call` fails
+        // within a few microseconds, while the reads sleep.
         store.begin_turn("tpre", "s1").await.unwrap();
         let seq = store.next_seq("s1").await.unwrap();
         store
@@ -2549,9 +2534,9 @@ mod tests {
         let (reason, _) = run(&eng, &cfg(&tmp)).await;
         assert_eq!(reason, StopReason::Error, "l'erreur mutative se propage");
 
-        // Toutes les rows ont un statut final : les lectures en vol ont été
-        // drainées AVANT la propagation (sans le drain, le drop du JoinSet
-        // les aborterait et elles resteraient `in_progress`).
+        // Every row has a final status: the in-flight reads were drained
+        // BEFORE propagation (without the drain, the JoinSet drop would
+        // abort them and they would remain `in_progress`).
         assert!(store.open_tool_calls("s1").await.unwrap().is_empty());
         let calls = store.load_tool_calls("s1").await.unwrap();
         assert_eq!(calls.len(), 3, "{calls:?}");
@@ -2560,9 +2545,9 @@ mod tests {
             assert_eq!(c.status, "completed", "lecture drainée : {calls:?}");
         }
 
-        // Historique valide malgré l'erreur : UNE réponse tool par tool_call
-        // de l'assistant — projection codec valide, le prompt suivant ne
-        // bloque plus la session pour un provider strict.
+        // Valid history despite the error: ONE tool reply per assistant
+        // tool_call — valid codec projection, the next prompt no longer
+        // blocks the session for a strict provider.
         let msgs = store.load_messages("s1").await.unwrap();
         let chat = history_to_chat("sys", &msgs);
         let replies: Vec<&str> = chat
@@ -2584,8 +2569,8 @@ mod tests {
                 "exactement 1 réponse pour {id} : {replies:?}"
             );
         }
-        // L'appel mutatif en échec porte la sortie synthétique fixe — jamais
-        // le détail de l'erreur store (règle 6).
+        // The failed mutative call carries the fixed synthetic output —
+        // never the store error detail (rule 6).
         let syn = msgs
             .iter()
             .find(|m| m.role == "tool" && m.content.contains("call-mock-3"))
@@ -2598,12 +2583,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    // ---- C2 (intégration store↔codec) : historique réparé projetable ----
+    // ---- C2 (store↔codec integration): repaired history projectable ----
 
-    /// C2 : après `recover_session`, l'historique projeté par
-    /// `history_to_chat` contient exactement **une** réponse `tool` par
-    /// `tool_call_id` de chaque assistant — un provider strict (OpenAI)
-    /// n'a plus de raison de rejeter la reprise.
+    /// C2: after `recover_session`, the history projected by
+    /// `history_to_chat` contains exactly **one** `tool` reply per
+    /// `tool_call_id` of each assistant — a strict provider (OpenAI) no
+    /// longer has a reason to reject the takeover.
     #[tokio::test]
     async fn recovered_history_projects_one_tool_reply_per_call() {
         let tmp = std::env::temp_dir().join(format!("nexum-core-c2-{}", std::process::id()));
@@ -2617,8 +2602,8 @@ mod tests {
             .unwrap();
         store.begin_turn("t1", "s1").await.unwrap();
 
-        // État post-crash : assistant avec 2 calls, une seule réponse tool
-        // persistée, le second call resté `in_progress`.
+        // Post-crash state: assistant with 2 calls, only one tool reply
+        // persisted, the second call left `in_progress`.
         let assistant = codec::encode_assistant(&ChatMessage::assistant_with_calls(
             "je lis deux fichiers",
             vec![
@@ -2678,8 +2663,8 @@ mod tests {
             .await
             .unwrap();
 
-        // Projection codec : exactement une réponse tool par call de chaque
-        // assistant, et chaque réponse est bien associée à son call.
+        // Codec projection: exactly one tool reply per call of each
+        // assistant, and each reply is properly associated with its call.
         let stored = store.load_messages("s1").await.unwrap();
         let chat = history_to_chat("sys", &stored);
         let assistants: Vec<&ChatMessage> = chat
@@ -2710,16 +2695,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    // ---- Défaut 1 : pas de re-compaction sur une frontière déjà compactée ----
+    // ---- Defect 1: no re-compaction on an already-compacted boundary ----
 
-    /// Post-1ʳᵉ-compaction : l'historique store est `[compaction, user,
-    /// assistant]` → `plan_retention` coupe à `split == 1` (le préfixe est
-    /// réduit au résumé existant). `do_compact` renvoie `Ok(false)` SANS
-    /// call provider (l'étape du mock de résumé reste intacte), sans burn
-    /// de breaker (`compaction_failures` inchangé) ni nouvelle row
-    /// `compactions` — avant le correctif, l'INSERT heurtait la PK
-    /// `s1-c-1` déjà tracée, rollback puis échec de breaker à chaque
-    /// itération du tour (auto NOOP définitif pour la session).
+    /// Post-1st-compaction: the store history is `[compaction, user,
+    /// assistant]` → `plan_retention` cuts at `split == 1` (the prefix is
+    /// reduced to the existing summary). `do_compact` returns `Ok(false)`
+    /// WITHOUT a provider call (the summary mock step stays intact), no
+    /// breaker burn (`compaction_failures` unchanged) and no new
+    /// `compactions` row — before the fix, the INSERT hit the
+    /// already-traced PK `s1-c-1`, rollback then breaker failure at each
+    /// turn iteration (definitive auto NOOP for the session).
     #[tokio::test]
     async fn do_compact_noop_on_already_compacted_boundary() {
         let tmp = std::env::temp_dir().join(format!("nexum-core-rc-{}", std::process::id()));
@@ -2731,8 +2716,9 @@ mod tests {
             .create_session("s1", tmp.to_str().unwrap(), "mock")
             .await
             .unwrap();
-        // État post-1ʳᵉ compaction : résumé à la frontière (trace `s1-c-1`
-        // créée par la voie atomique), puis user et assistant du tour courant.
+        // Post-1st-compaction state: summary at the boundary (trace
+        // `s1-c-1` created by the atomic path), then user and assistant of
+        // the current turn.
         store.begin_turn("t1", "s1").await.unwrap();
         store
             .apply_compaction("s1", "t1", 1, "auto", 100, "résumé initial", 0)
@@ -2765,8 +2751,8 @@ mod tests {
             .await
             .unwrap();
 
-        // Provider de résumé avec UNE étape : intacte après l'appel = aucun
-        // call provider n'a eu lieu.
+        // Summary provider with ONE step: intact after the call = no
+        // provider call happened.
         let summary = Arc::new(MockProvider::new(vec![
             nexum_model::mock::ScriptStep::Text("résumé jamais produit".into()),
         ]));
@@ -2776,7 +2762,7 @@ mod tests {
         let eng = TurnEngine::new(main, registry, gate, store.clone(), Arc::new(AllowAllAsk))
             .with_summary_provider(summary.clone());
 
-        // Contexte en mémoire, reconstruit comme le moteur le fait.
+        // In-memory context, rebuilt as the engine does.
         let stored = store.load_messages("s1").await.unwrap();
         let mut messages = history_to_chat("tu es utile", &stored);
         let cancel = CancellationToken::new();
@@ -2811,13 +2797,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    // ---- Défaut 5 : filet inconditionnel des slots sans état terminal ----
+    // ---- Defect 5: unconditional net for slots without a terminal state ----
 
-    /// `finalize_lost_slots` : un slot resté `None` (une `JoinError` — tâche
-    /// abortée — laisse le slot vide dans `join_one_read`) reçoit un état
-    /// terminal synthétique — clôture `failed` best-effort en store, sortie
-    /// fixe, événement `ToolCallFinished{Failed}` émis — tandis qu'un slot
-    /// déjà rempli n'est pas touché.
+    /// `finalize_lost_slots`: a slot left `None` (a `JoinError` — aborted
+    /// task — leaves the slot empty in `join_one_read`) receives a
+    /// synthetic terminal state — best-effort `failed` close in the store,
+    /// fixed output, `ToolCallFinished{Failed}` event emitted — while an
+    /// already filled slot is untouched.
     #[tokio::test]
     async fn lost_task_slot_gets_terminal_state() {
         let tmp = std::env::temp_dir().join(format!("nexum-core-lost-{}", std::process::id()));
@@ -2860,14 +2846,14 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         finalize_lost_slots(&mut results, &calls, &store, &tx).await;
 
-        // Slot perdu rempli avec la sortie fixe ; slot sain inchangé.
+        // Lost slot filled with the fixed output; healthy slot unchanged.
         assert_eq!(results[0].as_ref().unwrap().id, "call-perdu");
         assert_eq!(
             results[0].as_ref().unwrap().output,
             "erreur interne : tâche perdue"
         );
         assert_eq!(results[1].as_ref().unwrap().output, "sœur saine");
-        // Trace store : statut final `failed` avec le texte terminal.
+        // Store trace: final status `failed` with the terminal text.
         let rows = store.load_tool_calls("s1").await.unwrap();
         let c = rows.iter().find(|c| c.id == "call-perdu").unwrap();
         assert_eq!(c.status, "failed", "{rows:?}");
@@ -2875,8 +2861,8 @@ mod tests {
             c.result.as_deref(),
             Some("état terminal inconnu (tâche perdue)")
         );
-        // Événement terminal émis (invariant « ToolCallFinished toujours
-        // émise », NX-010).
+        // Terminal event emitted ("ToolCallFinished always emitted"
+        // invariant, NX-010).
         assert!(matches!(
             rx.recv().await,
             Some(EngineEvent::ToolCallFinished {

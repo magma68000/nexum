@@ -1,9 +1,9 @@
-//! P0-A : deux « processus » (deux moteurs, deux mocks seedés) sur un même
-//! store — les identifiants d'appels d'outils sont préfixés par un seed
-//! propre à l'instance et restent disjoints, et compactions + appels
-//! d'outils coexistent sans collision entre sessions.
+//! P0-A: two "processes" (two engines, two seeded mocks) on the same
+//! store — tool call identifiers are prefixed by an instance-specific
+//! seed and stay disjoint, and compactions + tool calls coexist without
+//! collision across sessions.
 //!
-//! Utilise la nouvelle API `MockProvider::with_call_id_seed`.
+//! Uses the new `MockProvider::with_call_id_seed` API.
 
 use std::sync::Arc;
 
@@ -75,9 +75,9 @@ async fn run_turn(engine: &TurnEngine, cfg: &TurnConfig) -> (StopReason, Vec<Eng
     (reason, events)
 }
 
-/// Deux moteurs (deux « processus »), chacun avec son mock seedé, sur un même
-/// store : les identifiants d'appels d'outils sont préfixés par le seed de
-/// l'instance et restent disjoints ; les messages sont préfixés par session.
+/// Two engines (two "processes"), each with its seeded mock, on the same
+/// store: tool call identifiers are prefixed by the instance seed and
+/// stay disjoint; messages are prefixed by session.
 #[tokio::test]
 async fn two_mock_processes_same_store_tool_call_ids_disjoint() {
     let dir = std::env::temp_dir().join(format!("nexum-multi-seeded-{}", std::process::id()));
@@ -102,8 +102,8 @@ async fn two_mock_processes_same_store_tool_call_ids_disjoint() {
             .register(ShellTool::tool()),
     );
 
-    // Deux « processus » : deux moteurs, chacun avec son provider seedé
-    // (1 appel d'outil + texte « fin »), seeds distincts.
+    // Two "processes": two engines, each with its seeded provider
+    // (1 tool call + text "fin"), distinct seeds.
     let script = vec![
         ScriptStep::ToolCalls(vec![(
             "fs".to_owned(),
@@ -141,7 +141,7 @@ async fn two_mock_processes_same_store_tool_call_ids_disjoint() {
     assert_eq!(tc2[0].status, "completed");
     assert_ne!(tc1[0].id, tc2[0].id, "IDs seedés attendus disjoints");
 
-    // Les messages sont préfixés par leur session.
+    // The messages are prefixed by their session.
     let m1 = store.load_messages(s1).await.unwrap();
     assert_eq!(m1.len(), 4, "historique de s1 : {m1:?}");
     for m in &m1 {
@@ -164,24 +164,22 @@ async fn two_mock_processes_same_store_tool_call_ids_disjoint() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Deux sessions, même store, fenêtre 10 000 : une réponse volumineuse crée
-/// un préfixe, puis le tour d'appel d'outil déclenche une compaction `auto`
-/// avant la lecture d'un fichier de ~35 000 caractères. Les lignes de
-/// compaction (`{sid}-c-…`), de message et d'appel seedé coexistent sans
-/// collision.
+/// Two sessions, same store, 10 000 window: a voluminous answer creates a
+/// prefix, then the tool-call turn triggers an `auto` compaction before the
+/// read of a ~35 000 character file. The compaction rows (`{sid}-c-…`),
+/// message rows and seeded call rows coexist without collision.
 ///
-/// Écart au cahier des charges (« un tour par session ») : `plan_retention`
-/// conserve le dernier message utilisateur **en tête** d'historique (aucun
-/// préfixe à résumer → coupe nulle), un seul tour ne produit donc jamais de
-/// compaction. Chaque session fait ici 2 tours : tour 1 = grosse réponse qui
-/// crée le préfixe ; tour 2 = appel d'outil + « fin » (compaction entre les
-/// deux appels). Le provider de résumé (une étape) est consommé exactement
-/// une fois par session.
+/// Deviation from the spec ("one turn per session"): `plan_retention`
+/// keeps the last user message **at the front** of the history (no prefix
+/// to summarize → null cut), so a single turn never produces a compaction.
+/// Each session does 2 turns here: turn 1 = large answer creating the
+/// prefix; turn 2 = tool call + "fin" (compaction between the two calls).
+/// The summary provider (one step) is consumed exactly once per session.
 #[tokio::test]
 async fn two_sessions_compaction_and_tool_no_collision() {
     let dir = std::env::temp_dir().join(format!("nexum-multi-compact-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    // ~35 000 caractères ≈ 8 750 tokens estimés > auto (8 500).
+    // ~35 000 characters ≈ 8 750 estimated tokens > auto (8 500).
     let big = big_text(35_000);
     std::fs::write(dir.join("big.txt"), &big).unwrap();
     let store_path = dir.join("compact.db");
@@ -203,8 +201,8 @@ async fn two_sessions_compaction_and_tool_no_collision() {
             .register(ShellTool::tool()),
     );
 
-    // Par « processus » : provider seedé (grosse réponse, appel d'outil,
-    // « fin ») + provider de résumé dédié (une étape de résumé).
+    // Per "process": seeded provider (large answer, tool call, "fin") +
+    // dedicated summary provider (one summary step).
     let mk_script = |big: &str| {
         vec![
             ScriptStep::Text(big.to_owned()),
@@ -245,8 +243,8 @@ async fn two_sessions_compaction_and_tool_no_collision() {
     .with_summary_provider(summary2.clone());
 
     for (engine, sid) in [(&engine1, s1), (&engine2, s2)] {
-        // Les `turn_id` sont globalement uniques (PK `turns.id`) : on les
-        // préfixe par la session.
+        // `turn_id`s are globally unique (PK `turns.id`): prefix them with
+        // the session.
         let (r1, _) = run_turn(engine, &cfg(sid, &format!("{sid}-t1"), &dir, "tour 1")).await;
         assert_eq!(r1, StopReason::EndTurn, "tour 1 de {sid}");
         let (r2, _) = run_turn(engine, &cfg(sid, &format!("{sid}-t2"), &dir, "tour 2")).await;
@@ -258,7 +256,7 @@ async fn two_sessions_compaction_and_tool_no_collision() {
     for (sid, tcs) in [(s1, &tc1), (s2, &tc2)] {
         assert_eq!(tcs.len(), 1, "appels de {sid} : {tcs:?}");
         assert_eq!(tcs[0].status, "completed");
-        // Ligne de compaction : déclencheur `auto`, ID préfixé, tokens > 0.
+        // Compaction row: trigger `auto`, prefixed ID, tokens > 0.
         let comps = store.load_compactions(sid).await.unwrap();
         assert_eq!(comps.len(), 1, "compactions de {sid} : {comps:?}");
         assert_eq!(comps[0].trigger, "auto");
@@ -268,7 +266,7 @@ async fn two_sessions_compaction_and_tool_no_collision() {
             comps[0].id
         );
         assert!(comps[0].input_tokens > 0);
-        // Le résumé est présent et le dernier utilisateur est conservé.
+        // The summary is present and the last user is kept.
         let msgs = store.load_messages(sid).await.unwrap();
         let roles: Vec<&str> = msgs.iter().map(|m| m.role.as_str()).collect();
         assert!(
@@ -288,8 +286,8 @@ async fn two_sessions_compaction_and_tool_no_collision() {
     assert_eq!(tc1[0].id, "call-mock-a1-1");
     assert_eq!(tc2[0].id, "call-mock-b2-1");
 
-    // Le provider de résumé de chaque session est épuisé (une compaction
-    // réussie par session).
+    // The summary provider of each session is exhausted (one successful
+    // compaction per session).
     assert_eq!(summary1.remaining_steps(), 0);
     assert_eq!(summary2.remaining_steps(), 0);
 

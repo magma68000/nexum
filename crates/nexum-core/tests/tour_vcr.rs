@@ -1,8 +1,9 @@
-//! Tour complet sur provider réel rejoué (VCR) — backlog NX-021, jalon M1.
+//! Full turn on a replayed real provider (VCR) — backlog NX-021, milestone
+//! M1.
 //!
-//! Un serveur TCP local rejoue des flux SSE `chat/completions` enregistrés ;
-//! le `TurnEngine` y opère comme avec un vrai provider : un tour
-//! `fs read` → texte de fin, et un abort mid-stream qui libère la boucle.
+//! A local TCP server replays recorded `chat/completions` SSE streams; the
+//! `TurnEngine` operates on it as with a real provider: an `fs read` turn
+//! → final text, and a mid-stream abort that releases the loop.
 
 use std::io;
 use std::sync::Arc;
@@ -35,7 +36,7 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-/// Lit la requête HTTP (en-têtes + corps `Content-Length`) avant de répondre.
+/// Reads the HTTP request (headers + `Content-Length` body) before answering.
 async fn read_request(sock: &mut tokio::net::TcpStream) -> io::Result<()> {
     let mut buf: Vec<u8> = Vec::new();
     let mut tmp = [0u8; 4096];
@@ -73,8 +74,8 @@ fn response_head() -> &'static str {
     "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n"
 }
 
-/// Répond `200` avec `data` (flux SSE) puis ferme (EOF) — une connexion par
-/// requête, les cassettes se consomment dans l'ordre.
+/// Answers `200` with `data` (SSE stream) then closes (EOF) — one
+/// connection per request, the cassettes are consumed in order.
 async fn serve_cassettes(cassettes: Vec<Vec<u8>>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -104,8 +105,8 @@ async fn serve_cassettes(cassettes: Vec<Vec<u8>>) -> String {
     format!("http://{}", addr)
 }
 
-/// Répond `200` avec `data` puis **garde la connexion ouverte** (flux qui
-/// s'éternise) — cas de l'abort mid-stream.
+/// Answers `200` with `data` then **keeps the connection open** (stream that
+/// drags on) — the mid-stream abort case.
 async fn serve_then_hang(data: Vec<u8>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -127,7 +128,7 @@ async fn serve_then_hang(data: Vec<u8>) -> String {
                     return;
                 }
                 let _ = sock.flush().await;
-                // Flux en suspens : aucun EOF avant l'annulation.
+                // Stream on hold: no EOF before the cancellation.
                 tokio::time::sleep(Duration::from_secs(60)).await;
             });
         }
@@ -168,8 +169,8 @@ async fn engine_for(tmp: &std::path::Path, base_url: &str) -> TurnEngine {
     TurnEngine::new(provider, registry, gate, store, Arc::new(AllowAllAsk))
 }
 
-/// NX-021 : un tour complet (fs read) sur stream enregistré, puis texte de
-/// fin — `end_turn`, outil terminé `completed`, texte reconstitué.
+/// NX-021: a full turn (fs read) on a recorded stream, then final text —
+/// `end_turn`, tool finished `completed`, text reconstituted.
 #[tokio::test]
 async fn vcr_tour_fs_read_end_turn() {
     let tmp = std::env::temp_dir().join(format!("nexum-vcr-tour-{}", std::process::id()));
@@ -230,8 +231,8 @@ data: [DONE]
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// NX-021 : un abort mid-stream libère la boucle sans fuite (borné dans le
-/// temps), le tour se termine `cancelled`.
+/// NX-021: a mid-stream abort releases the loop without a leak (bounded in
+/// time), the turn ends `cancelled`.
 #[tokio::test]
 async fn abort_mid_stream_releases_turn() {
     let tmp = std::env::temp_dir().join(format!("nexum-vcr-abort-{}", std::process::id()));
@@ -251,7 +252,7 @@ data: {"choices":[{"index":0,"delta":{"content":"..."}}]}
     let engine = engine_for(&tmp, &base_url).await;
     let (tx, mut rx) = mpsc::unbounded_channel();
     let cancel = CancellationToken::new();
-    // Le premier delta prouve que le flux est en cours ; on annule ensuite.
+    // The first delta proves the stream is in progress; then cancel.
     let cancel_task = {
         let cancel = cancel.clone();
         tokio::spawn(async move {

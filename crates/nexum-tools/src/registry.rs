@@ -1,8 +1,8 @@
-//! Registre et dispatch des outils (backlog NX-025).
+//! Tool registry and dispatch (backlog NX-025).
 //!
-//! Un appel inconnu produit une erreur structurée (jamais un panique) ;
-//! chaque outil renvoie un résultat structuré (contenu, `truncated`,
-//! `side_effect`, code de sortie).
+//! An unknown call produces a structured error (never a panic); each tool
+//! returns a structured result (content, `truncated`, `side_effect`, exit
+//! code).
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -14,24 +14,24 @@ use serde_json::Value;
 
 use super::ToolCtx;
 
-/// Famille d'outil (piste pour l'interface client, spec §8).
+/// Tool family (hint for the client interface, spec §8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolKind {
-    /// Lecture (fs read/list, search).
+    /// Read (fs read/list, search).
     Read,
-    /// Modification de fichiers (fs write/edit).
+    /// File modification (fs write/edit).
     Edit,
-    /// Exécution (shell).
+    /// Execution (shell).
     Execute,
-    /// Requête (sql).
+    /// Query (sql).
     Query,
-    /// Autre.
+    /// Other.
     Other,
 }
 
 impl ToolKind {
-    /// Nom court pour la colonne `kind` du store.
+    /// Short name for the `kind` column of the store.
     #[must_use]
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -44,21 +44,21 @@ impl ToolKind {
     }
 }
 
-/// Effet de bord déclaré par un outil (colonne `side_effect`).
+/// Side effect declared by a tool (`side_effect` column).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SideEffect {
-    /// Aucun effet observable.
+    /// No observable effect.
     None,
-    /// Fichiers du workspace modifiés.
+    /// Workspace files modified.
     File,
-    /// Commande exécutée.
+    /// Command executed.
     Command,
 }
 
 impl SideEffect {
-    /// Nom court pour le store — vocabulaire canonique spec §9, aligné sur
-    /// les constantes `nexum_swarm::side_effect`.
+    /// Short name for the store — canonical vocabulary spec §9, aligned
+    /// with the `nexum_swarm::side_effect` constants.
     #[must_use]
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -69,40 +69,40 @@ impl SideEffect {
     }
 }
 
-/// Appel d'outil à exécuter (le `id` est stable, NX-010).
+/// Tool call to execute (the `id` is stable, NX-010).
 #[derive(Debug, Clone)]
 pub struct ToolCall {
-    /// Identifiant stable de l'appel.
+    /// Stable identifier of the call.
     pub id: String,
-    /// Nom de l'outil (clé du registre).
+    /// Tool name (registry key).
     pub name: String,
-    /// Arguments JSON validés par le schéma.
+    /// Arguments JSON validated by the schema.
     pub arguments: Value,
-    /// Famille (choisie par l'outil au dispatch).
+    /// Family (chosen by the tool at dispatch).
     pub kind: ToolKind,
-    /// Modifie-t-il l'environnement ? (série par session, NX-008).
+    /// Does it modify the environment? (per-session serialization, NX-008).
     pub mutates: bool,
-    /// Titre lisible pour l'interface client.
+    /// Readable title for the client interface.
     pub title: String,
 }
 
-/// Résultat structuré d'un outil.
+/// Structured result of a tool.
 #[derive(Debug, Clone)]
 pub struct ToolResult {
-    /// Sortie (déjà tronquée et redactée par le moteur).
+    /// Output (already truncated and redacted by the engine).
     pub output: String,
-    /// L'appel a-t-il échoué ?
+    /// Did the call fail?
     pub is_error: bool,
-    /// Code de sortie (outils de type `execute`).
+    /// Exit code (`execute`-type tools).
     pub exit_code: Option<i32>,
-    /// La sortie a-t-elle été tronquée ?
+    /// Was the output truncated?
     pub truncated: bool,
-    /// Effet de bord déclaré.
+    /// Declared side effect.
     pub side_effect: SideEffect,
 }
 
 impl ToolResult {
-    /// Résultat texte simple.
+    /// Simple text result.
     #[must_use]
     pub fn text(output: impl Into<String>) -> Self {
         Self {
@@ -114,7 +114,7 @@ impl ToolResult {
         }
     }
 
-    /// Résultat d'erreur (renvoyé au modèle comme échec).
+    /// Error result (returned to the model as a failure).
     #[must_use]
     pub fn error(output: impl Into<String>) -> Self {
         Self {
@@ -127,89 +127,89 @@ impl ToolResult {
     }
 }
 
-/// Spécification d'outil exposée au modèle (le moteur la convertit vers
-/// `nexum_model::ToolSpec` ; `tools` ne dépend pas de `model`, graphe §5.2).
+/// Tool specification exposed to the model (the engine converts it to
+/// `nexum_model::ToolSpec`; `tools` does not depend on `model`, graph §5.2).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolSpec {
-    /// Nom de l'outil.
+    /// Tool name.
     pub name: String,
-    /// Description pour le modèle.
+    /// Description for the model.
     pub description: String,
-    /// Schéma JSON des arguments.
+    /// JSON schema of the arguments.
     pub input_schema: Value,
 }
 
-/// Erreur structurée d'un outil (jamais un panique, NX-025).
+/// Structured tool error (never a panic, NX-025).
 #[derive(Debug, thiserror::Error)]
 pub enum ToolError {
-    /// Outil inconnu du registre.
+    /// Tool unknown to the registry.
     #[error("outil inconnu : {0}")]
     UnknownTool(String),
-    /// Arguments invalides (schéma manquant ou incohérents).
+    /// Invalid arguments (missing or inconsistent schema).
     #[error("arguments invalides : {0}")]
     InvalidArgs(String),
-    /// Chemin hors du root set.
+    /// Path outside the root set.
     #[error("chemin hors du root set : {path}")]
     OutsideRoot {
-        /// Chemin refusé.
+        /// Refused path.
         path: String,
     },
-    /// Erreur d'E/S.
+    /// I/O error.
     #[error("erreur d'E/S : {0}")]
     Io(String),
-    /// L'opération a été annulée (annulation du tour).
+    /// The operation was cancelled (turn cancellation).
     #[error("opération annulée")]
     Cancelled,
-    /// Délai dépassé (outils `execute`).
+    /// Timeout exceeded (`execute` tools).
     #[error("délai dépassé après {0} s")]
     Timeout(u64),
 }
 
 pub(crate) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Corps d'exécution d'un outil.
+/// Execution body of a tool.
 pub trait ToolHandler: Send + Sync {
-    /// Exécute l'outil avec les arguments validés.
+    /// Executes the tool with the validated arguments.
     fn run(&self, args: &Value, ctx: &ToolCtx) -> BoxFuture<'_, Result<ToolResult, ToolError>>;
 
-    /// Effet de bord de l'opération (déclaratif, pour le store).
+    /// Side effect of the operation (declarative, for the store).
     fn side_effect(&self, args: &Value) -> SideEffect {
         let _ = args;
         SideEffect::None
     }
 
-    /// Famille de l'opération (déclarative, pour le store et ACP).
+    /// Family of the operation (declarative, for the store and ACP).
     fn kind(&self, args: &Value) -> ToolKind {
         let _ = args;
         ToolKind::Other
     }
 
-    /// L'opération modifie-t-elle l'environnement ?
+    /// Does the operation modify the environment?
     fn mutates(&self, args: &Value) -> bool {
         let _ = args;
         false
     }
 
-    /// Titre court pour l'interface client (ex. `read src/lib.rs`).
+    /// Short title for the client interface (e.g. `read src/lib.rs`).
     fn title(&self, args: &Value) -> String {
         let _ = args;
         String::new()
     }
 }
 
-/// Outil enregistré.
+/// Registered tool.
 #[derive(Clone)]
 pub struct Tool {
-    /// Nom (clé du registre).
+    /// Name (registry key).
     pub name: &'static str,
-    /// Corps d'exécution.
+    /// Execution body.
     handler: Arc<dyn ToolHandler>,
-    /// Spécification pour le modèle.
+    /// Specification for the model.
     pub spec: ToolSpec,
 }
 
 impl Tool {
-    /// Construit un outil à partir de son nom, sa spec et son handler.
+    /// Builds a tool from its name, spec and handler.
     #[must_use]
     pub fn new(
         name: &'static str,
@@ -228,19 +228,19 @@ impl Tool {
         }
     }
 
-    /// Exécute l'outil.
+    /// Executes the tool.
     pub fn run(&self, args: &Value, ctx: &ToolCtx) -> BoxFuture<'_, Result<ToolResult, ToolError>> {
         self.handler.run(args, ctx)
     }
 
-    /// Le handler courant (pour l'envelopper, ex. délégation client NX-016).
+    /// The current handler (to wrap it, e.g. client delegation NX-016).
     #[must_use]
     pub fn handler(&self) -> Arc<dyn ToolHandler> {
         Arc::clone(&self.handler)
     }
 
-    /// Clone avec un autre handler (même nom et même spec) — ex. enveloppe
-    /// de délégation vers le client ACP (NX-016).
+    /// Clone with another handler (same name and same spec) — e.g.
+    /// delegation envelope to the ACP client (NX-016).
     #[must_use]
     pub fn with_handler(&self, handler: Arc<dyn ToolHandler>) -> Tool {
         Tool::new(
@@ -252,44 +252,44 @@ impl Tool {
     }
 }
 
-/// Registre des outils d'une session.
+/// Registry of a session's tools.
 #[derive(Default)]
 pub struct Registry {
     tools: BTreeMap<String, Arc<Tool>>,
 }
 
 impl Registry {
-    /// Registre vide.
+    /// Empty registry.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Ajoute un outil (remplace s'il existe déjà).
+    /// Adds a tool (replaces it if it already exists).
     #[must_use]
     pub fn register(mut self, tool: Tool) -> Self {
         self.tools.insert(tool.name.to_owned(), Arc::new(tool));
         self
     }
 
-    /// Outil par nom.
+    /// Tool by name.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<Arc<Tool>> {
         self.tools.get(name).cloned()
     }
 
-    /// Itère les outils (nom, outil).
+    /// Iterates the tools (name, tool).
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Arc<Tool>)> + '_ {
         self.tools.iter().map(|(name, tool)| (name.as_str(), tool))
     }
 
-    /// Spécifications pour le modèle.
+    /// Specifications for the model.
     #[must_use]
     pub fn specs(&self) -> Vec<ToolSpec> {
         self.tools.values().map(|t| t.spec.clone()).collect()
     }
 
-    /// Déroule les métadonnées d'un appel (famille, mutation, titre, effet).
+    /// Unrolls the metadata of a call (family, mutation, title, effect).
     pub fn describe(
         &self,
         name: &str,
@@ -304,7 +304,7 @@ impl Registry {
         ))
     }
 
-    /// Dispatche un appel (NX-025 : inconnu → erreur structurée).
+    /// Dispatches a call (NX-025: unknown → structured error).
     pub async fn dispatch(&self, call: &ToolCall, ctx: &ToolCtx) -> Result<ToolResult, ToolError> {
         let Some(tool) = self.tools.get(&call.name) else {
             return Err(ToolError::UnknownTool(call.name.clone()));
@@ -317,8 +317,8 @@ impl Registry {
 mod tests {
     use super::SideEffect;
 
-    /// P0-C : le vocabulaire `side_effect` persisté est canonique (spec §9,
-    /// aligné sur `nexum_swarm::side_effect`).
+    /// P0-C: the persisted `side_effect` vocabulary is canonical (spec §9,
+    /// aligned with `nexum_swarm::side_effect`).
     #[test]
     fn side_effect_as_str_canonical_vocabulary() {
         assert_eq!(SideEffect::None.as_str(), "none");
@@ -326,11 +326,11 @@ mod tests {
         assert_eq!(SideEffect::Command.as_str(), "shell");
     }
 
-    /// NX-FU-02 (partie réalisable, post P0-D) : les `side_effect` déclarés
-    /// par outil/op sont exactement conformes au vocabulaire canonique —
-    /// `fs` : read/list → `none`, write/edit → `fs` ; `shell` → `shell` ;
-    /// `sql` → `none` (P0-D : `Store::query` n'exécute que des requêtes
-    /// readonly garanties, `stmt.readonly()` — l'outil ne mute rien).
+    /// NX-FU-02 (achievable part, post P0-D): the `side_effect` declared
+    /// per tool/op exactly match the canonical vocabulary — `fs`:
+    /// read/list → `none`, write/edit → `fs`; `shell` → `shell`; `sql` →
+    /// `none` (P0-D: `Store::query` only executes guaranteed readonly
+    /// queries, `stmt.readonly()` — the tool mutates nothing).
     #[tokio::test]
     async fn side_effect_per_tool_matches_contract() {
         let path = std::env::temp_dir().join(format!("nexum-tools-se-{}-0", std::process::id()));
@@ -344,7 +344,7 @@ mod tests {
             let (_, _, _, side) = reg.describe(name, &args).expect("outil enregistré");
             side.as_str().to_owned()
         };
-        // fs : lecture/liste sans effet, écriture/édition = effet fichier.
+        // fs: read/list without effect, write/edit = file effect.
         assert_eq!(
             side_effect("fs", serde_json::json!({"op": "read", "path": "a"})),
             "none"
@@ -361,12 +361,12 @@ mod tests {
             side_effect("fs", serde_json::json!({"op": "edit", "path": "a"})),
             "fs"
         );
-        // shell : exécution de commande.
+        // shell: command execution.
         assert_eq!(
             side_effect("shell", serde_json::json!({"command": "echo x"})),
             "shell"
         );
-        // sql : readonly garantie (P0-D).
+        // sql: guaranteed readonly (P0-D).
         assert_eq!(
             side_effect("sql", serde_json::json!({"sql": "SELECT 1"})),
             "none"

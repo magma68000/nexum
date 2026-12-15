@@ -1,15 +1,16 @@
-//! Tool `fs` : read, write, edit, list — borné au root set (backlog NX-029).
+//! `fs` tool: read, write, edit, list — bounded to the root set (backlog
+//! NX-029).
 //!
-//! Règle d'accès : tout chemin passe par le confinement partagé
-//! ([`crate::confinement`], lot P0-F) — normalisation lexicale, deny
-//! `.nexum` (lexical + canonique), canonicalisation best-effort du plus
-//! long préfixe existant, vérification sous-root — un chemin hors root ou
-//! dans `.nexum` → `OutsideRoot` (le gate de permissions décide ensuite
-//! `deny`/`ask`, NX-032). Limite TOCTOU : voir la doc du module
-//! `confinement` — best-effort, pas une sandbox complète.
+//! Access rule: every path goes through the shared confinement
+//! ([`crate::confinement`], lot P0-F) — lexical normalization, deny
+//! `.nexum` (lexical + canonical), best-effort canonicalization of the
+//! longest existing prefix, sub-root check — a path outside the root or in
+//! `.nexum` → `OutsideRoot` (the permission gate then decides `deny`/`ask`,
+//! NX-032). TOCTOU limits and confinement invariants: see
+//! `nexum_tools::confinement` module docs (NX-FU-04).
 //!
-//! `edit` = remplacement exact et unique : zéro ou plusieurs occurrences
-//! → échec explicite (jamais de remplacement approximatif).
+//! `edit` = exact and unique replacement: zero or multiple occurrences →
+//! explicit failure (never an approximate replacement).
 
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -22,25 +23,22 @@ use super::registry::{SideEffect, Tool, ToolError, ToolKind, ToolResult};
 const MAX_READ_LINES: usize = 2_000;
 const MAX_LIST_ENTRIES: usize = 500;
 
-/// Outil `fs`.
+/// `fs` tool.
 pub struct FsTool;
 
 fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str)
 }
 
-/// Résout `rel` dans le root set : normalisation lexicale, deny `.nexum`
-/// (lexical + canonique), canonicalisation best-effort du plus long préfixe
-/// existant et vérification sous-root — délégation au composant partagé
-/// [`crate::confinement`] (P0-F/NX-FU-04, implémentation unique). Publique :
-/// la délégation client (NX-016) applique la même frontière avant toute
-/// requête `fs/*`.
+/// Resolves `rel` within the root set: lexical normalization, deny
+/// `.nexum` (lexical + canonical), best-effort canonicalization of the
+/// longest existing prefix and sub-root check — delegation to the shared
+/// component [`crate::confinement`] (P0-F/NX-FU-04, single implementation).
+/// Public: the client delegation (NX-016) applies the same boundary before
+/// any `fs/*` request.
 ///
-/// # Limite TOCTOU (documentée, assumée)
-///
-/// Canonicaliser avant le syscall d'usage n'élimine pas une substitution de
-/// lien entre la vérification et l'usage : le confinement est best-effort,
-/// **pas une sandbox complète** (doc de module `confinement`).
+/// TOCTOU limits and confinement invariants: see `nexum_tools::confinement`
+/// module docs (NX-FU-04).
 pub fn resolve_in_roots(roots: &[PathBuf], cwd: &Path, rel: &str) -> Result<PathBuf, ToolError> {
     crate::confinement::Confine::confine(roots, cwd, Path::new(rel), true)
 }
@@ -67,7 +65,7 @@ impl ToolHandler for FsTool {
 
         Box::pin(async move {
             let target = resolve_in_roots(&roots, &cwd, &path)?;
-            // Frontière d'annulation (NX-006) : vérifiée avant chaque outil.
+            // Cancellation boundary (NX-006): checked before each tool.
             if cancel.is_cancelled() {
                 return Err(ToolError::Cancelled);
             }
@@ -123,7 +121,7 @@ impl ToolHandler for FsTool {
 }
 
 impl FsTool {
-    /// Outil prêt à l'enregistrement (schéma + description).
+    /// Tool ready for registration (schema + description).
     #[must_use]
     pub fn tool() -> Tool {
         let schema = json!({

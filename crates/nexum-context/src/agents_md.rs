@@ -1,30 +1,30 @@
-//! Carte AGENTS.md hiérarchique (backlog NX-040).
+//! Hierarchical AGENTS.md map (backlog NX-040).
 //!
-//! Un `AGENTS.md` d'un sous-répertoire s'applique aux fichiers sous ce
-//! répertoire. La règle **la plus proche** (le plus près du fichier) prime :
-//! la collecte remonte de l'annexe du fichier jusqu'à la racine du workspace,
-//! et retourne les règles du plus proche au plus lointain.
+//! An `AGENTS.md` of a sub-directory applies to the files under that
+//! directory. The **nearest** rule (the closest to the file) wins: the
+//! collection walks up from the file's directory to the workspace root,
+//! and returns the rules from the nearest to the farthest.
 
 use std::path::{Path, PathBuf};
 
-/// Une règle AGENTS.md applicable.
+/// An applicable AGENTS.md rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentsMdRule {
-    /// Chemin du fichier `AGENTS.md`.
+    /// Path of the `AGENTS.md` file.
     pub path: PathBuf,
-    /// Répertoire qui détermine la portée (les fichiers sous ce répertoire).
+    /// Directory that determines the scope (the files under that directory).
     pub dir: PathBuf,
-    /// Contenu de la règle.
+    /// Content of the rule.
     pub content: String,
 }
 
-/// Nom du fichier de règle dans un répertoire.
+/// Name of the rule file in a directory.
 pub const FILE_NAME: &str = "AGENTS.md";
 
-/// Collecte les règles AGENTS.md applicables à `file`, du plus proche (le
-/// répertoire du fichier) au plus lointain (la racine du workspace).
+/// Collects the AGENTS.md rules applicable to `file`, from the nearest
+/// (the file's directory) to the farthest (the workspace root).
 ///
-/// Si `file` n'est pas sous `workspace_root`, aucune règle ne s'applique.
+/// If `file` is not under `workspace_root`, no rule applies.
 #[must_use]
 pub fn collect(file: &Path, workspace_root: &Path) -> Vec<AgentsMdRule> {
     let Ok(file) = file.canonicalize() else {
@@ -38,7 +38,7 @@ pub fn collect(file: &Path, workspace_root: &Path) -> Vec<AgentsMdRule> {
     };
 
     let mut rules: Vec<AgentsMdRule> = Vec::new();
-    // Remonte du répertoire du fichier jusqu'à la racine (inclusive).
+    // Walks up from the file's directory to the root (inclusive).
     loop {
         let candidate = dir.join(FILE_NAME);
         if let Ok(content) = std::fs::read_to_string(&candidate) {
@@ -53,13 +53,13 @@ pub fn collect(file: &Path, workspace_root: &Path) -> Vec<AgentsMdRule> {
         }
         match dir.parent() {
             Some(parent) => dir = parent,
-            None => break, // sécurité : on ne remonte pas au-dessus de la racine
+            None => break, // safety: do not walk up above the root
         }
     }
     rules
 }
 
-/// La règle la plus proche (la première de [`collect`]), s'il y en a une.
+/// The nearest rule (the first of [`collect`]), if any.
 #[must_use]
 pub fn nearest(file: &Path, workspace_root: &Path) -> Option<AgentsMdRule> {
     collect(file, workspace_root).into_iter().next()
@@ -79,8 +79,7 @@ mod tests {
         (base, root, sub)
     }
 
-    /// NX-040 : la règle de sous-répertoire s'applique et prime (la plus
-    /// proche d'abord).
+    /// NX-040: the sub-directory rule applies and wins (the nearest first).
     #[test]
     fn subdirectory_rule_applies_and_nearest_wins() {
         let (base, root, sub) = setup("nested");
@@ -92,14 +91,14 @@ mod tests {
 
         let rules = collect(&file, &root);
         let contents: Vec<&str> = rules.iter().map(|r| r.content.as_str()).collect();
-        // Du plus proche (deep) au plus lointain (racine).
+        // From the nearest (deep) to the farthest (root).
         assert_eq!(contents, vec!["règle deep", "règle src", "règle racine"]);
         assert!(nearest(&file, &root).is_some());
         assert_eq!(nearest(&file, &root).unwrap().content, "règle deep");
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// Un fichier hors workspace : aucune règle.
+    /// A file outside the workspace: no rule.
     #[test]
     fn file_outside_workspace_has_no_rule() {
         let (base, root, _sub) = setup("outside");
@@ -112,7 +111,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// Pas de fichier AGENTS.md : liste vide (pas d'erreur).
+    /// No AGENTS.md file: empty list (no error).
     #[test]
     fn no_agents_md_is_empty() {
         let (_base, root, sub) = setup("empty");

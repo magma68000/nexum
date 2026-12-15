@@ -1,9 +1,11 @@
-//! Rendu de la TUI (backlog NX-117) : pur sur l'état, vérifiable sur le
-//! backend de test de ratatui (sans terminal).
+//! TUI rendering (backlog NX-117): pure over the state, verifiable on the
+//! ratatui test backend (no terminal).
 //!
-//! Organisation de l'écran, de haut en bas : conversation défilante, ligne
-//! de notification, panneau de permission, saisie, barre de statut. Un écran
-//! superposé (aide, contexte, usage) se dessine par-dessus.
+//! Screen layout, top to bottom: scrolling conversation, notification line,
+//! permission panel, input, status bar. An overlay screen (help, context,
+//! usage) is drawn on top.
+
+use std::borrow::Cow;
 
 use nexum_core::ToolStatus;
 use ratatui::Frame;
@@ -15,13 +17,13 @@ use ratatui::widgets::{Block, Paragraph, Wrap};
 use crate::state::{AppState, Overlay, TransItem, TurnPhase};
 use crate::theme::Palette;
 
-/// Hauteur du panneau de permission (bordures comprises) : cible, portée,
-/// mention « décision ponctuelle », choix.
+/// Height of the permission panel (borders included): target, scope, the
+/// "décision ponctuelle" mention, choices.
 const PERM_H: u16 = 6;
-/// Largeur maximale d'un écran superposé.
+/// Maximum width of an overlay screen.
 const OVERLAY_W: u16 = 80;
 
-/// Lignes de l'écran d'aide (`/help`).
+/// Lines of the help screen (`/help`).
 #[must_use]
 pub fn help_lines() -> Vec<String> {
     [
@@ -48,7 +50,7 @@ pub fn help_lines() -> Vec<String> {
     .collect()
 }
 
-/// Dessine un écran complet pour `state`.
+/// Draws a full screen for `state`.
 pub fn draw(frame: &mut Frame<'_>, state: &AppState) {
     let palette = state.theme.palette();
     let area = frame.area();
@@ -72,7 +74,7 @@ pub fn draw(frame: &mut Frame<'_>, state: &AppState) {
 
     if let Some(notice) = &state.notice {
         let line = Line::from(Span::styled(
-            notice.clone(),
+            notice.as_str(),
             Style::default().fg(palette.dim),
         ));
         frame.render_widget(Paragraph::new(line), Rect::new(area.x, y, area.width, 1));
@@ -96,14 +98,14 @@ pub fn draw(frame: &mut Frame<'_>, state: &AppState) {
     }
 }
 
-/// Nombre de lignes d'affichage d'un texte (au moins une).
+/// Number of display lines for a text (at least one).
 fn line_count(text: &str) -> u16 {
     u16::try_from(text.split('\n').count()).unwrap_or(u16::MAX)
 }
 
-/// Coupe `text` en lignes d'au plus `width` caractères, au dernier espace ;
-/// un mot plus large que la ligne est coupé brutalement. L'indentation est
-/// conservée sur la première ligne. Un texte vide rend une ligne vide.
+/// Splits `text` into lines of at most `width` characters, at the last
+/// space; a word wider than the line is hard-cut. The indentation is kept on
+/// the first line. An empty text renders an empty line.
 #[must_use]
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
     if width == 0 {
@@ -118,8 +120,8 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// Coupe un texte sans indentation ; la première ligne dispose de
-/// `first_width` colonnes, les suivantes de `width`.
+/// Splits an unindented text; the first line has `first_width` columns, the
+/// following ones `width`.
 fn wrap_words(text: &str, first_width: usize, width: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut current = String::new();
@@ -154,7 +156,7 @@ fn wrap_words(text: &str, first_width: usize, width: usize) -> Vec<String> {
     lines
 }
 
-/// Libellé et couleur d'une ligne d'outil selon son statut.
+/// Label and color of a tool line according to its status.
 fn tool_status(status: Option<ToolStatus>, palette: Palette) -> (&'static str, Color) {
     match status {
         None => ("en cours", palette.accent),
@@ -165,7 +167,7 @@ fn tool_status(status: Option<ToolStatus>, palette: Palette) -> (&'static str, C
     }
 }
 
-/// Lignes de la conversation, chacune avec son style.
+/// Lines of the conversation, each with its style.
 fn transcript_lines(state: &AppState, palette: Palette) -> Vec<(Style, String)> {
     let plain = Style::default().fg(palette.fg);
     let dim = Style::default().fg(palette.dim);
@@ -187,7 +189,7 @@ fn transcript_lines(state: &AppState, palette: Palette) -> Vec<(Style, String)> 
                 }
             }
             TransItem::Assistant(text) => {
-                // Bloc encore vide : le tour vient de démarrer.
+                // Block still empty: the turn just started.
                 if text.is_empty() {
                     lines.push((dim, "…".to_owned()));
                 }
@@ -210,13 +212,13 @@ fn transcript_lines(state: &AppState, palette: Palette) -> Vec<(Style, String)> 
             }
             TransItem::Note(note) => lines.push((Style::default().fg(palette.warn), note.clone())),
         }
-        // Une ligne vide sépare les entrées.
+        // An empty line separates entries.
         lines.push((plain, String::new()));
     }
     lines
 }
 
-/// La conversation, ancrée en bas ; `state.scroll` la remonte de n lignes.
+/// The conversation, anchored at the bottom; `state.scroll` lifts it by n lines.
 fn render_transcript(frame: &mut Frame<'_>, state: &AppState, palette: Palette, area: Rect) {
     if area.area() == 0 {
         return;
@@ -232,11 +234,11 @@ fn render_transcript(frame: &mut Frame<'_>, state: &AppState, palette: Palette, 
     let max_offset = lines.len().saturating_sub(visible);
     let offset = max_offset.saturating_sub(usize::from(state.scroll));
     let end = (offset + visible).min(lines.len());
-    // Contenu plus court que la zone : il reste collé à la saisie.
+    // Content shorter than the area: it stays glued to the input.
     let shown = u16::try_from(end - offset).unwrap_or(u16::MAX);
     let lift = area.height.saturating_sub(shown);
     let anchored = Rect::new(area.x, area.y.saturating_add(lift), area.width, shown);
-    frame.render_widget(Paragraph::new(lines[offset..end].to_vec()), anchored);
+    frame.render_widget(Paragraph::new(&lines[offset..end]), anchored);
 }
 
 fn render_input(frame: &mut Frame<'_>, state: &AppState, palette: Palette, area: Rect) {
@@ -263,12 +265,12 @@ fn render_input(frame: &mut Frame<'_>, state: &AppState, palette: Palette, area:
 fn render_status(frame: &mut Frame<'_>, state: &AppState, palette: Palette, area: Rect) {
     let running = state.turn == TurnPhase::Running;
     let left = if running {
-        format!("{} · en cours", state.model)
+        Cow::Owned(format!("{} · en cours", state.model))
     } else {
-        state.model.clone()
+        Cow::Borrowed(state.model.as_str())
     };
-    // C26 : session perdue — le segment reste visible tant que la session
-    // n'est pas re-créée (`/clear`).
+    // C26: lost session — the segment stays visible until the session is
+    // re-created (`/clear`).
     let mut left_spans = vec![Span::styled(left, Style::default().fg(palette.fg))];
     if state.lease_lost {
         left_spans.push(Span::styled(
@@ -296,14 +298,14 @@ fn render_status(frame: &mut Frame<'_>, state: &AppState, palette: Palette, area
 }
 
 fn render_permission(frame: &mut Frame<'_>, state: &AppState, palette: Palette, area: Rect) {
-    // Seule la demande de tête est affichée : la file déroule dans l'ordre
-    // des demandes (C1). Un compteur signale les demandes restantes.
+    // Only the head request is displayed: the queue unfolds in request
+    // order (C1). A counter signals the remaining requests.
     let Some(perm) = state.pending_perms.front() else {
         return;
     };
     let warn = Style::default().fg(palette.warn);
     let title = match state.pending_perms.len() {
-        0 | 1 => String::from(" permission "),
+        1 => String::from(" permission "),
         n => format!(" permission (1/{n}) "),
     };
     let block = Block::bordered()
@@ -319,11 +321,11 @@ fn render_permission(frame: &mut Frame<'_>, state: &AppState, palette: Palette, 
             Style::default().fg(palette.fg),
         )),
         Line::from(Span::styled(
-            perm.target.clone(),
+            perm.target.as_str(),
             Style::default().fg(palette.dim),
         )),
-        // La TUI ne propose qu'une décision ponctuelle : aucune règle n'est
-        // persistée (P0-E — l'ACP seul propose le vote « toujours »).
+        // The TUI only offers a one-off decision: no rule is persisted
+        // (P0-E — only ACP offers the "always" vote).
         Line::from(Span::styled(
             "décision ponctuelle — aucune règle persistée",
             Style::default().fg(palette.dim),
@@ -368,10 +370,9 @@ mod tests {
 
     use crate::state::{Action, ToolEntry, reduce};
     use crate::theme::Theme;
-    use nexum_core::ToolKind;
 
-    /// Rendu de `state` sur un terminal de test de 60 colonnes ; une chaîne
-    /// par ligne.
+    /// Rendering of `state` on a 60-column test terminal; one string
+    /// per line.
     fn screen(state: &AppState, height: u16) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(60, height)).expect("terminal de test");
         terminal.draw(|f| draw(f, state)).expect("rendu");
@@ -404,7 +405,6 @@ mod tests {
             id: "c1".to_owned(),
             name: "fs".to_owned(),
             title: "read a.txt".to_owned(),
-            kind: ToolKind::Read,
             raw_input: r#"{"op":"read"}"#.to_owned(),
             status: Some(ToolStatus::Completed),
             output: "contenu".to_owned(),
@@ -427,7 +427,7 @@ mod tests {
         assert_eq!(wrap("abc def", 20), ["abc def"]);
         assert_eq!(wrap("", 4), [""]);
         assert_eq!(wrap("abc", 0), ["abc"]);
-        // L'indentation reste sur la première ligne, qui en dispose moins.
+        // The indentation stays on the first line, which has fewer columns.
         assert_eq!(wrap("  contenu", 60), ["  contenu"]);
         assert_eq!(wrap("   ", 60), ["   "]);
         assert_eq!(wrap("  aa bb cc", 7), ["  aa bb", "cc"]);
@@ -441,7 +441,7 @@ mod tests {
         assert!(rows[0].trim().is_empty(), "{rows:?}");
         assert!(rows[8].starts_with("▸ fs"), "{rows:?}");
         assert!(rows[10].starts_with("› "), "{rows:?}");
-        // Un message de plus : l'ensemble remonte d'une ligne.
+        // One more message: the whole thing shifts up by one line.
         reduce(&mut s, Action::Note("encore".to_owned()));
         let rows = screen(&s, 12);
         assert!(rows[8].trim_end() == "encore", "{rows:?}");
@@ -454,7 +454,7 @@ mod tests {
         assert!(shows(&rows, "› bonjour"), "{rows:?}");
         assert!(shows(&rows, "salut, voici le fichier"), "{rows:?}");
         assert!(shows(&rows, "▸ fs read a.txt [terminé]"), "{rows:?}");
-        // Dernière ligne : barre de statut ; juste au-dessus : la saisie.
+        // Last line: status bar; just above it: the input.
         assert!(rows[11].contains("mock"), "{rows:?}");
         assert!(rows[11].contains("mode:default · ↑120 ↓34 tok"), "{rows:?}");
         assert!(rows[10].starts_with("› "));
@@ -495,21 +495,21 @@ mod tests {
         let rows = screen(&s, 12);
         assert!(shows(&rows, "shell — cargo test"), "{rows:?}");
         assert!(shows(&rows, "shell · cargo test"), "{rows:?}");
-        // P0-E : le prompt annonce explicitement la nature ponctuelle de la
-        // décision (la TUI ne persiste aucune règle).
+        // P0-E: the prompt explicitly announces the one-off nature of the
+        // decision (the TUI persists no rule).
         assert!(
             shows(&rows, "décision ponctuelle — aucune règle persistée"),
             "{rows:?}"
         );
         assert!(shows(&rows, "[y] accepter    [n] refuser"), "{rows:?}");
-        // Le panneau borde la saisie, qui reste au-dessus de la barre de statut.
+        // The panel abuts the input, which stays above the status bar.
         assert!(rows[4].contains("permission"), "{rows:?}");
         assert!(rows[10].starts_with("› "), "{rows:?}");
         assert!(rows[11].contains("mock"));
     }
 
-    /// C1 : avec plusieurs demandes en file, le panneau affiche le front et
-    /// un compteur ; les demandes suivantes restent masquées.
+    /// C1: with several requests in the queue, the panel shows the front and
+    /// a counter; the following requests stay hidden.
     #[test]
     fn several_pending_permissions_show_a_counter_on_the_front_panel() {
         let mut s = conversation();
@@ -578,13 +578,13 @@ mod tests {
         let long = "aaa bbb ccc ddd eee fff ggg hhh iii jjj kkk lll mmm nnn ooo ppp";
         reduce(&mut s, Action::Note(long.to_owned()));
         let rows = screen(&s, 6);
-        // 63 caractères sur 60 colonnes : le dernier mot passe à la ligne.
+        // 63 characters on 60 columns: the last word wraps to the next line.
         assert!(rows.iter().any(|row| row.trim_end() == "ppp"), "{rows:?}");
         assert!(rows.iter().all(|row| row.trim_end().chars().count() <= 60));
 
         reduce(&mut s, Action::Note("x".repeat(150)));
         let rows = screen(&s, 12);
-        // Mot de 150 caractères : morceaux de 60 colonnes pour la dernière.
+        // 150-character word: 60-column chunks, the last one shorter.
         let pieces: Vec<usize> = rows
             .iter()
             .map(|row| row.chars().filter(|c| *c == 'x').count())
@@ -608,11 +608,11 @@ mod tests {
         let mut s = idle();
         reduce(&mut s, Action::LeaseLost);
         let rows = screen(&s, 6);
-        // C26 : segment dédié, à côté du modèle, tant que la session n'est
-        // pas re-créée.
+        // C26: dedicated segment, next to the model, until the session is
+        // re-created.
         assert!(shows(&rows, "lease perdu"), "{rows:?}");
         assert!(shows(&rows, "session perdue"), "{rows:?}");
-        // La colonne de droite reste en place.
+        // The right column stays in place.
         assert!(rows.last().is_some_and(|row| row.contains("mode:default")));
     }
 

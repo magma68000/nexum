@@ -1,18 +1,20 @@
-//! NX-FU-04 : les artefacts ne peuvent pas être redirigés hors workspace
-//! par une jonction/symlink `.nexum` — chemin complet.
+//! NX-FU-04: artifacts cannot be redirected out of the workspace by a
+//! `.nexum` junction/symlink — full path.
 //!
-//! Deux tours complets (`TurnEngine`, provider mock) dont un outil `fs`
-//! produit une sortie > 20 000 caractères (donc tronquée, donc un artefact) :
-//! - avec `.nexum` créé **comme lien** vers un répertoire extérieur : le
-//!   chemin d'artefact canonicalisé sort du workspace → refusé par le
-//!   confinement ; le marqueur ne cite pas de « version complète » et rien
-//!   n'est écrit hors workspace ;
-//! - contre-épreuve sans lien : l'artefact est écrit sous
-//!   `.nexum/artifacts/<session>/` et le marqueur cite la version complète.
+//! Two full turns (`TurnEngine`, mock provider) in which an `fs` tool
+//! produces an output > 20 000 characters (hence truncated, hence an
+//! artifact):
+//! - with `.nexum` created **as a link** to an outside directory: the
+//!   canonicalized artifact path leaves the workspace → refused by the
+//!   confinement; the marker cites no "complete version" and nothing is
+//!   written out of the workspace;
+//! - counter-proof without the link: the artifact is written under
+//!   `.nexum/artifacts/<session>/` and the marker cites the complete
+//!   version.
 //!
-//! Limite TOCTOU : le test valide la vérification avant écriture ; il ne
-//! prétend pas couvrir une substitution de lien entre vérification et
-//! syscall (résiduel assumé, hors sandbox complète).
+//! TOCTOU limit: the test validates the check before the write; it does not
+//! claim to cover a link substitution between the check and the syscall
+//! (assumed residual, outside a full sandbox).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -39,12 +41,11 @@ impl PermissionAsk for AllowAllAsk {
     }
 }
 
-/// Crée une jonction Windows pointant vers `target`. L'API std
-/// `std::os::windows::fs::junction` est encore nightly-only (feature
-/// `junction`), donc création via `cmd /c mklink /J` (ne requiert pas
-/// d'élévation, cmd.exe toujours présent) avec résultat déterministe :
-/// `Ok(())` seulement si la commande réussit ET que le lien existe
-/// réellement ensuite.
+/// Creates a Windows junction pointing to `target`. The std API
+/// `std::os::windows::fs::junction` is still nightly-only (feature
+/// `junction`), so creation via `cmd /c mklink /J` (no elevation required,
+/// cmd.exe always present) with a deterministic result: `Ok(())` only if the
+/// command succeeds AND the link actually exists afterwards.
 #[cfg(windows)]
 fn create_junction(link: &Path, target: &Path) -> std::io::Result<()> {
     let output = std::process::Command::new("cmd")
@@ -60,8 +61,8 @@ fn create_junction(link: &Path, target: &Path) -> std::io::Result<()> {
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
-    // Double vérification : la jonction doit exister réellement (sans suivre
-    // le lien) — un succès rapporté par cmd ne suffit pas.
+    // Double check: the junction must actually exist (without following the
+    // link) — a success reported by cmd is not enough.
     if link.symlink_metadata().is_err() {
         return Err(std::io::Error::other(format!(
             "mklink /J rapporte un succès mais {link:?} n'existe pas"
@@ -70,15 +71,15 @@ fn create_junction(link: &Path, target: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Politique de lien de répertoire (correctif C13 — plus de faux vert) :
-/// jonction Windows (sans `cmd /c mklink` nu : voir `create_junction`,
-/// résultat vérifié et déterministe) ou symlink POSIX.
+/// Directory-link policy (C13 fix — no more false green): Windows junction
+/// (no bare `cmd /c mklink`: see `create_junction`, verified and
+/// deterministic result) or POSIX symlink.
 ///
-/// - `true` : le lien existe, le scénario doit s'exécuter ;
-/// - `false` : skip explicite demandé via `NEXUM_SKIP_JUNCTION_TESTS=1`
-///   (seule échappatoire, toujours annoncée par un `SKIP …`) ;
-/// - sinon PANIQUE : un échec de création sur une plateforme où le scénario
-///   est requis fait échouer le test — jamais de PASS sans rien tester.
+/// - `true`: the link exists, the scenario must run;
+/// - `false`: explicit skip requested via `NEXUM_SKIP_JUNCTION_TESTS=1`
+///   (only escape hatch, always announced by a `SKIP …`);
+/// - otherwise PANIC: a creation failure on a platform where the scenario
+///   is required fails the test — never a PASS with nothing tested.
 fn require_dir_link(link: &Path, target: &Path) -> bool {
     #[cfg(windows)]
     {
@@ -114,9 +115,9 @@ fn require_dir_link(link: &Path, target: &Path) -> bool {
     }
 }
 
-/// Tour complet mock : écrit un gros fichier puis le relit (sortie
-/// > 20 000 caractères → tronquage → tentative d'artefact). Renvoie la
-/// trace des appels d'outils.
+/// Full mock turn: writes a large file then reads it back (output
+/// > 20 000 characters → truncation → artifact attempt). Returns the
+/// tool call trace.
 async fn run_big_output_turn(ws: &Path, session: &str, db: &Path) -> Vec<ToolCallRow> {
     let store = Store::open(db).await.unwrap();
     store
@@ -163,13 +164,13 @@ async fn run_big_output_turn(ws: &Path, session: &str, db: &Path) -> Vec<ToolCal
         .expect("le tour doit se terminer")
         .expect("le tour doit réussir");
     assert_eq!(reason, StopReason::EndTurn);
-    // Drainage pour libérer l'émetteur (fin de tour atteinte).
+    // Drain to free the sender (turn end reached).
     while rx.recv().await.is_some() {}
 
     store.load_tool_calls(session).await.unwrap()
 }
 
-/// L'appel `fs read` (sortie tronquée) de la trace.
+/// The `fs read` call (truncated output) of the trace.
 fn read_call<'a>(calls: &'a [ToolCallRow]) -> &'a ToolCallRow {
     calls
         .iter()
@@ -177,9 +178,9 @@ fn read_call<'a>(calls: &'a [ToolCallRow]) -> &'a ToolCallRow {
         .expect("appel fs read présent dans la trace")
 }
 
-/// Critère d'acceptation : `.nexum` en jonction/symlink vers l'extérieur →
-/// l'artefact est refusé, le marqueur ne cite pas de version complète, rien
-/// n'est écrit hors workspace.
+/// Acceptance criterion: `.nexum` as a junction/symlink to the outside →
+/// the artifact is refused, the marker cites no complete version, nothing
+/// is written out of the workspace.
 #[tokio::test]
 async fn artifacts_cannot_escape_workspace_via_nexum_link() {
     let base = std::env::temp_dir().join(format!("nexum-fu04-link-{}", std::process::id()));
@@ -189,9 +190,9 @@ async fn artifacts_cannot_escape_workspace_via_nexum_link() {
     std::fs::create_dir_all(&ws).unwrap();
     std::fs::create_dir_all(&outside).unwrap();
 
-    // Politique C13 : la jonction est requise ici — un échec de création
-    // panique dans le helper (pas de PASS sans scénario) ; seul
-    // `NEXUM_SKIP_JUNCTION_TESTS=1` produit un skip explicite.
+    // C13 policy: the junction is required here — a creation failure panics
+    // in the helper (no PASS without the scenario); only
+    // `NEXUM_SKIP_JUNCTION_TESTS=1` produces an explicit skip.
     if !require_dir_link(&ws.join(".nexum"), &outside) {
         let _ = std::fs::remove_dir_all(&base);
         return;
@@ -201,9 +202,9 @@ async fn artifacts_cannot_escape_workspace_via_nexum_link() {
     let read = read_call(&calls);
     let result = read.result.clone().unwrap_or_default();
 
-    // La sortie dépasse le seuil → tronquée, mais sans version complète
-    // (artefact refusé par le confinement : le chemin canonicalisé sort du
-    // workspace via le lien).
+    // The output exceeds the threshold → truncated, but without a complete
+    // version (artifact refused by the confinement: the canonicalized path
+    // leaves the workspace via the link).
     assert!(
         result.contains("sortie tronquée"),
         "sortie attendue tronquée : {result:?}"
@@ -213,7 +214,7 @@ async fn artifacts_cannot_escape_workspace_via_nexum_link() {
         "artefact écrit malgré le lien vers l'extérieur : {result:?}"
     );
 
-    // Rien n'a fuité hors workspace via le lien.
+    // Nothing leaked out of the workspace via the link.
     assert!(
         !outside.join("artifacts").exists(),
         "dossier artefacts créé hors workspace via le lien"
@@ -223,8 +224,9 @@ async fn artifacts_cannot_escape_workspace_via_nexum_link() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-/// Contre-épreuve : sans lien, l'artefact est écrit sous
-/// `ws/.nexum/artifacts/<session>/` et le marqueur cite la version complète.
+/// Counter-proof: without the link, the artifact is written under
+/// `ws/.nexum/artifacts/<session>/` and the marker cites the complete
+/// version.
 #[tokio::test]
 async fn artifacts_written_under_nexum_without_link() {
     let base = std::env::temp_dir().join(format!("nexum-fu04-ctrl-{}", std::process::id()));
@@ -240,7 +242,7 @@ async fn artifacts_written_under_nexum_without_link() {
         result.contains("version complète"),
         "artefact attendu, marqueur sans version complète : {result:?}"
     );
-    // Le fichier artefact existe bien sous `.nexum/artifacts/<session>/`.
+    // The artifact file properly exists under `.nexum/artifacts/<session>/`.
     let artifact = ws
         .join(".nexum")
         .join("artifacts")

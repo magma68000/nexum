@@ -46,12 +46,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Build
         run: cargo build --workspace
-      # Responsabilités du job Windows : comportements NTFS/PTY spécifiques.
-      # Clippy/fmt restent arbitrées par le job ubuntu. Le bench release
-      # Windows (baseline `windows-x86_64-release`) est validé localement sur
-      # la machine de référence : un runner GitHub windows-latest a un CPU
-      # différent et ne doit pas être comparé à cette baseline.
-      # Voir docs/performance/PERFORMANCE_GATES.md.
+      # Windows job responsibilities: NTFS/PTY-specific behaviors.
+      # Clippy/fmt remain adjudicated by the ubuntu job. The Windows release
+      # bench (baseline `windows-x86_64-release`) is validated locally on the
+      # reference machine: a GitHub windows-latest runner has a different CPU
+      # and must not be compared against this baseline.
+      # See docs/performance/PERFORMANCE_GATES.md.
       - name: Test nexum-tools (confinement NTFS, shell PTY)
         run: cargo test -p nexum-tools
       - name: Test confinement nexum-core (junctions fail-hard)

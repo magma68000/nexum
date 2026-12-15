@@ -1,6 +1,6 @@
-//! Tests d'intégration du REPL (NX-079) : session unique, `/context`,
-//! annulation propre du tour en cours (EOF sur stdin — même chemin
-//! d'annulation que Ctrl-C).
+//! REPL integration tests (NX-079): single session, `/context`,
+//! clean cancellation of the in-flight turn (EOF on stdin — same
+//! cancellation path as Ctrl-C).
 
 #![allow(unused_crate_dependencies)]
 
@@ -26,7 +26,7 @@ fn sleep_cmd() -> &'static str {
     }
 }
 
-/// NX-079 : un tour est exécuté puis `/context` affiche plafonds + dépensé.
+/// NX-079: a turn is executed, then `/context` shows the ceilings + spend.
 #[test]
 fn repl_turn_streams_and_context_shows_budgets() {
     let dir = tmp("ctx");
@@ -47,8 +47,8 @@ fn repl_turn_streams_and_context_shows_budgets() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    // Écriture interactive (pas pré-bufférisée) : l'EOF ne doit pas arriver
-    // pendant le tour, sinon il l'annulerait par conception.
+    // Interactive write (not pre-buffered): the EOF must not arrive
+    // during the turn, otherwise it would cancel it by design.
     let mut stdin = child.stdin.take().unwrap();
     writeln!(stdin, "salut").unwrap();
     std::thread::sleep(std::time::Duration::from_millis(500));
@@ -57,18 +57,18 @@ fn repl_turn_streams_and_context_shows_budgets() {
     writeln!(stdin, "/exit").unwrap();
     drop(stdin);
     let out = child.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(0), "sortie : {:?}", out);
+    assert_eq!(out.status.code(), Some(0), "exit: {:?}", out);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("bonjour"), "sortie : {stdout}");
+    assert!(stdout.contains("bonjour"), "output: {stdout}");
     assert!(
         stdout.contains("[context] plafonds : 25 tours, 160000 tokens, 600 s"),
-        "sortie : {stdout}"
+        "output: {stdout}"
     );
-    assert!(stdout.contains("dépensé : 1 tours"), "sortie : {stdout}");
+    assert!(stdout.contains("dépensé : 1 tours"), "output: {stdout}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// NX-079 : EOF sur stdin pendant un tour → annulation propre, exit 0.
+/// NX-079: EOF on stdin during a turn → clean cancellation, exit 0.
 #[test]
 fn repl_eof_cancels_running_turn() {
     let dir = tmp("cancel");
@@ -95,10 +95,10 @@ fn repl_eof_cancels_running_turn() {
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     writeln!(stdin, "go").unwrap();
-    drop(stdin); // EOF immédiat : le tour (sleep 30) doit être annulé.
+    drop(stdin); // Immediate EOF: the turn (sleep 30) must be cancelled.
     let out = child.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(0), "sortie : {:?}", out);
+    assert_eq!(out.status.code(), Some(0), "exit: {:?}", out);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("cancelled"), "sortie : {stdout}");
+    assert!(stdout.contains("cancelled"), "output: {stdout}");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,11 +1,12 @@
-//! Outils généraux du harness (spec §8) — registres, permissions, tronquage.
+//! General-purpose tools of the harness (spec §8) — registries, permissions,
+//! truncation.
 //!
-//! Règle 1 : quatre familles d'outils (shell, fs, search, sql) ; aucun outil
-//! étroit. M1 : `shell` (PTY) et `fs` (root set) sont câblés ; `search` et
-//! `sql` suivent (backlog NX-030/NX-031).
+//! Rule 1: four tool families (shell, fs, search, sql); no narrow tool.
+//! M1: `shell` (PTY) and `fs` (root set) are wired; `search` and
+//! `sql` follow (backlog NX-030/NX-031).
 //!
-//! Règle 6 : toute sortie d'outil est redactée avant retour au modèle
-//! (le moteur applique [`nexum_store::redact`]).
+//! Rule 6: every tool output is redacted before being returned to the model
+//! (the engine applies [`nexum_store::redact`]).
 
 pub mod confinement;
 pub mod fs_tool;
@@ -27,21 +28,21 @@ pub use truncation::TruncationPolicy;
 use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
 
-/// Contexte d'exécution d'un outil (fourni par le moteur).
+/// Execution context of a tool (provided by the engine).
 #[derive(Debug, Clone)]
 pub struct ToolCtx {
-    /// Répertoire de travail de la session.
+    /// Working directory of the session.
     pub cwd: PathBuf,
-    /// Root set : les chemins de `fs` doivent rester dedans.
+    /// Root set: `fs` paths must stay inside it.
     pub roots: Vec<PathBuf>,
-    /// Dossier des artefacts de la session (`.nexum/artifacts/<session>/`).
+    /// Artifacts directory of the session (`.nexum/artifacts/<session>/`).
     pub artifacts_dir: PathBuf,
-    /// Annulation du tour en cours.
+    /// Cancellation of the current turn.
     pub cancel: CancellationToken,
 }
 
 impl ToolCtx {
-    /// Contexte minimal pour les tests (un root, pas d'annulation).
+    /// Minimal context for tests (one root, no cancellation).
     #[must_use]
     pub fn for_test(cwd: PathBuf) -> Self {
         Self {

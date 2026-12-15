@@ -1,85 +1,83 @@
-//! Redaction des secrets — filtre partagé (spec §10.3, règle 6).
+//! Secret redaction — shared filter (spec §10.3, rule 6).
 //!
-//! Catalogue de motifs **versionné** ([`CATALOG_VERSION`]) et **testé par
-//! famille** (`NX-083`) : chaque famille porte un échantillon de secret qui
-//! DOIT disparaître après [`redact`] ; une famille dont le motif est cassé ou
-//! absent échoue au test. Appliqué avant toute persistance (traces, store,
-//! artifacts) et avant tout retour d'outil au modèle. **P0-G** : toutes les
-//! écritures de contenu du store (`messages.content`, `tool_calls.args` /
+//! **Versioned** ([`CATALOG_VERSION`]) and **per-family tested** (`NX-083`)
+//! pattern catalog: each family carries a secret sample that MUST
+//! disappear after [`redact`]; a family whose pattern is broken or missing
+//! fails the test. Applied before any persistence (traces, store,
+//! artifacts) and before any tool return to the model. **P0-G**: every
+//! store content write (`messages.content`, `tool_calls.args` /
 //! `result`, `memories.content`, `compactions.summary`, `board_posts.body`)
-//! passent par ce filtre à leur frontière — voir [`crate::Store`].
+//! passes through this filter at its boundary — see [`crate::Store`].
 //!
-//! Colonnes volontairement non redigées : identifiants et chemins de
-//! contrôle (`memories.key`, `sessions.cwd`, `file_locks.path`,
-//! `sessions.config`) — pas de contenu libre ; toute évolution vers du
-//! contenu libre exigera une frontière de redaction. `permission_rules.rule`
-//! y figurait jusqu'à la v4 (C7) : l'hypothèse « pas de contenu libre » y
-//! était invalide (le préfixe d'une commande shell votée « toujours » est du
-//! contenu libre) — la colonne est désormais redigée à sa frontière de
-//! persistance (gardes côté moteur et gate) et rétroactivement (migration v4
-//! du store).
+//! Deliberately non-redacted columns: control identifiers and paths
+//! (`memories.key`, `sessions.cwd`, `file_locks.path`,
+//! `sessions.config`) — no free content; any evolution toward free content
+//! will require a redaction boundary. `permission_rules.rule` was listed
+//! there until v4 (C7): the "no free content" assumption was invalid there
+//! (the prefix of a shell command voted "always" is free content) — the
+//! column is now redacted at its persistence boundary (guards on the
+//! engine side and the gate) and retroactively (store migration v4).
 //!
-//! Limite : `raw_input` des événements moteur est affiché brut dans les
+//! Limit: `raw_input` of engine events is displayed raw in the
 //! interfaces (TUI live, ACP `session/update`, `session/request_permission`)
-//! — l'approbation humaine exige de voir les args ; la persistance, elle,
-//! est toujours redigée.
+//! — human approval requires seeing the args; persistence, on the other
+//! hand, is always redacted.
 //!
-//! # NX-FU-03 — Politique de logs (v1)
+//! # NX-FU-03 — Log policy (v1)
 //!
-//! Aucun subscriber `tracing` n'est initialisé dans les entry points — les
-//! événements sont émus mais non journalisés ; la garantie de redaction porte
-//! sur la persistance (store), les artefacts et ce qui est retourné au modèle.
-//! Ne pas ajouter de subscriber sans filtre de redaction partagé avec ce
-//! module.
+//! No `tracing` subscriber is initialized in the entry points — events
+//! are emitted but not logged; the redaction guarantee covers persistence
+//! (store), artifacts, and what is returned to the model. Do not add a
+//! subscriber without a redaction filter shared with this module.
 
 use std::sync::OnceLock;
 
 use regex::Regex;
 
-/// Marqueur de remplacement.
+/// Replacement marker.
 const REDACTED: &str = "[REDACTED]";
 
-/// Version du catalogue de motifs (`NX-083`) : chaque extension incrémente et
-/// est couverte par un test de famille. v2 : valeurs citées simples/doubles,
-/// y compris échappées JSON. v3 : rattrapage fail-closed des valeurs citées
-/// non fermées (contenus tronqués/coupés). v4 : famille `url-credentials`
-/// (userinfo d'URL `scheme://utilisateur:motdepasse@hôte`, C7) et
-/// `contains_secret` pour les décisions de persistance.
+/// Pattern catalog version (`NX-083`): each extension increments it and is
+/// covered by a family test. v2: single/double-quoted values, including
+/// JSON-escaped. v3: fail-closed catch-up for unclosed quoted values
+/// (truncated/cut content). v4: `url-credentials` family (URL userinfo
+/// `scheme://user:password@host`, C7) and `contains_secret` for
+/// persistence decisions.
 pub const CATALOG_VERSION: u32 = 4;
 
-/// Politique de remplacement d'une famille.
+/// Replacement policy of a family.
 #[derive(Clone, Copy)]
 enum Replacement {
-    /// Tout le motif est remplacé par le marqueur fixe (familles de tokens).
+    /// The whole pattern is replaced by the fixed marker (token families).
     Marker(&'static str),
-    /// Groupes `(clé, séparateur, valeur)` : clé et séparateur conservés, la
-    /// valeur est redigée avec son décor de citation (famille « clé nommée »).
+    /// `(key, separator, value)` groups: key and separator kept, the value
+    /// is redacted with its quote decor ("named key" family).
     KeyedValue,
-    /// URL avec userinfo : groupes `(origine, utilisateur:, mot de passe,
-    /// @hôte)` — seul le mot de passe est redigé (famille `url-credentials`).
+    /// URL with userinfo: `(origin, user:, password, @host)` groups — only
+    /// the password is redacted (`url-credentials` family).
     UrlPassword,
 }
 
-/// Une famille de motifs : nom, regex, remplacement, et un échantillon.
+/// A pattern family: name, regex, replacement, and a sample.
 ///
-/// `sample` contient `secret` ; après [`redact`], `secret` doit avoir
-/// disparu et `[REDACTED]` être présent. C'est le test par famille.
+/// `sample` contains `secret`; after [`redact`], `secret` must have
+/// disappeared and `[REDACTED]` be present. This is the per-family test.
 struct Family {
-    /// Nom de la famille (tracabilité).
+    /// Family name (traceability).
     name: &'static str,
-    /// Motif regex.
+    /// Regex pattern.
     pattern: &'static str,
-    /// Politique de remplacement (voir [`Replacement`]).
+    /// Replacement policy (see [`Replacement`]).
     replacement: Replacement,
-    /// Texte d'exemple contenant un secret de la famille (fixture de test).
+    /// Sample text containing a secret of the family (test fixture).
     #[allow(dead_code)]
     sample: &'static str,
-    /// Le secret exact qui doit disparaître (fixture de test).
+    /// The exact secret that must disappear (test fixture).
     #[allow(dead_code)]
     secret: &'static str,
 }
 
-/// Catalogue des familles, de la plus spécifique à la plus générale.
+/// Catalog of families, from the most specific to the most general.
 const FAMILIES: &[Family] = &[
     Family {
         name: "bearer",
@@ -123,16 +121,16 @@ const FAMILIES: &[Family] = &[
         sample: "google AIzaSyA1234567890123456789012345678",
         secret: "AIzaSyA1234567890123456789012345678",
     },
-    // C7 : userinfo d'URL (`scheme://utilisateur:motdepasse@hôte`). Seul le
-    // mot de passe est redigé — schéma, utilisateur et hôte sont conservés
-    // (la cible reste diagnostiquable). Le schéma est générique (RFC 3986 :
-    // lettres puis lettres/chiffres/`+`/`.`/`-`) : http, https, redis,
-    // postgresql… couverts. Le mot de passe est tout sauf blancs et `@`
-    // (fail-closed : un `@` littéral dans un mot de passe est ambigu, la
-    // capture s'arrête au premier) ; une URL sans `utilisateur:motdepasse@`
-    // (port seul, hôte nu) ne matche pas — pas de sur-redaction. Passé AVANT
-    // `keyed-env` : plus spécifique, il redige finement une valeur portée
-    // par une clé nommée avant le rattrapage grossier de celle-ci.
+    // C7: URL userinfo (`scheme://user:password@host`). Only the password
+    // is redacted — scheme, user and host are kept (the target stays
+    // diagnosable). The scheme is generic (RFC 3986: letters then
+    // letters/digits/`+`/`.`/`-`): http, https, redis, postgresql…
+    // covered. The password is anything but whitespace and `@`
+    // (fail-closed: a literal `@` in a password is ambiguous, the capture
+    // stops at the first one); a URL without `user:password@` (port only,
+    // bare host) does not match — no over-redaction. Placed BEFORE
+    // `keyed-env`: more specific, it finely redacts a value carried by a
+    // named key before the coarse catch-up of the latter.
     Family {
         name: "url-credentials",
         pattern: r"\b([a-zA-Z][a-zA-Z0-9+.-]{1,15}://[^\s:/@]{1,64}:)([^\s@]+)(@\S+)",
@@ -140,20 +138,20 @@ const FAMILIES: &[Family] = &[
         sample: "git clone https://deploy:s3cr3tpw@example.com/repo.git",
         secret: "s3cr3tpw",
     },
-    // Secrets « clé nommée : valeur » et variables d'env (AWS_SECRET_*,
-    // OPENAI_API_KEY, DB_PASSWORD…) : la clé est conservée, la valeur redigée
-    // (remplacement conditionnel, [`value_decor`]).
+    // "Named key: value" secrets and environment variables (AWS_SECRET_*,
+    // OPENAI_API_KEY, DB_PASSWORD…): the key is kept, the value redacted
+    // (conditional replacement, [`value_decor`]).
     //
-    // Six alternatives de valeur, par priorité : la citée-double échappée
-    // (`\"…\"`) d'abord — sinon la simple capture le backslash seul et le
-    // secret resterait — puis la citée-double (`"…"`), la citée-simple
-    // (`'…'`), et enfin trois alternatives de rattrapage **fail-closed**
-    // (v3) pour les valeurs citées NON fermées (contenus tronqués/coupés) :
-    // `\"…` échappé non fermé, `["']…` cité non fermé, puis le brut. Elles
-    // passent APRÈS les formes fermées (l'ordre des alternatives prime) ;
-    // une valeur non fermée est redigée sans suffixe. Le groupe 2 accepte le
-    // guillemet fermant d'une clé JSON citée (`"api_key": "…"`) ; il est
-    // réémis tel quel.
+    // Six value alternatives, by priority: the escaped double-quoted
+    // (`\"…\"`) first — otherwise the plain capture would only take the
+    // backslash and the secret would remain — then the double-quoted
+    // (`"…"`), the single-quoted (`'…'`), and finally three
+    // **fail-closed** catch-up alternatives (v3) for NON-closed quoted
+    // values (truncated/cut content): `\"…` escaped unclosed, `["']…`
+    // quoted unclosed, then the raw one. They come AFTER the closed forms
+    // (the order of alternatives prevails); an unclosed value is redacted
+    // without suffix. Group 2 accepts the closing quote of a quoted JSON
+    // key (`"api_key": "…"`) ; it is re-emitted as-is.
     Family {
         name: "keyed-env",
         pattern: r#"(?i)\b(\w*(?:api[_-]?key|apikey|secret|token|password|passwd|access[_-]?key|authorization|bearer)\w*)(\s*"?\s*[:=]\s*)(\\"(?:[^"\\]|\\.)*\\"|"(?:[^"\\]|\\.)*"|'[^']*'|\\"[^\s"',;]+|["'][^\s"',;]+|[^\s"',;]+)"#,
@@ -170,7 +168,7 @@ struct Compiled {
 fn patterns() -> &'static Compiled {
     static PATTERNS: OnceLock<Compiled> = OnceLock::new();
     PATTERNS.get_or_init(|| {
-        // Motifs constants valides : un échec de compilation est un bug.
+        // Constant valid patterns: a compilation failure is a bug.
         #[allow(clippy::expect_used)]
         let compile = |p: &str| Regex::new(p).expect("motif de redaction valide");
         let families = FAMILIES
@@ -181,18 +179,18 @@ fn patterns() -> &'static Compiled {
     })
 }
 
-/// Décor de citation de la valeur capturée : (préfixe, suffixe) réémis
-/// autour de `[REDACTED]` pour préserver la structure du document hôte.
+/// Quote decor of the captured value: (prefix, suffix) re-emitted around
+/// `[REDACTED]` to preserve the structure of the host document.
 ///
-/// Le préfixe `\"` (backslash + quote, échappé JSON) est géré : réémis tel
-/// quel. Pour les formes **non fermées** (rattrapage v3 : `\"secret123`,
-/// `"secret`, `'secret`), aucun suffixe — la classe de rattrapage exclut les
-/// quotes, donc la valeur capturée ne peut pas se terminer par un quote et
-/// le suffixe conditionnel ci-dessous reste vide.
+/// The `\"` prefix (backslash + quote, JSON-escaped) is handled: re-emitted
+/// as-is. For the **unclosed** forms (v3 catch-up: `\"secret123`, `"secret`,
+/// `'secret`), no suffix — the catch-up class excludes quotes, so the
+/// captured value cannot end with a quote and the conditional suffix below
+/// stays empty.
 fn value_decor(value: &str) -> (&'static str, &'static str) {
     let prefix = if value.starts_with("\\\"") {
-        // Guillemets échappés JSON (`\"secret\"`) : réémis tels quels, la
-        // validité du document hôte est préservée.
+        // JSON-escaped quotes (`\"secret\"`): re-emitted as-is, the validity
+        // of the host document is preserved.
         "\\\""
     } else if value.starts_with('"') {
         "\""
@@ -211,18 +209,18 @@ fn value_decor(value: &str) -> (&'static str, &'static str) {
     (prefix, suffix)
 }
 
-/// Redige les secrets d'une chaîne (fichier, sortie d'outil, span).
+/// Redacts the secrets of a string (file, tool output, span).
 ///
-/// Le texte non concerné est laissé inchangé ; la fonction est idempotente
-/// (`redact(redact(x)) == redact(x)`, testé).
+/// Unaffected text is left unchanged; the function is idempotent
+/// (`redact(redact(x)) == redact(x)`, tested).
 pub fn redact(input: &str) -> String {
     let p = patterns();
     let mut out = input.to_owned();
     for (_, re, replacement) in &p.families {
         match replacement {
             Replacement::Marker(rep) => out = re.replace_all(&out, *rep).into_owned(),
-            // keyed-env : la clé et son séparateur sont conservés, la valeur
-            // redigée avec son décor de citation (document hôte parseable).
+            // keyed-env: the key and its separator are kept, the value
+            // redacted with its quote decor (host document parseable).
             Replacement::KeyedValue => {
                 out = re
                     .replace_all(&out, |caps: &regex::Captures| {
@@ -232,10 +230,9 @@ pub fn redact(input: &str) -> String {
                     })
                     .into_owned();
             }
-            // url-credentials : origine et `@hôte` conservés, seul le mot de
-            // passe devient le marqueur. Idempotent par construction : le
-            // marqueur re-matche comme mot de passe et est réémis à
-            // l'identique.
+            // url-credentials: origin and `@host` kept, only the password
+            // becomes the marker. Idempotent by construction: the marker
+            // re-matches as password and is re-emitted identically.
             Replacement::UrlPassword => {
                 out = re
                     .replace_all(&out, |caps: &regex::Captures| {
@@ -249,19 +246,18 @@ pub fn redact(input: &str) -> String {
     out
 }
 
-/// Indique si une chaîne contient un secret détecté par le catalogue.
+/// Indicates whether a string contains a secret detected by the catalog.
 ///
-/// Coût : une passe complète de [`redact`] (toutes les familles). Usage
-/// prévu : décisions de **persistance** rares (vote « toujours » sur une
-/// règle de permission, migration rétroactive de données) — JAMAIS sur un
-/// chemin chaud de matching : le matching de règles de permission ne
-/// consulte pas cette fonction (C7).
+/// Cost: a full pass of [`redact`] (all families). Intended usage: rare
+/// **persistence** decisions (an "always" vote on a permission rule,
+/// retroactive data migration) — NEVER on a hot matching path: permission
+/// rule matching does not consult this function (C7).
 #[must_use]
 pub fn contains_secret(input: &str) -> bool {
     redact(input) != input
 }
 
-/// Liste des noms de familles du catalogue (tracabilité / `audit`).
+/// Lists the family names of the catalog (traceability / `audit`).
 #[must_use]
 pub fn family_names() -> Vec<&'static str> {
     FAMILIES.iter().map(|f| f.name).collect()
@@ -271,9 +267,9 @@ pub fn family_names() -> Vec<&'static str> {
 mod tests {
     use super::{FAMILIES, REDACTED, contains_secret, family_names, redact};
 
-    /// Test par famille (`NX-083`) : le secret de chaque famille DOIT
-    /// disparaître et le marqueur être présent. Une famille sans motif
-    /// fonctionnant échoue ici.
+    /// Per-family test (`NX-083`): the secret of each family MUST disappear
+    /// and the marker be present. A family whose pattern does not work
+    /// fails here.
     #[test]
     fn catalog_per_family() {
         for f in FAMILIES {
@@ -292,12 +288,12 @@ mod tests {
         }
     }
 
-    /// Le catalogue est non vide et versionné.
+    /// The catalog is non-empty and versioned.
     #[test]
     fn catalog_versioned_and_nonempty() {
-        assert!(super::CATALOG_VERSION >= 1);
+        const { assert!(super::CATALOG_VERSION >= 1) };
         assert!(!family_names().is_empty());
-        // Chaque famille a un nom distinct (pas de doublon silencieux).
+        // Each family has a distinct name (no silent duplicate).
         let names = family_names();
         let mut sorted = names.clone();
         sorted.sort_unstable();
@@ -305,7 +301,7 @@ mod tests {
         assert_eq!(names.len(), sorted.len(), "noms de famille en double");
     }
 
-    /// Clé conservée, valeur redigée (famille nommée).
+    /// Key kept, value redacted (named family).
     #[test]
     fn keyed_keeps_key() {
         let out = redact("api_key: supersecretvalue");
@@ -318,22 +314,22 @@ mod tests {
         assert!(out.contains("DB_PASSWORD"));
     }
 
-    /// Valeur citée en double quotes : `API_KEY="secret"` →
-    /// `API_KEY="[REDACTED]"` (décor préservé).
+    /// Double-quoted value: `API_KEY="secret"` →
+    /// `API_KEY="[REDACTED]"` (decor preserved).
     #[test]
     fn keyed_double_quoted_value() {
         assert_eq!(redact("API_KEY=\"secret\""), "API_KEY=\"[REDACTED]\"");
     }
 
-    /// Valeur citée en simple quotes : `API_KEY='secret'` →
+    /// Single-quoted value: `API_KEY='secret'` →
     /// `API_KEY='[REDACTED]'`.
     #[test]
     fn keyed_single_quoted_value() {
         assert_eq!(redact("API_KEY='secret'"), "API_KEY='[REDACTED]'");
     }
 
-    /// Document JSON de premier niveau : le secret disparaît, `api_key` est
-    /// conservé et le document reste parseable.
+    /// Top-level JSON document: the secret disappears, `api_key` is kept
+    /// and the document remains parseable.
     #[test]
     fn keyed_json_document_stays_parseable() {
         let doc = r#"{"api_key": "secret123"}"#;
@@ -345,8 +341,8 @@ mod tests {
             .expect("le document redigé doit rester du JSON valide");
     }
 
-    /// Valeur citée NON fermée (v3, fail-closed) : `api_key="secret123` →
-    /// le secret disparaît, la clé et le préfixe `"` sont conservés.
+    /// NON-closed quoted value (v3, fail-closed): `api_key="secret123` →
+    /// the secret disappears, the key and the `"` prefix are kept.
     #[test]
     fn keyed_unclosed_double_quoted() {
         let out = redact("api_key=\"secret123");
@@ -355,7 +351,7 @@ mod tests {
         assert!(out.contains("api_key=\"[REDACTED]"), "out : {out:?}");
     }
 
-    /// Valeur citée en simple quotes NON fermée (v3) : `api_key='secret123`.
+    /// Single-quoted NON-closed quoted value (v3): `api_key='secret123`.
     #[test]
     fn keyed_unclosed_single_quoted() {
         let out = redact("api_key='secret123");
@@ -364,9 +360,9 @@ mod tests {
         assert!(out.contains("api_key='[REDACTED]"), "out : {out:?}");
     }
 
-    /// JSON tronqué (v3, fail-closed) : `{"note":"api_key=\"secret123` — le
-    /// secret disparaît et le décor échappé `\"` est réémis en préfixe.
-    /// Pas d'assert de parseabilité : le document hôte est tronqué par
+    /// Truncated JSON (v3, fail-closed): `{"note":"api_key=\"secret123` — the
+    /// secret disappears and the escaped decor `\"` is re-emitted as prefix.
+    /// No parseability assert: the host document is truncated by
     /// construction.
     #[test]
     fn keyed_unclosed_json_escaped() {
@@ -376,33 +372,32 @@ mod tests {
         assert!(out.contains(r#"api_key=\"[REDACTED]"#), "out : {out:?}");
     }
 
-    /// Idempotence du rattrapage (v3) : `api_key="[REDACTED]` re-matché par
-    /// l'alternative `["']…` → réémis à l'identique (préfixe + marqueur).
+    /// Catch-up idempotence (v3): `api_key="[REDACTED]` re-matched by the
+    /// `["']…` alternative → re-emitted identically (prefix + marker).
     #[test]
     fn keyed_unclosed_idempotent() {
         assert_eq!(redact("api_key=\"[REDACTED]"), "api_key=\"[REDACTED]");
         assert_eq!(redact(r#"api_key=\"[REDACTED]"#), r#"api_key=\"[REDACTED]"#);
     }
 
-    /// Cas échappé JSON : un document hôte dont une valeur string contient
-    /// `api_key=\"secret123\"` — le secret disparaît et le document hôte
-    /// reste parseable (le suffixe `\"` est réémis).
+    /// JSON-escaped case: a host document whose string value contains
+    /// `api_key=\"secret123\"` — the secret disappears and the host document
+    /// remains parseable (the suffix `\"` is re-emitted).
     #[test]
     fn keyed_json_escaped_value_stays_parseable() {
         let doc = r#"{"note":"api_key=\"secret123\""}"#;
         let out = redact(doc);
         assert!(!out.contains("secret123"), "secret visible dans {out:?}");
         assert!(out.contains("api_key"));
-        // Décor échappé réémis (préfixe et suffixe `\"`).
+        // Escaped decor re-emitted (prefix and suffix `\"`).
         assert!(out.contains("api_key=\\\"[REDACTED]\\\""), "out : {out:?}");
         serde_json::from_str::<serde_json::Value>(&out)
             .expect("le document hôte redigé doit rester du JSON valide");
     }
 
-    /// Idempotence : `redact(redact(x)) == redact(x)` sur un échantillon
-    /// couvrant les 3 formes citées + le brut + les familles de tokens,
-    /// y compris les formes non fermées (rattrapage v3) et l'userinfo d'URL
-    /// (v4).
+    /// Idempotence: `redact(redact(x)) == redact(x)` on a sample covering
+    /// the 3 quoted forms + the raw one + the token families, including the
+    /// unclosed forms (v3 catch-up) and the URL userinfo (v4).
     #[test]
     fn redact_is_idempotent() {
         let samples = [
@@ -430,14 +425,14 @@ mod tests {
         }
     }
 
-    /// Le texte normal n'est pas modifié (pas de sur-redaction).
+    /// Normal text is not modified (no over-redaction).
     #[test]
     fn leaves_normal_text_untouched() {
         assert_eq!(redact("hello world, 1234"), "hello world, 1234");
         assert_eq!(redact("token budget : 12"), "token budget : 12");
         assert_eq!(redact("rien à rediger ici"), "rien à rediger ici");
-        // URLs SANS userinfo (v4) : intactes — un port ou un hôte nu ne
-        // suffit pas à déclencher la famille `url-credentials`.
+        // URLs WITHOUT userinfo (v4): untouched — a port or a bare host
+        // is not enough to trigger the `url-credentials` family.
         assert_eq!(
             redact("https://example.com/a/b?x=1"),
             "https://example.com/a/b?x=1"
@@ -448,9 +443,9 @@ mod tests {
         );
     }
 
-    /// Famille `url-credentials` (v4, C7) : schéma générique (http, https,
-    /// redis) — schéma, utilisateur et hôte conservés, seul le mot de passe
-    /// est redigé ; idempotence de la forme redigée.
+    /// `url-credentials` family (v4, C7): generic scheme (http, https,
+    /// redis) — scheme, user and host kept, only the password redacted;
+    /// idempotence of the redacted form.
     #[test]
     fn url_credentials_family() {
         // https
@@ -460,42 +455,42 @@ mod tests {
             out.contains("https://deploy:[REDACTED]@example.com/repo.git"),
             "out : {out:?}"
         );
-        // http + port + adresse littérale
+        // http + port + literal address
         let out = redact("http://admin:pw1234@10.0.0.1:8080/admin");
         assert!(!out.contains("pw1234"), "out : {out:?}");
         assert!(
             out.contains("http://admin:[REDACTED]@10.0.0.1:8080/admin"),
             "out : {out:?}"
         );
-        // Schéma générique (RFC 3986) hors http(s)
+        // Generic scheme (RFC 3986) outside http(s)
         let out = redact("redis://cache:k311@redis.internal:6379/0");
         assert!(!out.contains("k311"), "out : {out:?}");
         assert!(
             out.contains("redis://cache:[REDACTED]@redis.internal:6379/0"),
             "out : {out:?}"
         );
-        // La forme redigée est stable (le marqueur re-matche comme mot de
-        // passe et est réémis à l'identique).
+        // The redacted form is stable (the marker re-matches as password
+        // and is re-emitted identically).
         let once = redact("https://u:pw1234@examplehost/p");
         assert_eq!(once, redact(&once), "redact non idempotent : {once:?}");
     }
 
-    /// `contains_secret` (v4, C7) : détecte les familles connues (bearer,
-    /// clé nommée, userinfo d'URL) et ne voit pas de secret dans du texte
-    /// ordinaire — usage : décision de persistance, jamais le matching.
+    /// `contains_secret` (v4, C7): detects the known families (bearer,
+    /// named key, URL userinfo) and sees no secret in ordinary text —
+    /// usage: persistence decision, never matching.
     #[test]
     fn contains_secret_detects_known_families() {
-        // Famille bearer (marqueur factice).
+        // bearer family (synthetic marker).
         assert!(contains_secret("Authorization: Bearer abcdef123456789"));
-        // Famille clé nommée (marqueur factice).
+        // named-key family (synthetic marker).
         assert!(contains_secret(
             "AWS_SECRET_ACCESS_KEY=syntheticawskey9999Xyz"
         ));
-        // Famille url-credentials (marqueur factice).
+        // url-credentials family (synthetic marker).
         assert!(contains_secret(
             "https://deploy:s3cr3tpw@example.com/repo.git"
         ));
-        // Texte ordinaire : négatif (pas de sur-détection).
+        // Ordinary text: negative (no over-detection).
         assert!(!contains_secret("git status && cargo test --workspace"));
         assert!(!contains_secret("hello world, 1234"));
         assert!(!contains_secret(""));

@@ -1,6 +1,6 @@
-//! Schéma de la base (spec §6) — migrations versionnées.
+//! Database schema (spec §6) — versioned migrations.
 
-/// Migration v1 : toutes les tables du modèle de données (spec §6).
+/// Migration v1: all the tables of the data model (spec §6).
 pub const MIGRATION_V1: &str = r#"
 CREATE TABLE sessions (
   id TEXT PRIMARY KEY,
@@ -143,12 +143,12 @@ CREATE INDEX idx_tool_calls_session ON tool_calls (session_id);
 CREATE INDEX idx_board_session ON board_posts (session_id);
 "#;
 
-/// Migration v2 : mémoire sémantique de workspace (backlog NX-042, Q6).
+/// Migration v2: workspace semantic memory (backlog NX-042, Q6).
 ///
-/// La mémoire est **par workspace** (le store vit dans `.nexum/`, Q5) : pas
-/// de `session_id`. La rétention (N max + LRU) est appliquée par le moteur
-/// via [`crate::Store::remember_lru`] — la décision de politique est tranchée
-/// dans `nexum-context`.
+/// Memory is **per workspace** (the store lives in `.nexum/`, Q5): no
+/// `session_id`. Retention (N max + LRU) is applied by the engine via
+/// [`crate::Store::remember_lru`] — the policy decision is made in
+/// `nexum-context`.
 pub const MIGRATION_V2: &str = r#"
 CREATE TABLE memories (
   key TEXT PRIMARY KEY,
@@ -158,12 +158,12 @@ CREATE TABLE memories (
 );
 "#;
 
-/// Migration v3 : vocabulaire side_effect canonique + table des leases.
+/// Migration v3: canonical side_effect vocabulary + leases table.
 ///
-/// P0-C : les valeurs héritées (`file`, `command`) sont converties en
-/// vocabulaire canonique spec §9 (`fs`, `shell`, aligné sur
-/// `nexum_swarm::side_effect`). La table `leases` porte la reprise
-/// multi-processus (NX-FU-01).
+/// P0-C: the inherited values (`file`, `command`) are converted to the
+/// canonical spec §9 vocabulary (`fs`, `shell`, aligned with
+/// `nexum_swarm::side_effect`). The `leases` table carries multi-process
+/// resume (NX-FU-01).
 pub const MIGRATION_V3: &str = r#"
 -- P0-C : vocabulaire side_effect canonique (spec §9) + leases de session (NX-FU-01).
 UPDATE tool_calls SET side_effect = 'fs' WHERE side_effect = 'file';
@@ -176,21 +176,21 @@ CREATE TABLE leases (
 );
 "#;
 
-/// Migration v4 : redaction rétroactive de `permission_rules.rule` (C7).
+/// Migration v4: retroactive redaction of `permission_rules.rule` (C7).
 ///
-/// Les règles de permission votées « toujours » avant l'extension du
-/// catalogue (famille `url-credentials`) peuvent contenir un secret dans
-/// leur préfixe : la colonne était volontairement non redigée, hypothèse
-/// reconnue invalide. La migration SQL ne change pas le schéma (no-op
-/// documenté) ; la passe effective est Rust ([`crate::redact`]), exécutée
-/// par `migrate()` juste après ce batch (`redact_permission_rules`), dans un
-/// ordre cohérent avec la table `migrations` — la version y est enregistrée
-/// avant la passe.
+/// Permission rules voted "always" before the catalog extension
+/// (`url-credentials` family) may contain a secret in their prefix: the
+/// column was deliberately non-redacted, an assumption acknowledged as
+/// invalid. The SQL migration does not change the schema (documented
+/// no-op); the effective pass is Rust ([`crate::redact`]), executed by
+/// `migrate()` right after this batch (`redact_permission_rules`), in an
+/// order consistent with the `migrations` table — the version is recorded
+/// there before the pass.
 pub const MIGRATION_V4: &str = r#"
 -- C7 : no-op de schéma — la redaction rétroactive des règles de permission
 -- est exécutée en Rust (redact_permission_rules) après ce batch.
 SELECT 1;
 "#;
 
-/// Migrations ordonnées (index 0 = version 1).
+/// Ordered migrations (index 0 = version 1).
 pub const MIGRATIONS: &[&str] = &[MIGRATION_V1, MIGRATION_V2, MIGRATION_V3, MIGRATION_V4];

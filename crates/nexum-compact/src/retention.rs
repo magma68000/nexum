@@ -1,45 +1,45 @@
-//! Rétention (backlog NX-050, spec §7.3).
+//! Retention (backlog NX-050, spec §7.3).
 //!
-//! Le suffixe conservé contient **au minimum le dernier message utilisateur
-//! et les derniers messages assistant** (tout ce qui suit le dernier message
-//! utilisateur : réponse, résultats d'outils). Le préfixe résumé est *stable*
-//! entre deux compactions successives : le résumé suivant est construit *à
-//! partir du résumé précédent* (rolling), compatible cache KV.
+//! The retained suffix contains **at minimum the last user message and the
+//! trailing assistant messages** (everything that follows the last user
+//! message: answer, tool results). The summarized prefix is *stable*
+//! between two successive compactions: the next summary is built *from the
+//! previous summary* (rolling), KV-cache compatible.
 
-/// Rôle d'un message dans l'historique compactable.
+/// Role of a message in the compactable history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
-    /// Message de système.
+    /// System message.
     System,
-    /// Message utilisateur.
+    /// User message.
     User,
-    /// Message assistant.
+    /// Assistant message.
     Assistant,
-    /// Résultat d'outil.
+    /// Tool result.
     Tool,
 }
 
-/// Vue compacte d'un message (rôle + taille estimée) — le moteur projette
-/// son historique dessus avant de demander un plan de rétention.
+/// Compact view of a message (role + estimated size) — the engine projects
+/// its history onto it before asking for a retention plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompactMessage {
-    /// Rôle.
+    /// Role.
     pub role: Role,
-    /// Tokens estimés.
+    /// Estimated tokens.
     pub tokens: u32,
 }
 
-/// Plan de rétention : indice de coupe.
+/// Retention plan: cut index.
 ///
-/// Retourne l'indice `split` tel que `messages[split..]` est le suffixe
-/// conservé et `messages[..split]` le préfixe à résumer.
+/// Returns the index `split` such that `messages[split..]` is the retained
+/// suffix and `messages[..split]` the prefix to summarize.
 ///
-/// - historique trop court (< 3 messages) ou dernier utilisateur en tête →
-///   `0` : rien à résumer, tout est conservé ;
-/// - sinon, dernier message utilisateur trouvé → coupe juste avant lui (il est
-///   conservé avec tout ce qui le suit) ;
-/// - aucun message utilisateur → coupe avant les 2 derniers messages
-///   (échanges assistant récents).
+/// - history too short (< 3 messages) or last user at the front → `0`:
+///   nothing to summarize, everything is kept;
+/// - otherwise, last user message found → cut just before it (it is kept
+///   along with everything that follows);
+/// - no user message → cut before the 2 last messages (recent assistant
+///   exchanges).
 #[must_use]
 pub fn plan_retention(messages: &[CompactMessage]) -> usize {
     let len = messages.len();
@@ -60,8 +60,8 @@ mod tests {
         CompactMessage { role, tokens }
     }
 
-    /// NX-050 : le suffixe contient le dernier message utilisateur + les
-    /// derniers messages assistant.
+    /// NX-050: the suffix contains the last user message + the trailing
+    /// assistant messages.
     #[test]
     fn suffix_keeps_last_user_and_trailing_assistants() {
         let messages = vec![
@@ -74,15 +74,15 @@ mod tests {
             msg(Role::Assistant, 120),
         ];
         let split = plan_retention(&messages);
-        // Le dernier user est à l'indice 3 : la coupe est juste avant.
+        // The last user is at index 3: the cut is just before it.
         assert_eq!(split, 3);
         let suffix = &messages[split..];
         assert_eq!(suffix[0].role, Role::User);
-        // Et tout le reste (assistant, tool, assistant) est conservé.
+        // And everything else (assistant, tool, assistant) is kept.
         assert!(suffix.iter().any(|m| m.role == Role::Assistant));
     }
 
-    /// Sans message utilisateur : les 2 derniers échanges sont conservés.
+    /// Without a user message: the last two exchanges are kept.
     #[test]
     fn without_user_keeps_last_two() {
         let messages = vec![
@@ -99,7 +99,7 @@ mod tests {
         );
     }
 
-    /// Historique court : rien à résumer (split = 0, tout est conservé).
+    /// Short history: nothing to summarize (split = 0, everything is kept).
     #[test]
     fn short_history_is_kept_whole() {
         assert_eq!(plan_retention(&[]), 0);
@@ -110,7 +110,7 @@ mod tests {
         );
     }
 
-    /// Dernier utilisateur en tête : aucun préfixe à résumer.
+    /// Last user at the front: no prefix to summarize.
     #[test]
     fn leading_user_means_nothing_to_summarize() {
         let messages = vec![

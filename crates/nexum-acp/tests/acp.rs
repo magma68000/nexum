@@ -1,7 +1,7 @@
-//! Tests du fil ACP — porte M1 (NX-007, NX-012, NX-013, NX-014, NX-032).
+//! ACP wire tests — M1 gate (NX-007, NX-012, NX-013, NX-014, NX-032).
 //!
-//! Le test joue le client ACP : lignes JSON-RPC brutes sur un transport en
-//! mémoire (`Lines`), sans dépendance au TCK.
+//! The test plays the ACP client: raw JSON-RPC lines over an in-memory
+//! transport (`Lines`), with no dependency on the TCK.
 
 #![allow(unused_crate_dependencies)]
 
@@ -61,8 +61,8 @@ fn long_sleep_cmd() -> &'static str {
     }
 }
 
-/// Tool « long » mais court (~2 s) : le tour reste `in_progress` le temps
-/// d'intercaler une 2ᵉ `session/load` (test F-2).
+/// A « long » tool, but short (~2 s): the turn stays `in_progress` long
+/// enough to interleave a 2nd `session/load` (test F-2).
 fn short_sleep_cmd() -> &'static str {
     if cfg!(windows) {
         "ping -n 3 127.0.0.1 > nul"
@@ -71,8 +71,8 @@ fn short_sleep_cmd() -> &'static str {
     }
 }
 
-/// Règle `allow` sur `fs:read` pour la session (pas de vote de permission
-/// dans les tests de streaming ; la voie de vote a son propre test).
+/// `allow` rule on `fs:read` for the session (no permission vote in the
+/// streaming tests; the vote path has its own test).
 async fn allow_fs_read(store: &Store, session_id: &str) {
     store
         .add_permission_rule("r-fs-read", Some(session_id), "fs:read", "{}", "allow")
@@ -80,7 +80,7 @@ async fn allow_fs_read(store: &Store, session_id: &str) {
         .expect("règle fs:read");
 }
 
-/// Une extrémité d'une connexion JSON-RPC newline-délimitée vers l'agent.
+/// One end of a newline-delimited JSON-RPC connection to the agent.
 struct Harness {
     incoming: mpsc::UnboundedSender<io::Result<String>>,
     outgoing: mpsc::UnboundedReceiver<String>,
@@ -88,8 +88,8 @@ struct Harness {
 }
 
 impl Harness {
-    /// Spawne l'agent sur n'importe quel provider (mock scripté, ou provider
-    /// de test spécialisé comme `PanicOnceProvider`).
+    /// Spawns the agent with any provider (scripted mock, or a specialized
+    /// test provider such as `PanicOnceProvider`).
     async fn spawn<P: ModelProvider + 'static>(store: Store, provider: P) -> Self {
         let agent = NexumAgent::new(store, Arc::new(provider), "mock");
         let (incoming, incoming_rx) = mpsc::unbounded::<io::Result<String>>();
@@ -117,7 +117,7 @@ impl Harness {
         serde_json::from_str(&line).expect("l'agent écrit du JSON")
     }
 
-    /// Ligne suivante jusqu'à la réponse (ou erreur) portant l'id donné.
+    /// Next line until the response (or error) carrying the given id.
     async fn recv_response(&mut self, id: i64) -> Value {
         loop {
             let msg = self.recv().await;
@@ -127,7 +127,7 @@ impl Harness {
         }
     }
 
-    /// Ligne suivante jusqu'à un `session/update` ; tout le reste est une erreur.
+    /// Next line until a `session/update`; anything else is an error.
     async fn recv_update(&mut self) -> Value {
         loop {
             let msg = self.recv().await;
@@ -139,8 +139,8 @@ impl Harness {
         }
     }
 
-    /// Un `session/update` de type `kind` (les `usage_update` et deltas de
-    /// texte intercalés sont tolérés — ordre du moteur).
+    /// A `session/update` of type `kind` (interleaved `usage_update` and text
+    /// deltas are tolerated — engine ordering).
     async fn recv_update_of(&mut self, kind: &str) -> Value {
         loop {
             let u = self.recv_update().await;
@@ -152,9 +152,9 @@ impl Harness {
         }
     }
 
-    /// Ligne suivante jusqu'à la requête agent→client `method`.
+    /// Next line until the agent→client request `method`.
     ///
-    /// L'id est conservé tel quel (le SDK génère des ids UUID en string).
+    /// The id is kept as-is (the SDK generates UUID ids as strings).
     async fn recv_request(&mut self, method: &str) -> (Value, Value) {
         loop {
             let msg = self.recv().await;
@@ -218,8 +218,8 @@ impl Harness {
     }
 }
 
-/// Provider de test (C35) : la 1ʳᵉ complétion panique, les suivantes sont
-/// déléguées au mock scripté (la connexion doit survivre au panic).
+/// Test provider (C35): the 1st completion panics, the following ones are
+/// delegated to the scripted mock (the connection must survive the panic).
 struct PanicOnceProvider {
     panicked: std::sync::atomic::AtomicBool,
     inner: MockProvider,
@@ -256,7 +256,7 @@ async fn initialize_reports_capabilities() {
     let resp = h.recv_response(1).await;
     assert_eq!(resp["result"]["protocolVersion"], 1);
     assert_eq!(resp["result"]["agentCapabilities"]["loadSession"], true);
-    // C12 : la capacité `session/close` est annoncée.
+    // C12: the `session/close` capability is advertised.
     assert_eq!(
         resp["result"]["agentCapabilities"]["sessionCapabilities"]["close"],
         json!({}),
@@ -280,8 +280,8 @@ async fn prompt_unknown_session_is_32002() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn full_turn_streams_tool_usage_and_end_turn() {
-    // NX-013 : un tour complet (mock) produit chunks, tool_calls, résultat,
-    // usage — et le store porte la trace complète.
+    // NX-013: a full turn (mock) produces chunks, tool_calls, result,
+    // usage — and the store carries the complete trace.
     let dir = fresh_dir("fullturn");
     std::fs::write(dir.join("hello.txt"), "salut le monde").expect("écrit le fichier");
     let store = fresh_store("fullturn").await;
@@ -307,7 +307,7 @@ async fn full_turn_streams_tool_usage_and_end_turn() {
     loop {
         let msg = h.recv().await;
         if let Some(_id) = msg.get("id") {
-            // Réponse finale du prompt.
+            // The prompt's final response.
             assert_eq!(msg["result"]["stopReason"], "end_turn", "réponse : {msg}");
             break;
         }
@@ -354,7 +354,7 @@ async fn full_turn_streams_tool_usage_and_end_turn() {
         .expect("tool_call_update");
     assert!(i_start < i_end, "l'update finale doit suivre le tool_call");
 
-    // Trace store : l'appel d'outil a un statut final + résultat (NX-010).
+    // Store trace: the tool call has a final status + result (NX-010).
     let calls = check_store.load_tool_calls(&sid).await.expect("tool_calls");
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].id, "call-mock-1");
@@ -373,7 +373,7 @@ async fn full_turn_streams_tool_usage_and_end_turn() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn budget_exhaustion_is_32901() {
-    // NX-007 : 25 itérations (max_turns par défaut) → erreur -32901.
+    // NX-007: 25 iterations (default max_turns) → error -32901.
     let dir = fresh_dir("budget");
     std::fs::write(dir.join("f.txt"), "x").expect("écrit le fichier");
     let store = fresh_store("budget").await;
@@ -397,8 +397,8 @@ async fn budget_exhaustion_is_32901() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cancel_mid_turn_is_cancelled_stop_reason() {
-    // NX-014 : `session/cancel` en cours de tour → stop reason `cancelled`,
-    // aucune erreur -32xxx, statut final écrit (NX-010).
+    // NX-014: `session/cancel` mid-turn → stop reason `cancelled`,
+    // no -32xxx error, final status written (NX-010).
     let dir = fresh_dir("cancel");
     let store = fresh_store("cancel").await;
     let check_store = store.clone();
@@ -414,14 +414,14 @@ async fn cancel_mid_turn_is_cancelled_stop_reason() {
     let sid = h.new_session(&dir).await;
     h.prompt(3, &sid, "dors");
 
-    // Le tool_call est émis avant le vote de permission.
+    // The tool_call is emitted before the permission vote.
     let _ = h.recv_update_of("tool_call").await;
-    // Le gate (sans règle) interroge le client.
+    // The gate (no rule) asks the client.
     let (perm_id, perm) = h.recv_request("session/request_permission").await;
     assert_eq!(perm["toolCall"]["toolCallId"], "call-mock-1");
     h.vote_permission(&perm_id, "allow_once");
 
-    // L'outil (sleep 30) tourne ; on annule le tour.
+    // The tool (sleep 30) is running; cancel the turn.
     tokio::time::sleep(Duration::from_millis(500)).await;
     let cancel = notification(
         "session/cancel",
@@ -441,7 +441,7 @@ async fn cancel_mid_turn_is_cancelled_stop_reason() {
         "réponse : {resp}"
     );
 
-    // NX-010 : le tool-call porte un statut final dans le store.
+    // NX-010: the tool call carries a final status in the store.
     let calls = check_store.load_tool_calls(&sid).await.expect("tool_calls");
     assert_eq!(calls.len(), 1);
     assert_ne!(calls[0].status, "in_progress", "statut : {:?}", calls[0]);
@@ -450,8 +450,8 @@ async fn cancel_mid_turn_is_cancelled_stop_reason() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn jsonrpc_cancel_returns_32800() {
-    // NX-014 : `$/cancel_request` (annulation JSON-RPC) → erreur -32800,
-    // émise sans attendre la fin du tour ; le tour est arrêté.
+    // NX-014: `$/cancel_request` (JSON-RPC cancellation) → error -32800,
+    // emitted without waiting for the turn to end; the turn is stopped.
     let dir = fresh_dir("jrpc-cancel");
     let store = fresh_store("jrpc-cancel").await;
     let check_store = store.clone();
@@ -480,7 +480,7 @@ async fn jsonrpc_cancel_returns_32800() {
     let resp = h.recv_response(3).await;
     assert_eq!(resp["error"]["code"], -32800, "réponse : {resp}");
 
-    // Le tour a été arrêté proprement : statut final dans le store.
+    // The turn was stopped cleanly: final status in the store.
     let calls = check_store.load_tool_calls(&sid).await.expect("tool_calls");
     assert_eq!(calls.len(), 1);
     assert_ne!(calls[0].status, "in_progress", "statut : {:?}", calls[0]);
@@ -489,8 +489,8 @@ async fn jsonrpc_cancel_returns_32800() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn load_replays_history_in_seq_order() {
-    // NX-012 : un `load` sur une session de 20 messages rejoue l'historique
-    // dans l'ordre `seq`.
+    // NX-012: a `load` on a 20-message session replays the history
+    // in `seq` order.
     let dir = fresh_dir("load");
     let store = fresh_store("load").await;
     let sid = "s-load";
@@ -544,7 +544,7 @@ async fn load_replays_history_in_seq_order() {
     }
     assert_eq!(seen.len(), 20, "rejeu incomplet : {seen:?}");
     for (i, (tag, text)) in seen.iter().enumerate() {
-        // user_message_chunk → "user", gent_message_chunk → "agent".
+        // user_message_chunk → "user", agent_message_chunk → "agent".
         let expected_tag = if i % 2 == 0 { "user" } else { "agent" };
         let stored_role = if i % 2 == 0 { "user" } else { "assistant" };
         assert_eq!(*tag, expected_tag, "ordre du rejeu : {seen:?}");
@@ -555,8 +555,8 @@ async fn load_replays_history_in_seq_order() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn permission_vote_allow_once_runs_tool() {
-    // NX-032 : sans règle, le gate envoie `session/request_permission` ;
-    // le vote `allow_once` fait courir l'outil, le tour se termine.
+    // NX-032: with no rule, the gate sends `session/request_permission`;
+    // the `allow_once` vote runs the tool and the turn completes.
     let dir = fresh_dir("perm");
     let store = fresh_store("perm").await;
     let steps = vec![
@@ -602,9 +602,9 @@ async fn permission_vote_allow_once_runs_tool() {
     h.finish().await;
 }
 
-/// P0-E : une commande shell composée (`&&`, `|`, ... ) ne propose PAS
-/// l'option « toujours » (`allow_always` absent des options) ; le vote
-/// `allow_once` fait courir l'outil et le tour se termine normalement.
+/// P0-E: a compound shell command (`&&`, `|`, ...) does NOT offer
+/// the « toujours » option (`allow_always` absent from the options); the
+/// `allow_once` vote runs the tool and the turn ends normally.
 #[tokio::test(flavor = "multi_thread")]
 async fn compound_shell_permission_has_no_allow_always_option() {
     let dir = fresh_dir("perm-compound");
@@ -640,9 +640,9 @@ async fn compound_shell_permission_has_no_allow_always_option() {
     h.finish().await;
 }
 
-/// P0-E : pour une commande simple, l'option « toujours » annonce la portée
-/// exacte de la règle qui serait persistée (préfixe = commande complète) ;
-/// un vote `allow_always` est accepté et fait courir l'outil.
+/// P0-E: for a simple command, the « toujours » option advertises the exact
+/// scope of the rule that would be persisted (prefix = full command);
+/// an `allow_always` vote is accepted and runs the tool.
 #[tokio::test(flavor = "multi_thread")]
 async fn simple_shell_permission_label_shows_exact_scope() {
     let dir = fresh_dir("perm-scope");
@@ -678,11 +678,11 @@ async fn simple_shell_permission_label_shows_exact_scope() {
     h.finish().await;
 }
 
-/// P0-E (M3) : cible **vide** (`command` absent des arguments de l'outil
-/// `shell`) → l'option « toujours » n'est PAS proposée (une règle `{}` = tout
-/// le scope en auto-allow) ; le vote `allow_once` laisse l'appel suivre son
-/// cours (échec de dispatch explicite, pas un refus de permission) et aucune
-/// règle n'est persistée.
+/// P0-E (M3): **empty** target (`command` absent from the `shell` tool's
+/// arguments) → the « toujours » option is NOT offered (a `{}` rule = the
+/// whole scope auto-allowed); the `allow_once` vote lets the call proceed
+/// (explicit dispatch failure, not a permission rejection) and no rule
+/// is persisted.
 #[tokio::test(flavor = "multi_thread")]
 async fn empty_target_permission_has_no_allow_always_option() {
     let dir = fresh_dir("perm-empty");
@@ -718,11 +718,11 @@ async fn empty_target_permission_has_no_allow_always_option() {
     h.finish().await;
 }
 
-/// C7-ACP : une commande simple (non composée, cible non vide) mais
-/// contenant un **secret** (`sk-...` du catalogue de redaction) ne propose
-/// PAS l'option « toujours » — on ne persiste jamais une règle d'auto-allow
-/// construite sur une chaîne portant un secret. Le vote `allow_once` laisse
-/// le tour suivre son cours normalement.
+/// C7-ACP: a simple command (not compound, non-empty target) but
+/// containing a **secret** (`sk-...` from the redaction catalog) does NOT
+/// offer the "always" option — an auto-allow rule built on a string
+/// carrying a secret is never persisted. The `allow_once` vote lets the
+/// turn proceed normally.
 #[tokio::test(flavor = "multi_thread")]
 async fn secret_target_permission_has_no_allow_always_option() {
     let dir = fresh_dir("perm-secret");
@@ -758,10 +758,10 @@ async fn secret_target_permission_has_no_allow_always_option() {
     h.finish().await;
 }
 
-/// QA D4 : un client NON conforme vote `allow_always` (option_id) sur une
-/// commande composée malgré l'absence de l'option → la garde moteur
-/// downgrade en AllowOnce : l'outil s'exécute et **aucune** règle n'est
-/// persistée (défense en profondeur).
+/// QA D4: a NON-conforming client votes `allow_always` (option_id) on a
+/// compound command despite the option being absent → the engine guard
+/// downgrades it to AllowOnce: the tool runs and **no** rule is persisted
+/// (defense in depth).
 #[tokio::test(flavor = "multi_thread")]
 async fn nonconforming_allow_always_vote_on_compound_persists_no_rule() {
     let dir = fresh_dir("perm-d4");
@@ -791,7 +791,7 @@ async fn nonconforming_allow_always_vote_on_compound_persists_no_rule() {
         !options.contains(&"allow_always".to_owned()),
         "l'option « toujours » ne doit pas être proposée : {perm}"
     );
-    // Vote non conforme : l'option était absente, le client répond quand même.
+    // Non-conforming vote: the option was absent, the client answers anyway.
     h.vote_permission(&perm_id, "allow_always");
 
     let mut saw_done = false;
@@ -818,8 +818,8 @@ async fn nonconforming_allow_always_vote_on_compound_persists_no_rule() {
     h.finish().await;
 }
 
-/// NX-FU-01 : un `session/load` réhydrate la session (entrée en mémoire +
-/// cwd du store) ; le `session/prompt` suivant réussit (pas de `-32002`).
+/// NX-FU-01: a `session/load` rehydrates the session (in-memory entry +
+/// cwd from the store); the following `session/prompt` succeeds (no `-32002`).
 #[tokio::test(flavor = "multi_thread")]
 async fn load_then_prompt_succeeds() {
     let dir = fresh_dir("loadprompt");
@@ -848,7 +848,7 @@ async fn load_then_prompt_succeeds() {
     let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
     h.initialize().await;
 
-    // `session/load` : OK, rejeu du message user + assistant.
+    // `session/load`: OK, replay of the user + assistant messages.
     let req = v1::LoadSessionRequest::new(v1::SessionId::new(sid), dir.clone());
     let params = serde_json::to_value(&req).expect("sérialise session/load");
     h.send(&request(2, "session/load", params));
@@ -864,7 +864,7 @@ async fn load_then_prompt_succeeds() {
     }
     assert_eq!(replayed, 2, "rejeu incomplet : {replayed} update(s)");
 
-    // `session/prompt` : la session est réhydratée → tour normal, end_turn.
+    // `session/prompt`: the session is rehydrated → normal turn, end_turn.
     h.prompt(3, sid, "continue");
     let resp = h.recv_response(3).await;
     assert!(resp.get("error").is_none(), "réponse : {resp}");
@@ -872,8 +872,8 @@ async fn load_then_prompt_succeeds() {
     h.finish().await;
 }
 
-/// NX-FU-01 : un lease valide d'un autre owner → `-32905` avec
-/// `data.sessionId` ; ni insert ni rejeu (la première ligne est la réponse).
+/// NX-FU-01: a valid lease held by another owner → `-32905` with
+/// `data.sessionId`; no insert, no replay (the first line is the response).
 #[tokio::test(flavor = "multi_thread")]
 async fn load_conflict_held_by_other_is_32905() {
     let dir = fresh_dir("loadheld");
@@ -908,8 +908,8 @@ async fn load_conflict_held_by_other_is_32905() {
     h.finish().await;
 }
 
-/// NX-FU-01 : un lease périmé (process mort) est repris — le `session/load`
-/// réussit (steal de l'expiré).
+/// NX-FU-01: an expired lease (dead process) is taken over — the
+/// `session/load` succeeds (steal of the expired lease).
 #[tokio::test(flavor = "multi_thread")]
 async fn load_expired_lease_then_ok() {
     let dir = fresh_dir("loadexpired");
@@ -932,7 +932,7 @@ async fn load_expired_lease_then_ok() {
             .expect("acquire_lease"),
         LeaseAcquisition::Acquired
     );
-    // Le lease (TTL 1 ms) est périmé : le serveur le re-steal.
+    // The lease (TTL 1 ms) has expired: the server steals it back.
     tokio::time::sleep(Duration::from_millis(10)).await;
 
     let mut h = Harness::spawn(store, MockProvider::new(Vec::new())).await;
@@ -948,7 +948,7 @@ async fn load_expired_lease_then_ok() {
     h.finish().await;
 }
 
-/// `session/load` sur une session inconnue → `-32002` avec `data.sessionId`.
+/// `session/load` on an unknown session → `-32002` with `data.sessionId`.
 #[tokio::test(flavor = "multi_thread")]
 async fn load_unknown_session_is_32002() {
     let store = fresh_store("loadunknown").await;
@@ -963,9 +963,9 @@ async fn load_unknown_session_is_32002() {
     h.finish().await;
 }
 
-/// F-2 : un 2ᵉ `session/load` sur une session DÉJÀ en mémoire (le tour est
-/// `in_progress`) ne doit pas déclencher `recover_session` — sinon le tour
-/// serait clos `cancelled` dans le store et le tool-call `failed`.
+/// F-2: a 2nd `session/load` on a session ALREADY in memory (the turn is
+/// `in_progress`) must not trigger `recover_session` — otherwise the turn
+/// would be closed `cancelled` in the store and the tool-call `failed`.
 #[tokio::test(flavor = "multi_thread")]
 async fn load_active_session_twice_does_not_destroy_turn() {
     let dir = fresh_dir("loadactive");
@@ -983,13 +983,13 @@ async fn load_active_session_twice_does_not_destroy_turn() {
     let sid = h.new_session(&dir).await;
     h.prompt(3, &sid, "dors 2 s");
 
-    // Le tool_call est émis avant le vote de permission.
+    // The tool_call is emitted before the permission vote.
     let _ = h.recv_update_of("tool_call").await;
     let (perm_id, _perm) = h.recv_request("session/request_permission").await;
     h.vote_permission(&perm_id, "allow_once");
 
-    // Pendant le tour (tool ~2 s) : un 2ᵉ `session/load` sur la même session
-    // — doit réussir SANS détruire le tour.
+    // During the turn (tool ~2 s): a 2nd `session/load` on the same session
+    // — must succeed WITHOUT destroying the turn.
     tokio::time::sleep(Duration::from_millis(500)).await;
     let req = v1::LoadSessionRequest::new(v1::SessionId::new(sid.as_str()), dir.clone());
     let params = serde_json::to_value(&req).expect("sérialise session/load");
@@ -1003,17 +1003,17 @@ async fn load_active_session_twice_does_not_destroy_turn() {
         assert_eq!(msg["method"], "session/update", "message : {msg}");
     }
 
-    // Le prompt finit normalement : `end_turn` (PAS `cancelled`).
+    // The prompt finishes normally: `end_turn` (NOT `cancelled`).
     let resp = h.recv_response(3).await;
     assert!(resp.get("error").is_none(), "réponse : {resp}");
     assert_eq!(resp["result"]["stopReason"], "end_turn", "réponse : {resp}");
 
-    // Le tool call shell est `completed` (PAS `failed` — la reprise n'a pas
-    // clos le tour).
+    // The shell tool call is `completed` (NOT `failed` — the recovery did
+    // not close the turn).
     let calls = check_store.load_tool_calls(&sid).await.expect("tool_calls");
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].status, "completed", "statut : {:?}", calls[0]);
-    // Le tour est clos (plus de tour en cours).
+    // The turn is closed (no turn left in progress).
     assert!(
         check_store
             .in_progress_turns(&sid)
@@ -1025,9 +1025,9 @@ async fn load_active_session_twice_does_not_destroy_turn() {
     h.finish().await;
 }
 
-/// C10 : un 2ᵉ `session/prompt` pendant un tour en cours reçoit `-32906`
-/// (SessionBusy) avec `data.sessionId` ; le 1ᵉʳ tour se termine
-/// normalement (`end_turn`).
+/// C10: a 2nd `session/prompt` while a turn is in progress gets `-32906`
+/// (SessionBusy) with `data.sessionId`; the 1st turn ends normally
+/// (`end_turn`).
 #[tokio::test(flavor = "multi_thread")]
 async fn second_prompt_while_turn_running_gets_busy_error() {
     let dir = fresh_dir("busy");
@@ -1048,8 +1048,8 @@ async fn second_prompt_while_turn_running_gets_busy_error() {
     let (perm_id, _perm) = h.recv_request("session/request_permission").await;
     h.vote_permission(&perm_id, "allow_once");
 
-    // Pendant le tour (~2 s) : le 2ᵉ prompt est refusé, sans écraser le
-    // token du tour en cours.
+    // During the turn (~2 s): the 2nd prompt is refused, without clobbering
+    // the current turn's token.
     h.prompt(4, &sid, "deuxième prompt concurrent");
     let busy = h.recv_response(4).await;
     assert_eq!(
@@ -1058,15 +1058,15 @@ async fn second_prompt_while_turn_running_gets_busy_error() {
     );
     assert_eq!(busy["error"]["data"]["sessionId"], sid, "busy : {busy}");
 
-    // Le 1ᵉʳ tour se termine normalement.
+    // The 1st turn ends normally.
     let resp = h.recv_response(3).await;
     assert!(resp.get("error").is_none(), "réponse : {resp}");
     assert_eq!(resp["result"]["stopReason"], "end_turn", "réponse : {resp}");
     h.finish().await;
 }
 
-/// C10 : après un refus `-32906`, `session/cancel` annule toujours le tour
-/// d'origine (le token du tour en cours n'a pas été écrasé).
+/// C10: after a `-32906` refusal, `session/cancel` still cancels the
+/// original turn (the in-progress turn's token was not clobbered).
 #[tokio::test(flavor = "multi_thread")]
 async fn cancel_still_works_after_refused_prompt() {
     let dir = fresh_dir("busy-cancel");
@@ -1089,7 +1089,7 @@ async fn cancel_still_works_after_refused_prompt() {
     h.vote_permission(&perm_id, "allow_once");
     tokio::time::sleep(Duration::from_millis(500)).await;
 
-    // 2ᵉ prompt refusé (busy), puis annulation du tour d'origine.
+    // 2nd prompt refused (busy), then cancellation of the original turn.
     h.prompt(4, &sid, "refusé");
     let busy = h.recv_response(4).await;
     assert_eq!(busy["error"]["code"], -32906, "réponse : {busy}");
@@ -1109,17 +1109,17 @@ async fn cancel_still_works_after_refused_prompt() {
         "réponse : {resp}"
     );
 
-    // Le tool-call porte un statut final (l'annulation a bien pris).
+    // The tool call has a final status (the cancellation took effect).
     let calls = check_store.load_tool_calls(&sid).await.expect("tool_calls");
     assert_eq!(calls.len(), 1);
     assert_ne!(calls[0].status, "in_progress", "statut : {:?}", calls[0]);
     h.finish().await;
 }
 
-/// C35 : un panic du provider pendant un tour → réponse d'erreur interne
-/// explicite (`data.reason == "panic"`, `data.turnId`), tour clos `error`
-/// en store, et la connexion reste utilisable (2ᵉ prompt réussi → le slot
-/// cancel a bien été libéré).
+/// C35: a provider panic during a turn → explicit internal error response
+/// (`data.reason == "panic"`, `data.turnId`), turn closed `error` in the
+/// store, and the connection stays usable (2nd prompt succeeds → the cancel
+/// slot was properly released).
 #[tokio::test(flavor = "multi_thread")]
 async fn panic_in_turn_gets_explicit_internal_error_and_connection_survives() {
     let dir = fresh_dir("panic");
@@ -1145,7 +1145,7 @@ async fn panic_in_turn_gets_explicit_internal_error_and_connection_survives() {
         .to_owned();
     assert!(!turn_id.is_empty());
 
-    // Le tour est clos `error` en store (best-effort end_turn du handler).
+    // The turn is closed `error` in the store (handler's best-effort end_turn).
     assert_eq!(
         check_store
             .turn_stop_reason(&turn_id)
@@ -1163,8 +1163,8 @@ async fn panic_in_turn_gets_explicit_internal_error_and_connection_survives() {
         "aucun tour ne doit rester ouvert"
     );
 
-    // La connexion survit : le 2ᵉ prompt réussit (slot cancel libéré —
-    // sinon il aurait reçu -32906).
+    // The connection survives: the 2nd prompt succeeds (cancel slot freed —
+    // otherwise it would have received -32906).
     h.prompt(4, &sid, "second prompt");
     let resp = h.recv_response(4).await;
     assert!(resp.get("error").is_none(), "réponse : {resp}");
@@ -1172,9 +1172,9 @@ async fn panic_in_turn_gets_explicit_internal_error_and_connection_survives() {
     h.finish().await;
 }
 
-/// C12 : `session/close` annule le tour en cours, libère le lease
-/// (owner-scoped), retire l'entrée en mémoire — et un 2ᵉ `session/load`
-/// redevient possible (réhydratation depuis le store).
+/// C12: `session/close` cancels the in-progress turn, releases the lease
+/// (owner-scoped), removes the in-memory entry — and a 2nd `session/load`
+/// becomes possible again (rehydration from the store).
 #[tokio::test(flavor = "multi_thread")]
 async fn close_session_cancels_turn_releases_lease_and_removes_entry() {
     let dir = fresh_dir("close");
@@ -1195,7 +1195,7 @@ async fn close_session_cancels_turn_releases_lease_and_removes_entry() {
     let (perm_id, _perm) = h.recv_request("session/request_permission").await;
     h.vote_permission(&perm_id, "allow_once");
     tokio::time::sleep(Duration::from_millis(500)).await;
-    // Le lease de la session est bien détenu par CE processus avant close.
+    // The session's lease is indeed held by THIS process before close.
     assert!(
         check_store
             .lease_live(&sid, &process_owner(), now_ms())
@@ -1208,8 +1208,8 @@ async fn close_session_cancels_turn_releases_lease_and_removes_entry() {
     let params = serde_json::to_value(&close).expect("sérialise session/close");
     h.send(&request(5, "session/close", params));
 
-    // Deux réponses attendues (ordre libre) : le close (OK) et le prompt
-    // annulé (stopReason `cancelled`).
+    // Two responses expected (any order): the close (OK) and the cancelled
+    // prompt (stopReason `cancelled`).
     let mut got_close = false;
     let mut got_prompt = false;
     for _ in 0..40 {
@@ -1235,7 +1235,7 @@ async fn close_session_cancels_turn_releases_lease_and_removes_entry() {
     assert!(got_close, "réponse session/close absente");
     assert!(got_prompt, "réponse du prompt annulé absente");
 
-    // Le lease est libéré (owner-scoped) et aucun tour ne reste ouvert.
+    // The lease is released (owner-scoped) and no turn is left open.
     assert!(
         !check_store
             .lease_live(&sid, &process_owner(), now_ms())
@@ -1252,8 +1252,8 @@ async fn close_session_cancels_turn_releases_lease_and_removes_entry() {
         "aucun tour ne doit rester ouvert après close"
     );
 
-    // La session est retirée de la mémoire : un 2ᵉ `session/load` est
-    // possible (réhydratation depuis le store — les données persistent).
+    // The session is removed from memory: a 2nd `session/load` is possible
+    // (rehydration from the store — the data persists).
     let req = v1::LoadSessionRequest::new(v1::SessionId::new(sid.as_str()), dir.clone());
     let params = serde_json::to_value(&req).expect("sérialise session/load");
     h.send(&request(6, "session/load", params));
@@ -1265,17 +1265,17 @@ async fn close_session_cancels_turn_releases_lease_and_removes_entry() {
     h.finish().await;
 }
 
-/// ACP-3 : un panic pendant un tour répare l'historique (C2) — un état
-/// post-panic (assistant portant 2 tool calls sans réponses : c1
-/// `completed` avec résultat persisté mais sans message tool, c2
-/// `in_progress` sans rien) est réparé PAR LA BRANCHE DE PANIC (le test
-/// n'appelle jamais `repair_history` avant les assertions) :
-/// - le tour paniqué reste une ERREUR explicite (jamais un succès apparent) ;
-/// - le résultat `completed` est préservé, l'appel resté ouvert reçoit le
-///   texte terminal ;
-/// - réparation idempotente ;
-/// - l'historique reconstruit est accepté par le codec (`stored_to_chat`) ;
-/// - un nouveau prompt réussit ensuite.
+/// ACP-3: a panic during a turn repairs the history (C2) — a post-panic
+/// state (assistant carrying 2 tool calls with no responses: c1
+/// `completed` with a persisted result but no tool message, c2
+/// `in_progress` with nothing) is repaired BY THE PANIC BRANCH (the test
+/// never calls `repair_history` before the assertions):
+/// - the panicked turn stays an explicit ERROR (never an apparent success);
+/// - the `completed` result is preserved, the call left open receives the
+///   terminal text;
+/// - the repair is idempotent;
+/// - the reconstructed history is accepted by the codec (`stored_to_chat`);
+/// - a new prompt then succeeds.
 #[tokio::test(flavor = "multi_thread")]
 async fn panic_branch_repairs_history_and_next_prompt_succeeds() {
     let dir = fresh_dir("panic-repair");
@@ -1289,11 +1289,11 @@ async fn panic_branch_repairs_history_and_next_prompt_succeeds() {
     h.initialize().await;
     let sid = h.new_session(&dir).await;
 
-    // État post-panic simulé — exactement celui laissé par un panic entre
-    // la persistance de l'assistant et l'append des réponses tool (chemin
-    // mutatif d'un outil, frontière C35) : tour ouvert, assistant avec 2
-    // calls, c1 terminé avec résultat persisté mais SANS message tool, c2
-    // ouvert sans message.
+    // Simulated post-panic state — exactly the one left by a panic between
+    // persisting the assistant and appending the tool responses (a tool's
+    // mutating path, C35 boundary): turn open, assistant with 2 calls, c1
+    // finished with a persisted result but NO tool message, c2 open with no
+    // message.
     check_store
         .begin_turn("t-seed", &sid)
         .await
@@ -1345,7 +1345,7 @@ async fn panic_branch_repairs_history_and_next_prompt_succeeds() {
         .await
         .expect("record c2");
 
-    // Prompt → panic du provider → réponse d'erreur explicite.
+    // Prompt → provider panic → explicit error response.
     h.prompt(3, &sid, "fait paniquer le provider");
     let resp = h.recv_response(3).await;
     assert_eq!(resp["error"]["code"], -32603, "réponse : {resp}");
@@ -1363,8 +1363,8 @@ async fn panic_branch_repairs_history_and_next_prompt_succeeds() {
         "le tour paniqué doit être clos error : {turn_id}"
     );
 
-    // Réparation effectuée PAR LA BRANCHE DE PANIC : une réponse par call —
-    // c1 porte le résultat validé (jamais remplacé), c2 le texte terminal.
+    // Repair done BY THE PANIC BRANCH: one response per call — c1 carries
+    // the validated result (never replaced), c2 the terminal text.
     let msgs = check_store.load_messages(&sid).await.expect("messages");
     let tools: Vec<&nexum_core::StoredMessage> = msgs.iter().filter(|m| m.role == "tool").collect();
     assert_eq!(tools.len(), 2, "une réponse tool par appel : {tools:?}");
@@ -1387,7 +1387,7 @@ async fn panic_branch_repairs_history_and_next_prompt_succeeds() {
         "texte terminal pour l'appel resté ouvert : {by_id:?}"
     );
 
-    // Idempotence : un second passage ne duplique rien.
+    // Idempotency: a second pass duplicates nothing.
     assert_eq!(
         check_store.repair_history(&sid).await.expect("repair"),
         0,
@@ -1396,9 +1396,9 @@ async fn panic_branch_repairs_history_and_next_prompt_succeeds() {
     let msgs = check_store.load_messages(&sid).await.expect("messages");
     assert_eq!(msgs.iter().filter(|m| m.role == "tool").count(), 2);
 
-    // Historique reconstruit accepté par le codec : chaque message se
-    // projette en message modèle, et les deux réponses tool portent les
-    // bons ids (contrat d'un provider strict type OpenAI).
+    // Reconstructed history accepted by the codec: every message projects
+    // to a model message, and the two tool responses carry the right ids
+    // (contract of a strict OpenAI-style provider).
     let chat: Vec<_> = msgs
         .iter()
         .filter_map(nexum_core::codec::stored_to_chat)
@@ -1414,8 +1414,8 @@ async fn panic_branch_repairs_history_and_next_prompt_succeeds() {
         "ids tool dans l'historique reconstruit : {tool_ids:?}"
     );
 
-    // Un nouveau prompt réussit (le provider ne panique qu'une fois) — la
-    // session est réutilisable après réparation.
+    // A new prompt succeeds (the provider panics only once) — the session
+    // is reusable after the repair.
     h.prompt(4, &sid, "second prompt");
     let resp = h.recv_response(4).await;
     assert!(resp.get("error").is_none(), "réponse : {resp}");

@@ -23,7 +23,7 @@ license = "Apache-2.0"
 rust-version = "1.92"
 
 [workspace.dependencies]
-# Crates internes (version canonique unique)
+# Internal crates (single canonical version)
 nexum-core = { path = "crates/nexum-core", version = "0.1.0" }
 nexum-acp = { path = "crates/nexum-acp", version = "0.1.0" }
 nexum-model = { path = "crates/nexum-model", version = "0.1.0" }
@@ -36,7 +36,7 @@ nexum-store = { path = "crates/nexum-store", version = "0.1.0" }
 nexum-eval = { path = "crates/nexum-eval", version = "0.1.0" }
 nexum-tui = { path = "crates/nexum-tui", version = "0.1.0" }
 
-# Dépendances externes (features au minimum, `default-features = false` si pertinent)
+# External dependencies (minimal features, `default-features = false` where relevant)
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 thiserror = "2"
 tracing = "0.1"

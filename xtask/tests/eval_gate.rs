@@ -1,10 +1,10 @@
-//! Gate d'evals en CI (NX-073) : un échec d'eval bloque la merge.
+//! Evals gate in CI (NX-073): an eval failure blocks the merge.
 //!
-//! Deux couches de vérification :
-//! 1. la logique de gate (`nexum_eval::gate`) est testée directement
-//!    (échec simulé) ;
-//! 2. la pipeline simulée : `xtask eval` en processus, dont le code de
-//!    sortie est le signal CI.
+//! Two layers of verification:
+//! 1. the gate logic (`nexum_eval::gate`) is tested directly
+//!    (simulated failure);
+//! 2. the simulated pipeline: `xtask eval` in a subprocess, whose exit
+//!    code is the CI signal.
 
 #![allow(unused_crate_dependencies)]
 
@@ -23,7 +23,7 @@ fn outcome(name: &'static str, ok: bool) -> EvalOutcome {
     }
 }
 
-/// Un échec d'eval (même 1 run sur 10) fait échouer la gate.
+/// An eval failure (even 1 run out of 10) fails the gate.
 #[test]
 fn gate_blocks_on_any_failure() {
     assert!(nexum_eval::gate(&[outcome("ok", true)]));
@@ -35,8 +35,8 @@ fn gate_blocks_on_any_failure() {
     assert!(!nexum_eval::gate(&[outcome("a", false)]));
 }
 
-/// Pipeline simulée : `xtask eval` est le signal de CI — exit 0 sur corpus
-/// vert, et le rapport JSON est produit.
+/// Simulated pipeline: `xtask eval` is the CI signal — exit 0 on a
+/// green corpus, and the JSON report is produced.
 #[test]
 fn xtask_eval_is_the_ci_signal() {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))

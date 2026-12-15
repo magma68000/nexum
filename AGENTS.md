@@ -44,13 +44,13 @@ Gates CI (`.github/workflows/ci.yml`, ubuntu) : `build` → `clippy` → `fmt` �
 - Les tests contre le **vrai modèle** sont ignorés par défaut (coût API) ; ils exigent `NEXUM_MODEL`, `NEXUM_OPENAI_BASE_URL` (défaut `https://api.openai.com/v1`), `NEXUM_OPENAI_API_KEY` (ou `OPENAI_API_KEY`). Lancer avec `cargo test -p nexum-cli --test tui -- --ignored` (idem `--test e2e`).
 
 ## Pièges connus
-- **Windows : `tests/e2e.rs` et `tests/tui.rs` partagent le harnais `tests/support/`** (portable-pty direct, paire PTY conservée en vie dans `Screen`). Historique : l'ancien harnais testty dropait la paire en sortie de fonction → ConPTY fermait la console du child (frames vides, timeout de `e2e_mock_full_session` sur « mode:default ») ; ce piège est corrigé depuis le portage sur le harnais partagé. Un échec « aucune sortie PTY » (dump brut dans `%TEMP%\nexum-pty-silence-*.txt`) signale une console morte, pas un bug de la TUI.
+- **Windows : `tests/e2e.rs` et `tests/tui.rs` partagent le harnais `tests/support/`** (portable-pty direct, paire PTY conservée en vie dans `Screen`). Historique : l'ancien harnais testty dropait la paire en sortie de fonction → ConPTY fermait la console du child (frames vides, timeout de `e2e_mock_full_session` sur « mode:default ») ; ce piège est corrigé depuis le portage sur le harnais partagé. Un échec « no PTY output » (dump brut dans `%TEMP%\nexum-pty-silence-*.txt`) signale une console morte, pas un bug de la TUI.
 - CI sur **ubuntu**, dev local sur **Windows** : les tests shell/PTY gèrent les deux (`cfg!(windows)`), ne pas durcir un seul OS.
 - `.nexum/` est gitignored (store local, archive A/B régénérable) ; **ne pas régénérer `bench/baseline.json` sans motif** (le gate ±5 % la valide).
 - Lints workspace : `unsafe_code` interdit ; `unwrap`/`expect` en warning (tolérés en tests et dans `xtask`).
 
 ## Conventions
-- Tout est en français (docs, commentaires, messages de commit) — garder ce style.
+- Docs, messages utilisateur et messages de commit en français ; **les commentaires et la documentation dans le code source sont en anglais** (mission de simplification — ne pas « re-franciser ») — garder ce style.
 
 ## Règles non négociables (détail : spec §1.3)
 1. **Outils généraux** (shell, fs, search, sql). Ne pas ajouter d'outils étroits qui se recouvrent.

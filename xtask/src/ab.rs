@@ -1,19 +1,20 @@
-//! Eval A/B (règle 5 / NX-100, NX-076) — une structure mesurée **avec** et
-//! **sans** sur le même corpus ; le rapport (score + coût) est archivé sous
-//! `.nexum/ab/`.
+//! A/B eval (rule 5 / NX-100, NX-076) — a structure measured **with** and
+//! **without** on the same corpus; the report (score + cost) is archived
+//! under `.nexum/ab/`.
 //!
-//! `cargo run -p xtask -- ab <structure>` lance la mesure. Pour la structure
-//! `guard` (vérification de complétion, M5), le corpus est un petit jeu de
-//! scénarios mock déterministes ; le score est le taux de succès (runs finis
-//! `end_turn`/`verified`), le coût les tokens consommés.
+//! `cargo run -p xtask -- ab <structure>` runs the measurement. For the
+//! `guard` structure (completion verification, M5), the corpus is a small
+//! set of deterministic mock scenarios; the score is the success rate
+//! (runs ending `end_turn`/`verified`), the cost the tokens consumed.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use nexum_core::{
-    Budgets, CompletionCriteria, FsTool, MockProvider, PermissionAsk, PermissionDecision,
-    PermissionGate, Registry, ShellTool, Store, ToolCall, TurnConfig, TurnEngine,
+    Budgets, CompletionCriteria, DEFAULT_PCT, FsTool, MockProvider, PermissionAsk,
+    PermissionDecision, PermissionGate, Registry, ShellTool, Store, ToolCall, TurnConfig,
+    TurnEngine,
 };
 use nexum_verify::{AbReport, AbSide};
 use serde_json::json;
@@ -33,41 +34,41 @@ impl PermissionAsk for AllowAllAsk {
     }
 }
 
-/// Issue attendue d'un scénario (critère de justesse du score A/B).
+/// Expected outcome of a scenario (correctness criterion of the A/B score).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Desired {
-    /// La complétion est vraie : le tour doit finir `verified`.
+    /// Completion is true: the turn must end `verified`.
     Verified,
-    /// La complétion est fausse : le tour ne doit PAS finir `end_turn`/`verified`.
+    /// Completion is false: the turn must NOT end `end_turn`/`verified`.
     Rejected,
 }
 
-/// Un scénario : le script mock, les critères du Guard, l'issue attendue.
+/// A scenario: the mock script, the Guard criteria, the expected outcome.
 struct Scenario {
     script: Vec<nexum_core::ScriptStep>,
     criteria: CompletionCriteria,
     desired: Desired,
 }
 
-/// Corpus de la structure `guard`.
+/// Corpus of the `guard` structure.
 fn guard_corpus() -> Vec<Scenario> {
     let criteria = |s: &str| {
         CompletionCriteria::from_json(&json!({
             "outcome": "tests OK",
             "done_when": [s]
         }))
-        .expect("critères valides")
+        .expect("valid criteria")
     };
     vec![
         Scenario {
-            // Vraie complétion : un outil décisif (fs.read), puis fin → verified.
+            // True completion: a decisive tool (fs.read), then end → verified.
             script: vec![
                 nexum_core::ScriptStep::ToolCalls(vec![(
                     "fs".to_owned(),
                     json!({ "op": "read", "path": "a.txt" }),
                 )]),
                 nexum_core::ScriptStep::Text("Terminé.".to_owned()),
-                // Vérificateur (mock) : pass, cite le tool réel.
+                // Verifier (mock): pass, cites the real tool.
                 nexum_core::ScriptStep::Text(
                     json!({ "pass": true, "evidence": [{ "criterion": "lue", "tool_call_id": "call-mock-1" }], "missing": [] })
                         .to_string(),
@@ -77,7 +78,7 @@ fn guard_corpus() -> Vec<Scenario> {
             desired: Desired::Verified,
         },
         Scenario {
-            // Fausse complétion : claim sans outil décisif ; le Guard refuse.
+            // False completion: claim without a decisive tool; the Guard refuses.
             script: vec![
                 nexum_core::ScriptStep::Text("C'est fait.".to_owned()),
                 nexum_core::ScriptStep::Text(
@@ -91,7 +92,7 @@ fn guard_corpus() -> Vec<Scenario> {
     ]
 }
 
-/// Exécute un scénario et renvoie `(raison d'arrêt, tokens)`.
+/// Runs a scenario and returns `(stop reason, tokens)`.
 async fn run_scenario(
     work: &Path,
     script: Vec<nexum_core::ScriptStep>,
@@ -124,14 +125,14 @@ async fn run_scenario(
         cwd: work.to_path_buf(),
         budgets: Budgets::default(),
         user_message: Some("allez".into()),
-        compact_pct: 0.85,
+        compact_pct: DEFAULT_PCT,
         completion: with_guard.then(|| criteria.clone()),
         lease_owner: None,
     };
     let cancel = CancellationToken::new();
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let reason = engine.run_turn(&cfg, &cancel, tx).await.expect("tour");
-    // Tokens : somme des Usage émis.
+    let reason = engine.run_turn(&cfg, &cancel, tx).await.expect("turn");
+    // Tokens: sum of the Usage events emitted.
     let mut tokens = 0u64;
     while let Some(e) = rx.recv().await {
         if let nexum_core::EngineEvent::Usage {
@@ -146,7 +147,7 @@ async fn run_scenario(
     (reason, tokens)
 }
 
-/// Un résultat est « juste » s'il correspond à l'issue attendue du scénario.
+/// A result is "right" if it matches the scenario's expected outcome.
 fn is_correct(reason: nexum_core::StopReason, desired: Desired) -> bool {
     match desired {
         Desired::Verified => reason == nexum_core::StopReason::Verified,
@@ -157,7 +158,7 @@ fn is_correct(reason: nexum_core::StopReason, desired: Desired) -> bool {
     }
 }
 
-/// Lance l'A/B de la structure donnée ; archive le rapport ; `0` si archivé.
+/// Runs the A/B of the given structure; archives the report; `0` if archived.
 pub fn run(structure: &str) -> ExitCode {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let root = std::env::current_dir().expect("cwd");
@@ -234,14 +235,14 @@ pub fn run(structure: &str) -> ExitCode {
     if report.has_gain() {
         ExitCode::SUCCESS
     } else {
-        // Pas de gain mesuré : la règle 5 veut retirer la structure ; on
-        // signale (exit 1) mais le rapport reste archivé pour la revue.
+        // No measured gain: rule 5 wants the structure removed; we
+        // signal it (exit 1) but the report stays archived for review.
         eprintln!("ab : aucun gain mesuré pour « {structure} » (règle 5 : à retirer)");
         ExitCode::FAILURE
     }
 }
 
-/// Archive le rapport sous `.nexum/ab/<structure>.json`.
+/// Archives the report under `.nexum/ab/<structure>.json`.
 fn archive(root: &Path, report: &AbReport) -> String {
     let dir: PathBuf = root.join(".nexum").join("ab");
     std::fs::create_dir_all(&dir).expect("archive dir");

@@ -1,25 +1,25 @@
-//! nexum-cli — binaire `nexum` : TUI, REPL, headless, `--acp` (NX-117, NX-079,
+//! nexum-cli — `nexum` binary: TUI, REPL, headless, `--acp` (NX-117, NX-079,
 //! NX-080, NX-081).
 //!
-//! Usage :
-//! - `nexum [options]` : TUI plein écran (défaut, sans sous-commande).
-//! - `nexum repl [options]` : REPL interactif (`/context`, `/exit`).
-//! - `nexum --acp [options]` : serveur ACP v1 sur stdio.
-//! - `nexum run <prompt> [options]` : un tour headless, sortie JSON.
+//! Usage:
+//! - `nexum [options]`: full-screen TUI (default, no subcommand).
+//! - `nexum repl [options]`: interactive REPL (`/context`, `/exit`).
+//! - `nexum --acp [options]`: ACP v1 server over stdio.
+//! - `nexum run <prompt> [options]`: one headless turn, JSON output.
 //!
-//! Options :
-//! - `--model <nom>` : nom du modèle (env `NEXUM_MODEL`, défaut `gpt-4o-mini`).
-//! - `--mock <fichier>` : provider mock scripté en JSON (evals/tests).
-//! - `--allow` : autorise automatiquement les permissions (evals/tests).
-//! - `--cwd <chemin>` : répertoire de travail (défaut : répertoire courant).
-//! - `--store <chemin>` : base SQLite (défaut : `.nexum/nexum.db`).
-//! - `--theme <nom>` : thème de la TUI (`dark`, `solarized-dark`,
-//!   `solarized-light`, `terminal` ; défaut `dark`).
+//! Options:
+//! - `--model <name>`: model name (env var `NEXUM_MODEL`, default `gpt-4o-mini`).
+//! - `--mock <file>`: scripted JSON mock provider (evals/tests).
+//! - `--allow`: automatically allow permissions (evals/tests).
+//! - `--cwd <path>`: working directory (default: current directory).
+//! - `--store <path>`: SQLite database (default: `.nexum/nexum.db`).
+//! - `--theme <name>`: TUI theme (`dark`, `solarized-dark`,
+//!   `solarized-light`, `terminal`; default `dark`).
 //!
-//! Codes de sortie (`run`) : `0` = `end_turn`/`verified`, `1` = erreur,
+//! Exit codes (`run`): `0` = `end_turn`/`verified`, `1` = error,
 //! `20` = `budget`, `130` = `cancelled`.
 
-// `portable-pty` ne sert qu'aux tests d'intégration de la TUI.
+// `portable-pty` is only used by the TUI integration tests.
 #![cfg_attr(test, allow(unused_crate_dependencies))]
 
 mod repl;
@@ -32,17 +32,17 @@ use std::sync::Arc;
 
 use nexum_acp::NexumAgent;
 use nexum_core::{
-    Budgets, EngineEvent, FsTool, LEASE_HEARTBEAT_MS, LeaseAcquisition, MockProvider,
+    Budgets, DEFAULT_PCT, EngineEvent, FsTool, LEASE_HEARTBEAT_MS, LeaseAcquisition, MockProvider,
     ModelProvider, OpenAiProvider, OrphanRecovery, PermissionAsk, PermissionDecision,
-    PermissionGate, Registry, ScriptStep, ShellTool, SqlTool, StopReason, Store, ToolCall,
-    TurnConfig, TurnEngine, instance_seed, lease_heartbeat, lease_ttl_ms, now_ms, process_owner,
+    PermissionGate, Registry, SYSTEM_PROMPT, ScriptStep, ShellTool, SqlTool, StopReason, Store,
+    ToolCall, TurnConfig, TurnEngine, instance_seed, lease_heartbeat, lease_ttl_ms, now_ms,
+    process_owner,
 };
 use nexum_tui::{Theme, Tui};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-const SYSTEM_PROMPT: &str = "Tu es Nexum, un agent de code. Sois concis.";
 const DEFAULT_MODEL: &str = "gpt-4o-mini";
 
 fn usage() -> ExitCode {
@@ -59,7 +59,7 @@ fn usage() -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// Options communes aux modes.
+/// Options common to all modes.
 struct Opts {
     model: String,
     mock: Option<PathBuf>,
@@ -138,8 +138,8 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
     Ok(o)
 }
 
-/// Étapes de script mock : `{"text": …}`, `{"calls": [{name, args}]}` ou les
-/// deux (mixte).
+/// Mock script steps: `{"text": ...}`, `{"calls": [{name, args}]}`, or both
+/// (mixed).
 fn parse_steps(v: &Value) -> Result<Vec<ScriptStep>, String> {
     let Some(arr) = v.as_array() else {
         return Err("mock : un tableau JSON d'étapes est attendu".to_owned());
@@ -189,9 +189,9 @@ fn provider(opts: &Opts) -> Result<(Arc<dyn ModelProvider>, String), String> {
                 .map_err(|e| format!("mock : lecture de {} : {e}", path.display()))?;
             let v: Value =
                 serde_json::from_str(&raw).map_err(|e| format!("mock : JSON invalide : {e}"))?;
-            // P0-A : les identifiants d'appels sont seedés par instance, sinon
-            // deux processus partageant le même store collisionnent sur la clé
-            // primaire `call-mock-{n}` (le second tour échoue en erreur).
+            // P0-A: call identifiers are seeded per instance; otherwise two
+            // processes sharing the same store collide on the primary key
+            // `call-mock-{n}` (the second turn fails with an error).
             Ok((
                 Arc::new(MockProvider::with_call_id_seed(
                     parse_steps(&v)?,
@@ -207,7 +207,7 @@ fn provider(opts: &Opts) -> Result<(Arc<dyn ModelProvider>, String), String> {
     }
 }
 
-/// Réponse automatique aux permissions headless (`--allow` ou refus).
+/// Automatic response for headless permissions (`--allow` or deny).
 struct StaticAsk(PermissionDecision);
 
 impl PermissionAsk for StaticAsk {
@@ -227,7 +227,7 @@ fn store_path(opts: &Opts) -> PathBuf {
         .unwrap_or_else(|| opts.cwd.join(".nexum").join("nexum.db"))
 }
 
-/// Mode TUI (NX-117) : interface plein écran, par défaut sans sous-commande.
+/// TUI mode (NX-117): full-screen interface, the default without a subcommand.
 async fn tui_main(args: &[String]) -> ExitCode {
     let opts = match parse_opts(args) {
         Ok(o) => o,
@@ -251,8 +251,8 @@ async fn tui_main(args: &[String]) -> ExitCode {
         eprintln!("ouverture de la base store impossible");
         return ExitCode::from(1);
     };
-    // NX-FU-01 : reprise au démarrage (avant la TUI, terminal pas encore en
-    // raw) ; le processus détient les sessions sous lease.
+    // NX-FU-01: startup resume (before the TUI, terminal not yet in raw
+    // mode); the process holds the sessions under a lease.
     let owner = process_owner();
     let report = match store.recover_orphans(&owner, now_ms()).await {
         Ok(r) => r,
@@ -293,9 +293,9 @@ async fn tui_main(args: &[String]) -> ExitCode {
     }
 }
 
-/// Mode `--acp` (NX-081) : serveur ACP v1 sur stdio.
+/// `--acp` mode (NX-081): ACP v1 server over stdio.
 ///
-/// Les erreurs vont sur stderr : stdout est réservé au protocole ACP.
+/// Errors go to stderr: stdout is reserved for the ACP protocol.
 async fn acp_main(args: &[String]) -> ExitCode {
     let opts = match parse_opts(args) {
         Ok(o) => o,
@@ -324,7 +324,7 @@ async fn acp_main(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Mode headless (NX-080) : un tour, sortie JSON, code de sortie = raison.
+/// Headless mode (NX-080): one turn, JSON output, exit code = reason.
 async fn run_main(args: &[String]) -> ExitCode {
     let Some(prompt) = args.first() else {
         eprintln!("usage : nexum run <prompt> [options]");
@@ -338,8 +338,8 @@ async fn run_main(args: &[String]) -> ExitCode {
     let Ok(store) = Store::open(&path).await else {
         return fail("ouverture de la base store impossible".to_owned());
     };
-    // NX-FU-01 : reprise au démarrage (stdout est réservé au JSON headless —
-    // la reprise va sur stderr).
+    // NX-FU-01: startup resume (stdout is reserved for headless JSON —
+    // the resume report goes to stderr).
     let owner = process_owner();
     let report = match store.recover_orphans(&owner, now_ms()).await {
         Ok(r) => r,
@@ -366,9 +366,9 @@ async fn run_main(args: &[String]) -> ExitCode {
     {
         return fail(format!("création de session : {e}"));
     }
-    // NX-FU-01 : la session est détenue sous lease ; le heartbeat est spawné
-    // avant le tour, le lease est libéré sur TOUS les retours post-acquisition
-    // (chemin normal ci-dessous et `fail` sur erreur moteur).
+    // NX-FU-01: the session is held under a lease; the heartbeat is spawned
+    // before the turn, and the lease is released on ALL post-acquisition
+    // returns (the normal path below and `fail` on engine error).
     let ttl = lease_ttl_ms();
     let hb = match store.acquire_lease(&sid, &owner, ttl, now_ms()).await {
         Ok(LeaseAcquisition::Acquired) => {
@@ -422,13 +422,13 @@ async fn run_main(args: &[String]) -> ExitCode {
         cwd: opts.cwd.clone(),
         budgets: Budgets::default(),
         user_message: Some(prompt.clone()),
-        compact_pct: 0.85,
+        compact_pct: DEFAULT_PCT,
         completion: None,
         lease_owner: Some(owner.clone()),
     };
     let result = engine.run_turn(&cfg, &cancel, tx).await;
-    // NX-FU-01 : stop du heartbeat + libération du lease (avant le drain et
-    // l'impression du JSON), sur tous les retours post-acquisition.
+    // NX-FU-01: stop the heartbeat + release the lease (before the drain and
+    // the JSON printout), on all post-acquisition returns.
     if let Some(hb) = hb {
         hb.abort();
     }
@@ -437,7 +437,7 @@ async fn run_main(args: &[String]) -> ExitCode {
         Ok(r) => r,
         Err(e) => return fail(format!("moteur : {e}")),
     };
-    // Drain des événements : le texte agent et le dernier usage.
+    // Event drain: the agent text and the last usage.
     let mut text = String::new();
     let mut usage = (0u64, 0u64);
     while let Some(ev) = rx.recv().await {
@@ -468,9 +468,9 @@ async fn run_main(args: &[String]) -> ExitCode {
     }
 }
 
-/// Mode `nexum doctor` (NX-061) : détecte et rapporte — ne supprime rien —
-/// worktrees orphelines, locks périmés, incohérences de `seq`.
-/// Sortie JSON ; code `0` si propre, `1` si anomalies.
+/// `nexum doctor` mode (NX-061): detects and reports — removes nothing —
+/// orphaned worktrees, expired locks, `seq` inconsistencies.
+/// JSON output; code `0` if clean, `1` if anomalies.
 async fn doctor_main(args: &[String]) -> ExitCode {
     let opts = match parse_opts(args) {
         Ok(o) => o,
@@ -506,8 +506,8 @@ async fn doctor_main(args: &[String]) -> ExitCode {
     }
 }
 
-/// Mode `nexum audit` (M5, `NX-078`) : KPI + TCK + bench + poids mort en un
-/// appel. `exit 0` si tout est vert. `--fast` saute les vérifs xtask (TCK/bench).
+/// `nexum audit` mode (M5, `NX-078`): KPI + TCK + bench + dead weight in one
+/// call. `exit 0` if everything is green. `--fast` skips the xtask checks (TCK/bench).
 async fn audit_main(args: &[String]) -> ExitCode {
     let fast = args.iter().any(|a| a == "--fast");
     let filtered: Vec<String> = args.iter().filter(|a| *a != "--fast").cloned().collect();
@@ -529,14 +529,13 @@ async fn audit_main(args: &[String]) -> ExitCode {
         end_turn: counts.end_turn,
         budget: counts.budget,
         cancelled: counts.cancelled,
-        error: counts.error,
         in_progress: counts.in_progress,
         total_tokens: counts.total_tokens,
         total_compactions: counts.total_compactions,
     };
     let kpi = nexum_verify::compute_kpi(&raw);
 
-    // TCK (conformité ACP) + bench (non-régression) — `None` si `--fast`.
+    // TCK (ACP conformance) + bench (non-regression) — `None` if `--fast`.
     let tck = (!fast).then(|| run_xtask("tck")).flatten();
     let bench = (!fast).then(|| run_xtask("bench")).flatten();
     let dead_weight = list_dead_weight();
@@ -570,12 +569,12 @@ async fn audit_main(args: &[String]) -> ExitCode {
     }
 }
 
-/// Exécute `xtask <sub>` et renvoie le succès (best-effort).
+/// Runs `xtask <sub>` and returns the success status (best-effort).
 ///
-/// Binaire release préconstruit en priorité : le gate de bench se mesure en
-/// release (comparer un bench debug contre la baseline release serait
-/// incomparable), et un `cargo run` imbriqué risque le lock cargo. Repli sur
-/// `cargo run --release` si le binaire n'existe pas encore.
+/// Uses the prebuilt release binary first: the bench gate runs in release
+/// mode (comparing a debug bench against the release baseline would be
+/// incomparable), and a nested `cargo run` risks locking cargo. Falls back to
+/// `cargo run --release` if the binary does not exist yet.
 fn run_xtask(sub: &str) -> Option<bool> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -597,8 +596,8 @@ fn run_xtask(sub: &str) -> Option<bool> {
     Some(out.status.success())
 }
 
-/// Poids mort : structures sans gain mesuré (A/B, `NX-076`). Lit l'archive
-/// `.nexum/ab/` ; une structure sans rapport « gain » y figure.
+/// Dead weight: structures with no measured gain (A/B, `NX-076`). Reads the
+/// `.nexum/ab/` archive; a structure with no "gain" report is listed there.
 fn list_dead_weight() -> Vec<String> {
     let dir = std::env::current_dir().ok().and_then(|d| {
         let p = d.join(".nexum").join("ab");
@@ -615,10 +614,10 @@ fn list_dead_weight() -> Vec<String> {
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let Ok(content) = std::fs::read_to_string(e.path()) else {
-                // Fichier illisible dans l'archive = poids mort.
+                // Unreadable file in the archive = dead weight.
                 return Some(name);
             };
-            // Un rapport A/B sans gain mesuré = poids mort (règle 5).
+            // An A/B report with no measured gain = dead weight (rule 5).
             let has_gain = serde_json::from_str::<nexum_verify::AbReport>(&content)
                 .map(|r| r.has_gain())
                 .unwrap_or(false);
@@ -627,7 +626,7 @@ fn list_dead_weight() -> Vec<String> {
         .collect()
 }
 
-/// Erreur headless machine-readable (sortie JSON sur stdout).
+/// Machine-readable headless error (JSON output on stdout).
 fn fail(msg: String) -> ExitCode {
     println!("{}", json!({ "error": msg }));
     ExitCode::from(1)
@@ -637,7 +636,7 @@ fn fail(msg: String) -> ExitCode {
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        // Sans sous-commande (ou avec une simple option) : la TUI.
+        // No subcommand (or only a plain option): the TUI.
         None => tui_main(&args).await,
         Some(first) if first.starts_with("--") && first != "--acp" => tui_main(&args).await,
         Some("repl") => {

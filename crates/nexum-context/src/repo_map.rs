@@ -1,39 +1,39 @@
-//! Repo map (backlog NX-041) — paresseuse, sans serveur LSP externe.
+//! Repo map (backlog NX-041) — lazy, without an external LSP server.
 //!
-//! Implémentation conservative : scan des items de niveau supérieur des
-//! fichiers `.rs` (fn, struct, enum, trait, impl, const, static, type, mod),
-//! sans indentation (les items imbriqués dans un corps ne sont pas listés).
-//! Les symboles sont **stables entre runs** (tri déterministe) et la
-//! construction est rapide (objectif : < 5 k symboles en < 500 ms, bench).
+//! Conservative implementation: scan of the top-level items of the `.rs`
+//! files (fn, struct, enum, trait, impl, const, static, type, mod), without
+//! indentation (items nested in a body are not listed). The symbols are
+//! **stable between runs** (deterministic sort) and the construction is
+//! fast (objective: < 5 k symbols in < 500 ms, bench).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-/// Un symbole du repository.
+/// A symbol of the repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoSymbol {
-    /// Chemin relatif du fichier.
+    /// Relative path of the file.
     pub file: String,
-    /// Nature de l'item (`fn`, `struct`, `enum`, `trait`, `impl`, ...).
+    /// Nature of the item (`fn`, `struct`, `enum`, `trait`, `impl`, ...).
     pub kind: String,
-    /// Nom du symbole.
+    /// Name of the symbol.
     pub name: String,
-    /// Ligne (1-indexée).
+    /// Line (1-indexed).
     pub line: u32,
 }
 
-/// Carte des symboles d'un repository.
+/// Map of the symbols of a repository.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RepoMap {
-    /// Symboles, triés par (fichier, ligne) — stable entre runs.
+    /// Symbols, sorted by (file, line) — stable between runs.
     pub symbols: Vec<RepoSymbol>,
-    /// Nombre de fichiers `.rs` parcourus.
+    /// Number of `.rs` files walked.
     pub file_count: usize,
 }
 
-/// Construit la repo map des fichiers `.rs` sous `root`.
+/// Builds the repo map of the `.rs` files under `root`.
 ///
-/// Ignore `target/` et les fichiers indésignables. Paresseuse : appelée à la
-/// demande, pas au démarrage.
+/// Ignores `target/` and undesignable files. Lazy: called on demand, not at
+/// startup.
 #[must_use]
 pub fn build(root: &Path) -> RepoMap {
     let mut symbols: Vec<RepoSymbol> = Vec::new();
@@ -75,7 +75,7 @@ fn walk(root: &Path, dir: &Path, symbols: &mut Vec<RepoSymbol>, file_count: &mut
 fn scan_file(rel: &str, text: &str, out: &mut Vec<RepoSymbol>) {
     for (idx, line) in text.lines().enumerate() {
         let line_no = (idx + 1) as u32;
-        // Items de niveau supérieur seulement (pas d'indentation).
+        // Top-level items only (no indentation).
         if line.starts_with(char::is_whitespace) {
             continue;
         }
@@ -83,7 +83,7 @@ fn scan_file(rel: &str, text: &str, out: &mut Vec<RepoSymbol>) {
         if t.is_empty() || t.starts_with("//") || t.starts_with("#") {
             continue;
         }
-        // Écorce les qualificatifs de tête (pub, async, unsafe, const, extern).
+        // Strips the leading qualifiers (pub, async, unsafe, const, extern).
         let mut s = t;
         loop {
             let next = strip_one_qualifier(s);
@@ -103,15 +103,15 @@ fn scan_file(rel: &str, text: &str, out: &mut Vec<RepoSymbol>) {
     }
 }
 
-/// Retire un seul qualifiant de tête s'il est présent.
+/// Removes a single leading qualifier if present.
 ///
-/// `const` n'est retiré que s'il est suivi de `fn` (`const fn`) : un `const X`
-/// est un item, pas un qualifiant.
+/// `const` is only removed if followed by `fn` (`const fn`): a `const X`
+/// is an item, not a qualifier.
 fn strip_one_qualifier(s: &str) -> &str {
     let t = s.trim_start();
     if let Some(rest) = t.strip_prefix("pub") {
         if rest.starts_with('(') {
-            // `pub(crate)` / `pub(super)` : on saute la parenthèse.
+            // `pub(crate)` / `pub(super)`: skip the parenthesis.
             if let Some(end) = rest.find(')') {
                 return &rest[end + 1..];
             }
@@ -133,7 +133,7 @@ fn strip_one_qualifier(s: &str) -> &str {
     s
 }
 
-/// Reconnaît un item en tête de ligne et extrait son nom.
+/// Recognizes an item at the start of line and extracts its name.
 fn match_item(s: &str) -> Option<(&'static str, String)> {
     for kw in [
         "fn", "struct", "enum", "trait", "impl", "const", "static", "type", "mod",
@@ -141,7 +141,7 @@ fn match_item(s: &str) -> Option<(&'static str, String)> {
         if let Some(rest) = s.strip_prefix(kw)
             && (rest.is_empty() || rest.starts_with(char::is_whitespace))
         {
-            // `static mut X` : sauter le `mut` pour le vrai nom.
+            // `static mut X`: skip the `mut` for the real name.
             let rest = rest.trim_start();
             let rest = if kw == "static" {
                 rest.strip_prefix("mut ")
@@ -157,7 +157,7 @@ fn match_item(s: &str) -> Option<(&'static str, String)> {
     None
 }
 
-/// Premier identifiant d'une chaîne (ou `None` s'il n'y en a pas).
+/// First identifier of a string (or `None` if there is none).
 fn first_ident(s: &str) -> Option<String> {
     let s = s.trim_start();
     let mut chars = s.char_indices();
@@ -172,17 +172,11 @@ fn first_ident(s: &str) -> Option<String> {
     Some(s[start..end].to_owned())
 }
 
-/// Chemin d'une sous-racine (utilité pour les tests).
-#[must_use]
-pub fn root_path(root: impl AsRef<Path>) -> PathBuf {
-    root.as_ref().to_path_buf()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// NX-041 : les symboles sont extraits et stables entre runs.
+    /// NX-041: the symbols are extracted and stable between runs.
     #[test]
     fn symbols_are_extracted_and_stable() {
         let root = std::env::temp_dir().join(format!("nexum-repomap-{}", std::process::id()));
@@ -220,7 +214,7 @@ mod tests {
                 "symbole manquant : {expected:?} dans {names:?}"
             );
         }
-        // Les items imbriqués (indented) ne sont pas listés.
+        // Nested items (indented) are not listed.
         assert!(
             !names.iter().any(|(_, n)| n == "draw"),
             "les méthodes de corps ne doivent pas apparaître"
@@ -228,7 +222,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Pas de fichier `.rs` : carte vide.
+    /// No `.rs` file: empty map.
     #[test]
     fn no_rust_files_is_empty() {
         let root = std::env::temp_dir().join(format!("nexum-repomap-empty-{}", std::process::id()));
@@ -240,8 +234,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// NX-041 (bench) : < 5 k symboles en < 500 ms. `#[ignore]` : c'est un
-    /// bench (lancé via `--ignored -- bench`), pas un test de gate.
+    /// NX-041 (bench): < 5 k symbols in < 500 ms. `#[ignore]`: it is a
+    /// bench (run via `--ignored -- bench`), not a gate test.
     #[test]
     #[ignore = "bench NX-041 (perf)"]
     fn bench_5k_symbols_under_500ms() {
@@ -250,7 +244,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("src")).unwrap();
 
-        // 50 fichiers × 100 `pub fn` = 5 000 symboles.
+        // 50 files × 100 `pub fn` = 5 000 symbols.
         for f in 0..50 {
             let mut body = String::new();
             for i in 0..100 {

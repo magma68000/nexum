@@ -1,38 +1,39 @@
-//! Skills — chargement à la demande (backlog NX-043).
+//! Skills — on-demand loading (backlog NX-043).
 //!
-//! Une skill vit dans `<root>/.nexum/skills/<name>/SKILL.md` avec un
-//! frontmatter (nom + description). Le chargement est **paresseux** : la liste
-//! est construite à la demande, et l'absence du dossier de skills coûte rien
-//! (pas de lecture, pas d'erreur).
+//! A skill lives in `<root>/.nexum/skills/<name>/SKILL.md` with a
+//! frontmatter (name + description). The loading is **lazy**: the list is
+//! built on demand, and the absence of the skills directory costs nothing
+//! (no read, no error).
 
 use std::path::{Path, PathBuf};
 
-/// Une skill chargée.
+/// A loaded skill.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Skill {
-    /// Nom (identifiant du sous-dossier).
+    /// Name (identifier of the sub-directory).
     pub name: String,
-    /// Description (frontmatter) — sert au matching de pertinence.
+    /// Description (frontmatter) — used for relevance matching.
     pub description: String,
-    /// Corps de la skill (après le frontmatter).
+    /// Body of the skill (after the frontmatter).
     pub body: String,
-    /// Chemin du fichier `SKILL.md`.
+    /// Path of the `SKILL.md` file.
     pub path: PathBuf,
 }
 
-/// Chemin du dossier de skills relatif à la racine.
+/// Path of the skills directory relative to the root.
 pub fn skills_dir(root: &Path) -> PathBuf {
     root.join(".nexum").join("skills")
 }
 
-/// Liste les skills sous `<root>/.nexum/skills` (triées par nom).
+/// Lists the skills under `<root>/.nexum/skills` (sorted by name).
 ///
-/// Coût nul si le dossier n'existe pas : retourne une liste vide sans lecture.
+/// Zero cost if the directory does not exist: returns an empty list without
+/// reading.
 #[must_use]
 pub fn list(root: &Path) -> Vec<Skill> {
     let dir = skills_dir(root);
     let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Vec::new(); // pas de skills : coût nul
+        return Vec::new(); // no skills: zero cost
     };
     let mut skills = Vec::new();
     for entry in entries.flatten() {
@@ -51,7 +52,7 @@ pub fn list(root: &Path) -> Vec<Skill> {
     skills
 }
 
-/// Charge une skill par nom (à la demande). `None` si absente.
+/// Loads a skill by name (on demand). `None` if absent.
 #[must_use]
 pub fn load(root: &Path, name: &str) -> Option<Skill> {
     let path = skills_dir(root).join(name).join("SKILL.md");
@@ -69,12 +70,12 @@ fn load_from(path: &Path, name: &str) -> Option<Skill> {
     })
 }
 
-/// Sépare le frontmatter (`--- ... ---`) du corps. Retourne
-/// `(description, corps)` ; sans frontmatter, la description est vide.
+/// Separates the frontmatter (`--- ... ---`) from the body. Returns
+/// `(description, body)`; without frontmatter, the description is empty.
 fn split_frontmatter(raw: &str) -> (String, String) {
     let trimmed = raw.trim_start();
     if let Some(rest) = trimmed.strip_prefix("---") {
-        // Frontmatter entre le premier `---` et le suivant.
+        // Frontmatter between the first `---` and the next one.
         if let Some(end) = rest.find("\n---") {
             let fm = &rest[..end];
             let body = rest[end + 4..].trim_start_matches('\n').to_owned();
@@ -99,7 +100,7 @@ mod tests {
         base
     }
 
-    /// NX-043 : une skill est lisible (frontmatter + corps).
+    /// NX-043: a skill is readable (frontmatter + body).
     #[test]
     fn skill_is_loaded_with_frontmatter() {
         let root = setup("with");
@@ -122,7 +123,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// NX-043 : aucune skill = coût nul (liste vide, pas d'erreur).
+    /// NX-043: no skill = zero cost (empty list, no error).
     #[test]
     fn no_skills_is_empty_and_free() {
         let root = setup("none");

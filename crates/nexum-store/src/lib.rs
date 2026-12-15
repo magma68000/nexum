@@ -1,13 +1,12 @@
-//! nexum-store — SQLite (WAL), migrations, facade async (M0).
+//! nexum-store — SQLite (WAL), migrations, async facade (M0).
 //!
-//! Source unique de l'état du harness (spec §6). Toutes les méthodes sont
-//! async : les appels `rusqlite` (synchrones) s'exécutent exclusivement dans
-//! `spawn_blocking`, jamais sur le chemin async (spec §1.4). La `Mutex`
-//! n'est détenue qu'à l'intérieur de `spawn_blocking`, donc jamais au
-//! travers d'un `await`.
+//! Single source of truth for the harness state (spec §6). All methods are
+//! async: `rusqlite` calls (synchronous) are executed exclusively inside
+//! `spawn_blocking`, never on the async path (spec §1.4). The `Mutex` is
+//! only held inside `spawn_blocking`, therefore never across an `await`.
 //!
-//! [`redact`] expose le filtre de redaction partagé (spec §10.3, règle 6) ;
-//! [`CATALOG_VERSION`] et [`family_names`] rendent le catalogue traçable.
+//! [`redact`] exposes the shared redaction filter (spec §10.3, rule 6);
+//! [`CATALOG_VERSION`] and [`family_names`] make the catalog traceable.
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 
 mod redact;
@@ -22,38 +21,38 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, TransactionBehavior, params};
 use tokio::sync::Mutex;
 
-/// Erreurs du store.
+/// Store errors.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// Erreur SQLite.
+    /// SQLite error.
     #[error("erreur sqlite : {0}")]
     Sql(#[from] rusqlite::Error),
-    /// Erreur d'E/S (création du dossier de la base).
+    /// I/O error (creation of the database folder).
     #[error("erreur d'E/S : {0}")]
     Io(#[from] std::io::Error),
-    /// Tâche bloquante interrompue.
+    /// Blocked task interrupted.
     #[error("tâche du store interrompue : {0}")]
     Join(#[from] tokio::task::JoinError),
-    /// Ressource introuvable.
+    /// Resource not found.
     #[error("ressource introuvable : {0}")]
     NotFound(String),
-    /// Requête refusée (le tool `sql` est en lecture seule, spec §10.2).
+    /// Query refused (the `sql` tool is read-only, spec §10.2).
     #[error("requête refusée : {0}")]
     InvalidQuery(String),
-    /// Tour déjà clos (`ended_at` non NULL) : double fermeture, typiquement
-    /// après une reprise (NX-FU-01).
+    /// Turn already closed (`ended_at` non NULL): double close, typically
+    /// after a resume (NX-FU-01).
     #[error("tour déjà clos : {0}")]
     TurnAlreadyClosed(String),
-    /// Tool-call déjà clos (statut final écrit) : double fermeture,
-    /// typiquement après une reprise (NX-FU-01).
+    /// Tool call already closed (final status written): double close,
+    /// typically after a resume (NX-FU-01).
     #[error("tool-call déjà clos : {0}")]
     ToolCallAlreadyClosed(String),
 }
 
-/// Type de résultat du store.
+/// Store result type.
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Horodatage Unix en millisecondes (colonnes `*_at`).
+/// Unix timestamp in milliseconds (`*_at` columns).
 pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -61,23 +60,20 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Identité du processus : `{pid}-{16hex}` (nanos + compteur statique + pid,
-/// pattern `uuid_like()`), stable pour la vie du processus (OnceLock).
+/// Process identity: `{pid}-{16hex}` (nanos + pid,
+/// `uuid_like()` pattern), stable for the life of the process (OnceLock).
 #[must_use]
 pub fn process_owner() -> String {
     static OWNER: OnceLock<String> = OnceLock::new();
     OWNER
         .get_or_init(|| {
             use std::hash::{Hash, Hasher};
-            use std::sync::atomic::{AtomicU64, Ordering};
-            static COUNTER: AtomicU64 = AtomicU64::new(0);
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_nanos())
                 .unwrap_or(0)
                 .hash(&mut hasher);
-            COUNTER.fetch_add(1, Ordering::Relaxed).hash(&mut hasher);
             std::process::id().hash(&mut hasher);
             let h = hasher.finish();
             format!("{}-{h:016x}", std::process::id())
@@ -85,28 +81,28 @@ pub fn process_owner() -> String {
         .clone()
 }
 
-/// Durée de vie d'un lease par défaut (60 s) ; renouvellement recommandé à
+/// Default lease lifetime (60 s); renewal recommended every
 /// 10 s ([`LEASE_HEARTBEAT_MS`]).
 pub const LEASE_TTL_MS: u64 = 60_000;
 
-/// Période de renouvellement recommandée des leases.
+/// Recommended renewal period for leases.
 pub const LEASE_HEARTBEAT_MS: u64 = 10_000;
 
-/// Plancher du TTL de lease (100 ms) — anti-rotation folle.
+/// Floor of the lease TTL (100 ms) — against runaway rotation.
 const LEASE_TTL_MIN_MS: u64 = 100;
-/// Plafond du TTL de lease (1 h).
+/// Ceiling of the lease TTL (1 h).
 const LEASE_TTL_MAX_MS: u64 = 3_600_000;
 
-/// Clamp du TTL de lease dans [`LEASE_TTL_MIN_MS`]…[`LEASE_TTL_MAX_MS`]
-/// (fonction pure — testée directement, l'env est partagé par le processus).
+/// Clamps the lease TTL within [`LEASE_TTL_MIN_MS`]…[`LEASE_TTL_MAX_MS`]
+/// (pure function — tested directly, env is shared by the process).
 #[must_use]
 fn clamp_ttl(ttl_ms: u64) -> u64 {
     ttl_ms.clamp(LEASE_TTL_MIN_MS, LEASE_TTL_MAX_MS)
 }
 
-/// TTL effectif : override test/opérationnel `NEXUM_LEASE_TTL_MS` (u64)
-/// borné par [`clamp_ttl`] (100 ms…1 h), sinon [`LEASE_TTL_MS`]. Une valeur
-/// invalide (non numérique, négative) retombe sur le défaut.
+/// Effective TTL: test/operational override `NEXUM_LEASE_TTL_MS` (u64)
+/// bounded by [`clamp_ttl`] (100 ms…1 h), otherwise [`LEASE_TTL_MS`]. An
+/// invalid value (non-numeric, negative) falls back to the default.
 #[must_use]
 pub fn lease_ttl_ms() -> u64 {
     std::env::var("NEXUM_LEASE_TTL_MS")
@@ -116,27 +112,27 @@ pub fn lease_ttl_ms() -> u64 {
         .unwrap_or(LEASE_TTL_MS)
 }
 
-/// Issue d'une acquisition de lease de session (NX-FU-01).
+/// Outcome of a session lease acquisition (NX-FU-01).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeaseAcquisition {
-    /// Lease acquis (ou réacquis par son propriétaire).
+    /// Lease acquired (or re-acquired by its owner).
     Acquired,
-    /// Un autre owner tient encore un lease valide.
+    /// Another owner still holds a valid lease.
     HeldByOther,
 }
 
-/// Compteur de la reprise d'orphelins (NX-FU-01).
+/// Orphan recovery counters (NX-FU-01).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OrphanRecovery {
-    /// Sessions reprises (lease acquis + actifs fermés).
+    /// Sessions resumed (lease acquired + actives closed).
     pub sessions: usize,
-    /// Tours ouverts fermés en `cancelled`.
+    /// Open turns closed as `cancelled`.
     pub turns_closed: usize,
-    /// Tool-calls ouverts marqués `failed`.
+    /// Open tool calls marked `failed`.
     pub tool_calls_failed: usize,
 }
 
-/// Convertit une valeur SQLite en JSON (pour le tool `sql`).
+/// Converts a SQLite value to JSON (for the `sql` tool).
 fn value_to_json(v: rusqlite::types::ValueRef<'_>) -> Result<serde_json::Value> {
     Ok(match v {
         rusqlite::types::ValueRef::Null => serde_json::Value::Null,
@@ -153,120 +149,118 @@ fn value_to_json(v: rusqlite::types::ValueRef<'_>) -> Result<serde_json::Value> 
     })
 }
 
-/// Message stocké (vue de lecture du moteur).
+/// Stored message (engine read view).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredMessage {
-    /// Identifiant du message.
+    /// Message identifier.
     pub id: String,
-    /// Séquence d'ordre dans la session.
+    /// Ordering sequence within the session.
     pub seq: i64,
-    /// Rôle (`system`, `user`, `assistant`, `tool`).
+    /// Role (`system`, `user`, `assistant`, `tool`).
     pub role: String,
-    /// Contenu texte (les arguments/résultats d'outils y sont encodés).
+    /// Text content (tool arguments/results are encoded in it).
     pub content: String,
-    /// Modèle producteur (messages assistant).
+    /// Producing model (assistant messages).
     pub model: Option<String>,
 }
 
-/// Budget d'une session.
+/// Budget of a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BudgetRow {
-    /// Plafond de tours.
+    /// Turn ceiling.
     pub max_turns: i64,
-    /// Plafond de tokens (cumul tour + outils).
+    /// Token ceiling (turn + tools cumulative).
     pub max_tokens: i64,
-    /// Plafond de durée (millisecondes).
+    /// Duration ceiling (milliseconds).
     pub max_duration_ms: i64,
-    /// Tours consommés.
+    /// Turns consumed.
     pub spent_turns: i64,
-    /// Tokens consommés.
+    /// Tokens consumed.
     pub spent_tokens: i64,
-    /// Début de la fenêtre de budget (ms Unix).
+    /// Start of the budget window (Unix ms).
     pub started_at: i64,
 }
 
-/// Appel d'outil stocké (vue de lecture pour le rejeu, NX-012).
+/// Stored tool call (read view for replay, NX-012).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCallRow {
-    /// Identifiant stable de l'appel.
+    /// Stable identifier of the call.
     pub id: String,
-    /// Séquence d'ordre dans la session.
+    /// Ordering sequence within the session.
     pub seq: i64,
-    /// Famille (`read`, `edit`, `execute`, ...).
+    /// Family (`read`, `edit`, `execute`, ...).
     pub kind: String,
-    /// Statut final (`completed`, `failed`, `denied`, `cancelled`).
+    /// Final status (`completed`, `failed`, `denied`, `cancelled`).
     pub status: String,
-    /// Arguments JSON.
+    /// JSON arguments.
     pub args: String,
-    /// Résultat (redacté + tronqué).
+    /// Result (redacted + truncated).
     pub result: Option<String>,
 }
 
-/// Compteurs bruts de KPI (M5, spec §11 / `NX-075`) — alimente `nexum audit`.
+/// Raw KPI counters (M5, spec §11 / `NX-075`) — feeds `nexum audit`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct KpiCounts {
-    /// Nombre total de tours.
+    /// Total number of turns.
     pub total_turns: u64,
-    /// Tours `verified`.
+    /// `verified` turns.
     pub verified: u64,
-    /// Tours `end_turn`.
+    /// `end_turn` turns.
     pub end_turn: u64,
-    /// Tours `budget`.
+    /// `budget` turns.
     pub budget: u64,
-    /// Tours `cancelled`.
+    /// `cancelled` turns.
     pub cancelled: u64,
-    /// Tours `error`.
-    pub error: u64,
-    /// Tours en cours (`ended_at IS NULL`).
+    /// In-progress turns (`ended_at IS NULL`).
     pub in_progress: u64,
-    /// Tokens consommés (somme `budgets.spent_tokens`).
+    /// Tokens consumed (sum of `budgets.spent_tokens`).
     pub total_tokens: u64,
-    /// Nombre de compactions.
+    /// Number of compactions.
     pub total_compactions: u64,
 }
 
-/// Membre du swarm (spec §7.4) : session ACP enfant.
+/// Swarm member (spec §7.4): child ACP session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberRow {
-    /// Identifiant du membre.
+    /// Member identifier.
     pub id: String,
-    /// Nom unique (cible du board `@<nom>`).
+    /// Unique name (target of the board `@<name>`).
     pub name: String,
-    /// Rôle : `coordinator|worker|verifier|monitor`.
+    /// Role: `coordinator|worker|verifier|monitor`.
     pub role: String,
-    /// Modèle propre (facultatif).
+    /// Own model (optional).
     pub model: Option<String>,
-    /// État : `active|waiting|sleeping|killed|quota_paused`.
+    /// State: `active|waiting|sleeping|killed|quota_paused`.
     pub status: String,
-    /// Worktree (NULL = workspace partagé).
+    /// Worktree (NULL = shared workspace).
     pub worktree: Option<String>,
 }
 
-/// Post du board (spec §7.4).
+/// Board post (spec §7.4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoardPostRow {
-    /// Identifiant du post.
+    /// Post identifier.
     pub id: String,
-    /// Auteur (nom du membre).
+    /// Author (member name).
     pub author: String,
-    /// Cible : `@all` ou `@<membre>`.
+    /// Target: `@all` or `@<member>`.
     pub target: String,
-    /// Type : `msg|brief|progress|question|notice`.
+    /// Type: `msg|brief|progress|question|notice`.
     pub kind: String,
-    /// Contenu.
+    /// Content.
     pub body: String,
-    /// Horodatage (ms).
+    /// Timestamp (ms).
     pub created_at: i64,
 }
 
-/// Lock de fichier (spec §7.4.1) : TTL 30 min.
+/// File lock (spec §7.4.1): TTL 30 min.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileLockRow {
-    /// Chemin relatif verrouillé.
+    /// Locked relative path.
     pub path: String,
-    /// Propriétaire (id du membre).
+    /// Owner (member id).
     pub owner: String,
-    /// Session racine du swarm.
+    /// Root session of the swarm.
     pub session_id: String,
     /// Acquisition (ms).
     pub acquired_at: i64,
@@ -274,75 +268,75 @@ pub struct FileLockRow {
     pub expires_at: i64,
 }
 
-/// Worktree d'un membre (spec §7.4).
+/// Worktree of a member (spec §7.4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeRow {
-    /// Chemin du worktree.
+    /// Path of the worktree.
     pub path: String,
-    /// Membre qui y travaille (NULL = orphelin potentiel).
+    /// Member working in it (NULL = potential orphan).
     pub member_id: Option<String>,
-    /// État du membre (NULL si absent).
+    /// State of the member (NULL if absent).
     pub member_status: Option<String>,
 }
 
-/// Tool-call encore ouvert (reprise, spec §9).
+/// Tool call still open (resume, spec §9).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenToolCall {
-    /// Identifiant de l'appel.
+    /// Call identifier.
     pub id: String,
-    /// Séquence.
+    /// Sequence.
     pub seq: i64,
-    /// Famille.
+    /// Family.
     pub kind: String,
-    /// Statut (`pending`, `in_progress`).
+    /// Status (`pending`, `in_progress`).
     pub status: String,
-    /// Voie d'effet : `none|fs|shell|external`.
+    /// Effect path: `none|fs|shell|external`.
     pub side_effect: String,
 }
 
-/// Règle de permission persistée.
+/// Persisted permission rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionRuleRow {
-    /// Portée : `shell`, `fs:write`, `fs:edit`, ...
+    /// Scope: `shell`, `fs:write`, `fs:edit`, ...
     pub scope: String,
-    /// Motif JSON (ex. `{"command_prefix":"git "}`) ; `{}` = toute la portée.
+    /// JSON pattern (e.g. `{"command_prefix":"git "}`); `{}` = whole scope.
     pub rule: String,
-    /// Décision : `allow` ou `deny`.
+    /// Decision: `allow` or `deny`.
     pub decision: String,
 }
 
-/// Mémoire sémantique de workspace (NX-042).
+/// Workspace semantic memory (NX-042).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryRow {
-    /// Clé stable (titre court de la mémoire).
+    /// Stable key (short title of the memory).
     pub key: String,
-    /// Contenu (injection en début de tour).
+    /// Content (injected at the start of the turn).
     pub content: String,
-    /// Dernière utilisation (ordonnancement LRU).
+    /// Last use (LRU ordering).
     pub last_used_at: i64,
 }
 
-/// Compaction enregistrée (spec §6, table `compactions`).
+/// Recorded compaction (spec §6, `compactions` table).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompactionRow {
-    /// Identifiant (`c-<seq>`).
+    /// Identifier (`c-<seq>`).
     pub id: String,
-    /// Séquence d'ordre dans la session.
+    /// Ordering sequence within the session.
     pub seq: i64,
-    /// Déclencheur : `warn|auto|hard|manual`.
+    /// Trigger: `warn|auto|hard|manual`.
     pub trigger: String,
-    /// Tokens d'entrée au moment de la compaction.
+    /// Input tokens at the time of the compaction.
     pub input_tokens: i64,
-    /// Résumé produit (snapshot structuré).
+    /// Produced summary (structured snapshot).
     pub summary: String,
-    /// Nombre de messages de queue conservés.
+    /// Number of queue messages kept.
     pub retained: i64,
 }
 
-/// Allocation du prochain `seq` d'une session : upsert + `RETURNING` dans la
-/// même opération (atomique, NX-009). Source unique de l'instruction —
-/// utilisée par [`Store::next_seq`] (facade async) et par la repair de
-/// l'historique dans la transaction de reprise (C2).
+/// Allocation of the next `seq` of a session: upsert + `RETURNING` in the
+/// same operation (atomic, NX-009). Single source of the statement —
+/// used by [`Store::next_seq`] (async facade) and by the history repair in
+/// the resume transaction (C2).
 const NEXT_SEQ_SQL: &str = "INSERT INTO seq_counters (session_id, next_seq)
  SELECT ?1, COALESCE(
     (SELECT MAX(m) FROM (
@@ -357,23 +351,23 @@ const NEXT_SEQ_SQL: &str = "INSERT INTO seq_counters (session_id, next_seq)
  ON CONFLICT(session_id) DO UPDATE SET next_seq = next_seq + 1
  RETURNING next_seq";
 
-/// Store : base SQLite en WAL, accès uniquement via la facade async.
+/// Store: SQLite database in WAL, access only via the async facade.
 ///
-/// Une seule connexion, un seul écrivain à la fois : c'est ce qui garantit
-/// l'ordre total des écritures (`seq`, spec §6).
+/// A single connection, a single writer at a time: this is what guarantees
+/// the total order of writes (`seq`, spec §6).
 #[derive(Clone)]
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
 }
 
 impl Store {
-    /// Ouvre (ou crée) la base au chemin donné, active le WAL et applique les migrations.
+    /// Opens (or creates) the database at the given path, enables WAL and applies the migrations.
     pub async fn open(path: impl AsRef<Path> + Send) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
         tokio::task::spawn_blocking(move || Self::open_sync(&path)).await?
     }
 
-    /// Exécute `f` sur la connexion, dans une tâche bloquante.
+    /// Executes `f` on the connection, in a blocking task.
     async fn with_conn<F, T>(&self, f: F) -> Result<T>
     where
         F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
@@ -402,7 +396,7 @@ impl Store {
         })
     }
 
-    /// Crée une session.
+    /// Creates a session.
     pub async fn create_session(&self, id: &str, cwd: &str, model: &str) -> Result<()> {
         let (id, cwd, model) = (id.to_owned(), cwd.to_owned(), model.to_owned());
         self.with_conn(move |conn| {
@@ -416,8 +410,8 @@ impl Store {
         .await
     }
 
-    /// Répertoire de travail stocké de la session (réhydratation
-    /// `session/load`, NX-FU-01) : le store fait foi.
+    /// Stored working directory of the session (`session/load`
+    /// rehydration, NX-FU-01): the store is authoritative.
     pub async fn session_cwd(&self, session_id: &str) -> Result<String> {
         let session_id = session_id.to_owned();
         self.with_conn(move |conn| {
@@ -433,7 +427,7 @@ impl Store {
         .await
     }
 
-    /// Indique si une session existe.
+    /// Indicates whether a session exists.
     pub async fn session_exists(&self, id: &str) -> Result<bool> {
         let id = id.to_owned();
         self.with_conn(move |conn| {
@@ -447,7 +441,7 @@ impl Store {
         .await
     }
 
-    /// Démarre un tour sur une session.
+    /// Starts a turn on a session.
     pub async fn begin_turn(&self, turn_id: &str, session_id: &str) -> Result<()> {
         let (turn_id, session_id) = (turn_id.to_owned(), session_id.to_owned());
         self.with_conn(move |conn| {
@@ -460,11 +454,11 @@ impl Store {
         .await
     }
 
-    /// Termine un tour avec sa raison d'arrêt.
+    /// Ends a turn with its stop reason.
     ///
-    /// Conditionnel (`ended_at IS NULL`) : un tour déjà clos (reprise,
-    /// NX-FU-01) ne peut pas être re-fermé — [`Error::TurnAlreadyClosed`]
-    /// distingue « déjà clos » de « inexistant ».
+    /// Conditional (`ended_at IS NULL`): a turn already closed (resume,
+    /// NX-FU-01) cannot be re-closed — [`Error::TurnAlreadyClosed`]
+    /// distinguishes "already closed" from "nonexistent".
     pub async fn end_turn(&self, turn_id: &str, stop_reason: &str) -> Result<()> {
         let (turn_id, stop_reason) = (turn_id.to_owned(), stop_reason.to_owned());
         self.with_conn(move |conn| {
@@ -492,7 +486,7 @@ impl Store {
         .await
     }
 
-    /// Raison d'arrêt d'un tour terminé (`None` s'il est encore en cours).
+    /// Stop reason of an ended turn (`None` if it is still in progress).
     pub async fn turn_stop_reason(&self, turn_id: &str) -> Result<Option<String>> {
         let turn_id = turn_id.to_owned();
         self.with_conn(move |conn| {
@@ -508,7 +502,7 @@ impl Store {
         .await
     }
 
-    /// Tours d'une session encore en cours (`ended_at` NULL).
+    /// Turns of a session still in progress (`ended_at` NULL).
     pub async fn in_progress_turns(&self, session_id: &str) -> Result<Vec<String>> {
         let session_id = session_id.to_owned();
         self.with_conn(move |conn| {
@@ -523,10 +517,10 @@ impl Store {
         .await
     }
 
-    /// Prochain `seq` de la session (messages, tool_calls, compactions —
-    /// strictement croissant et unique). L'unique écrivain est le moteur
-    /// (spec §6, NX-009) ; l'allocation est **atomique** (upsert +
-    /// `RETURNING` dans la même opération), donc sûre en parallèle.
+    /// Next `seq` of the session (messages, tool_calls, compactions —
+    /// strictly increasing and unique). The sole writer is the engine
+    /// (spec §6, NX-009); the allocation is **atomic** (upsert +
+    /// `RETURNING` in the same operation), therefore safe in parallel.
     pub async fn next_seq(&self, session_id: &str) -> Result<i64> {
         let session_id = session_id.to_owned();
         self.with_conn(move |conn| {
@@ -536,10 +530,10 @@ impl Store {
         .await
     }
 
-    /// Ajoute un message (l'`id` est fourni par le moteur).
+    /// Appends a message (the `id` is provided by the engine).
     ///
-    /// Contenu redigé à la frontière (P0-G) — idempotent avec la redaction
-    /// déjà faite côté moteur.
+    /// Content redacted at the boundary (P0-G) — idempotent with the
+    /// redaction already done on the engine side.
     #[expect(
         clippy::too_many_arguments,
         reason = "un paramètre par colonne de la table `messages`"
@@ -573,23 +567,7 @@ impl Store {
         .await
     }
 
-    /// Supprime les messages d'une session dont `seq` est inférieur ou égal à
-    /// `up_to_seq` (compaction M3 : le préfixe résumé — dernier message inclus
-    /// — est retiré du contexte ; la table `compactions` garde la trace).
-    /// Renvoie le nombre de lignes supprimées.
-    pub async fn delete_messages_up_to(&self, session_id: &str, up_to_seq: i64) -> Result<usize> {
-        let (session_id, up_to_seq) = (session_id.to_owned(), up_to_seq);
-        self.with_conn(move |conn| {
-            let n = conn.execute(
-                "DELETE FROM messages WHERE session_id = ?1 AND seq <= ?2",
-                params![session_id, up_to_seq],
-            )?;
-            Ok(n)
-        })
-        .await
-    }
-
-    /// Historique d'une session, en ordre `seq` croissant.
+    /// History of a session, in ascending `seq` order.
     pub async fn load_messages(&self, session_id: &str) -> Result<Vec<StoredMessage>> {
         let session_id = session_id.to_owned();
         self.with_conn(move |conn| {
@@ -613,10 +591,10 @@ impl Store {
         .await
     }
 
-    /// Enregistre un appel d'outil (statut initial, avant exécution).
+    /// Records a tool call (initial status, before execution).
     ///
-    /// Arguments redigés à la frontière (P0-G) — idempotent avec la redaction
-    /// déjà faite côté moteur.
+    /// Arguments redacted at the boundary (P0-G) — idempotent with the
+    /// redaction already done on the engine side.
     #[expect(
         clippy::too_many_arguments,
         reason = "un paramètre par colonne de la table `tool_calls`"
@@ -652,15 +630,15 @@ impl Store {
         .await
     }
 
-    /// Statut final d'un appel d'outil (NX-010 : toujours un statut final).
+    /// Final status of a tool call (NX-010: always a final status).
     ///
-    /// Conditionnel (statut `pending`/`in_progress`) : un tool-call déjà clos
-    /// (reprise, NX-FU-01) ne peut pas être re-fermé —
-    /// [`Error::ToolCallAlreadyClosed`] distingue « déjà clos » de
-    /// « inexistant ».
+    /// Conditional (status `pending`/`in_progress`): a tool call already
+    /// closed (resume, NX-FU-01) cannot be re-closed —
+    /// [`Error::ToolCallAlreadyClosed`] distinguishes "already closed" from
+    /// "nonexistent".
     ///
-    /// Résultat redigé à la frontière (P0-G) — idempotent avec la redaction
-    /// déjà faite côté moteur.
+    /// Result redacted at the boundary (P0-G) — idempotent with the
+    /// redaction already done on the engine side.
     pub async fn finish_tool_call(
         &self,
         id: &str,
@@ -694,7 +672,7 @@ impl Store {
         .await
     }
 
-    /// Appels d'outils d'une session, en ordre `seq` croissant (rejeu, NX-012).
+    /// Tool calls of a session, in ascending `seq` order (replay, NX-012).
     pub async fn load_tool_calls(&self, session_id: &str) -> Result<Vec<ToolCallRow>> {
         let session_id = session_id.to_owned();
         self.with_conn(move |conn| {
@@ -719,8 +697,8 @@ impl Store {
         .await
     }
 
-    /// Budget d'une session (règle 7 : les valeurs canoniques vivent dans
-    /// `nexum-compact` ; ici, seulement le stockage et la comptabilité).
+    /// Budget of a session (rule 7: the canonical values live in
+    /// `nexum-compact`; here, only storage and bookkeeping).
     pub async fn save_budget(
         &self,
         session_id: &str,
@@ -744,7 +722,7 @@ impl Store {
         .await
     }
 
-    /// Budget courant (plafonds + dépenses).
+    /// Current budget (ceilings + spending).
     pub async fn load_budget(&self, session_id: &str) -> Result<Option<BudgetRow>> {
         let session_id = session_id.to_owned();
         self.with_conn(move |conn| {
@@ -770,13 +748,13 @@ impl Store {
         .await
     }
 
-    /// Incrémente la dépense de budget (sémantique additive, P0-B).
+    /// Increments the budget spending (additive semantics, P0-B).
     ///
-    /// `turns` et `tokens` sont des **deltas** (un delta par itération pour
-    /// le moteur), jamais des cumuls : les valeurs reçues s'additionnent aux
-    /// compteurs existants (`spent_turns += turns`, `spent_tokens += tokens`).
-    /// Deux bumps successifs avec `d1` puis `d2` donnent `spent_tokens =
-    /// d1 + d2` ; un tour suivant continue d'additionner, sans reset.
+    /// `turns` and `tokens` are **deltas** (one delta per iteration for
+    /// the engine), never running totals: the received values are added to
+    /// the existing counters (`spent_turns += turns`, `spent_tokens += tokens`).
+    /// Two successive bumps with `d1` then `d2` give `spent_tokens =
+    /// d1 + d2`; a following turn keeps adding, without reset.
     pub async fn bump_budget(&self, session_id: &str, turns: i64, tokens: i64) -> Result<()> {
         let session_id = session_id.to_owned();
         self.with_conn(move |conn| {
@@ -790,7 +768,7 @@ impl Store {
         .await
     }
 
-    /// Règles de permission d'une session (+ règles globales, `session_id` NULL).
+    /// Permission rules of a session (+ global rules, `session_id` NULL).
     pub async fn permission_rules(&self, session_id: &str) -> Result<Vec<PermissionRuleRow>> {
         let session_id = session_id.to_owned();
         self.with_conn(move |conn| {
@@ -812,7 +790,7 @@ impl Store {
         .await
     }
 
-    /// Ajoute une règle de permission (survit au redémarrage, NX-032).
+    /// Adds a permission rule (survives restart, NX-032).
     pub async fn add_permission_rule(
         &self,
         id: &str,
@@ -839,20 +817,20 @@ impl Store {
         .await
     }
 
-    /// Écrit (ou met à jour) une mémoire de workspace ; la rétention LRU est
-    /// appliquée dans la même opération : au-delà de `max_memories`, les plus
-    /// anciennes (par `last_used_at`) sont évincées (NX-042, Q6 : N max + LRU).
-    /// Renvoie le nombre d'évictions.
+    /// Writes (or updates) a workspace memory; the LRU retention is
+    /// applied in the same operation: beyond `max_memories`, the oldest
+    /// (by `last_used_at`) are evicted (NX-042, Q6: N max + LRU).
+    /// Returns the number of evictions.
     ///
-    /// Contenu redigé à la frontière (P0-G) — idempotent avec la redaction
-    /// déjà faite côté moteur.
+    /// Content redacted at the boundary (P0-G) — idempotent with the
+    /// redaction already done on the engine side.
     pub async fn remember_lru(&self, key: &str, content: &str, max_memories: i64) -> Result<usize> {
         let (key, content) = (key.to_owned(), redact(content));
         self.with_conn(move |conn| {
             let now = now_ms();
-            // `last_used_at` strictement croissant (max(now, precedent+1)) :
-            // l'ordre LRU est déterministe même pour des écritures dans la
-            // même milliseconde (pas de flou de cadence d'horloge).
+            // `last_used_at` strictly increasing (max(now, previous+1)):
+            // the LRU order is deterministic even for writes in the same
+            // millisecond (no clock-cadence ambiguity).
             conn.execute(
                 "INSERT INTO memories (key, content, created_at, last_used_at)
                  SELECT ?1, ?2, ?3, MAX(?3, COALESCE((SELECT MAX(last_used_at) FROM memories), 0) + 1)
@@ -872,8 +850,8 @@ impl Store {
         .await
     }
 
-    /// Mémoires du workspace, les plus récentes d'abord (injection en début
-    /// de tour, NX-042).
+    /// Memories of the workspace, most recent first (injection at the
+    /// start of the turn, NX-042).
     pub async fn load_memories(&self) -> Result<Vec<MemoryRow>> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
@@ -893,10 +871,10 @@ impl Store {
         .await
     }
 
-    /// Enregistre une compaction (le `seq` est la frontière de rétention).
+    /// Records a compaction (the `seq` is the retention boundary).
     ///
-    /// Résumé redigé à la frontière (P0-G) — idempotent avec la redaction
-    /// déjà faite côté moteur.
+    /// Summary redacted at the boundary (P0-G) — idempotent with the
+    /// redaction already done on the engine side.
     pub async fn record_compaction(
         &self,
         session_id: &str,
@@ -909,26 +887,20 @@ impl Store {
         let (session_id, trigger, summary) =
             (session_id.to_owned(), trigger.to_owned(), redact(summary));
         self.with_conn(move |conn| {
-            conn.execute(
-                "INSERT INTO compactions (id, session_id, seq, trigger, input_tokens, summary, retained, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    format!("{session_id}-c-{seq}"),
-                    session_id,
-                    seq,
-                    trigger,
-                    input_tokens,
-                    summary,
-                    retained,
-                    now_ms()
-                ],
-            )?;
-            Ok(())
+            insert_compaction_trace(
+                conn,
+                &session_id,
+                seq,
+                &trigger,
+                input_tokens,
+                &summary,
+                retained,
+            )
         })
         .await
     }
 
-    /// Dernière compaction de la session (la plus grande `seq`).
+    /// Latest compaction of the session (the greatest `seq`).
     pub async fn load_latest_compaction(&self, session_id: &str) -> Result<Option<CompactionRow>> {
         let session_id = session_id.to_owned();
         self.with_conn(move |conn| {
@@ -956,7 +928,7 @@ impl Store {
         .await
     }
 
-    /// Historique des compactions d'une session, en ordre `seq` croissant.
+    /// History of a session's compactions, in ascending `seq` order.
     pub async fn load_compactions(&self, session_id: &str) -> Result<Vec<CompactionRow>> {
         let session_id = session_id.to_owned();
         self.with_conn(move |conn| {
@@ -981,18 +953,18 @@ impl Store {
         .await
     }
 
-    /// Applique une compaction de façon **atomique** (C9) : suppression du
-    /// préfixe résumé, insertion du message `compaction` à la frontière et
-    /// trace dans `compactions` dans **une seule transaction** — un crash
-    /// entre les écritures ne peut plus laisser un préfixe perdu sans résumé,
-    /// ni un résumé sans trace (KPI faux, `previous_summary` faux). En cas
-    /// d'échec, la transaction est rollbackée : l'ancien historique est
-    /// conservé intact.
+    /// Applies a compaction **atomically** (C9): removal of the
+    /// summarized prefix, insertion of the `compaction` message at the boundary
+    /// and trace into `compactions` in **a single transaction** — a crash
+    /// between the writes can no longer leave a lost prefix without summary,
+    /// nor a summary without trace (wrong KPI, wrong `previous_summary`). On
+    /// failure, the transaction is rolled back: the previous history is
+    /// kept intact.
     ///
-    /// Mêmes colonnes et mêmes identifiants que la voie historique
-    /// (`append_message` + `record_compaction`) : id de message et de trace
-    /// `{sid}-c-{seq}`, contenu redigé à la frontière (P0-G, redaction
-    /// idempotente avec celle déjà faite côté moteur).
+    /// Same columns and same identifiers as the historical path
+    /// (`append_message` + `record_compaction`): message and trace id
+    /// `{sid}-c-{seq}`, content redacted at the boundary (P0-G, redaction
+    /// idempotent with the one already done on the engine side).
     #[expect(
         clippy::too_many_arguments,
         reason = "un paramètre par colonne écrite (messages + compactions)"
@@ -1015,13 +987,13 @@ impl Store {
         );
         self.with_conn(move |conn| {
             let tx = conn.transaction()?;
-            // 1. Le préfixe (frontière incluse) sort du contexte.
+            // 1. The prefix (boundary included) leaves the context.
             tx.execute(
                 "DELETE FROM messages WHERE session_id = ?1 AND seq <= ?2",
                 params![session_id, boundary_seq],
             )?;
-            // 2. Le résumé prend sa place à la frontière (seq stable, préfixe
-            //    stable ; projeté en message système par `stored_to_chat`).
+            // 2. The summary takes its place at the boundary (stable seq,
+            //    stable prefix; projected as a system message by `stored_to_chat`).
             tx.execute(
                 "INSERT INTO messages (id, session_id, turn_id, seq, role, content, model, created_at)
                  VALUES (?1, ?2, ?3, ?4, 'compaction', ?5, NULL, ?6)",
@@ -1034,20 +1006,15 @@ impl Store {
                     now_ms()
                 ],
             )?;
-            // 3. La trace (mêmes colonnes que `record_compaction`).
-            tx.execute(
-                "INSERT INTO compactions (id, session_id, seq, trigger, input_tokens, summary, retained, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    format!("{session_id}-c-{boundary_seq}"),
-                    session_id,
-                    boundary_seq,
-                    trigger,
-                    input_tokens,
-                    summary,
-                    retained,
-                    now_ms()
-                ],
+            // 3. The trace (same columns as `record_compaction`).
+            insert_compaction_trace(
+                &tx,
+                &session_id,
+                boundary_seq,
+                &trigger,
+                input_tokens,
+                &summary,
+                retained,
             )?;
             tx.commit()?;
             Ok(())
@@ -1055,8 +1022,8 @@ impl Store {
         .await
     }
 
-    /// Compteur d'échecs consécutifs de compaction (breakers NX-049) :
-    /// l'état persiste et **survit au crash**.
+    /// Consecutive compaction failure counter (breakers NX-049):
+    /// the state persists and **survives a crash**.
     pub async fn compaction_failures(&self, session_id: &str) -> Result<u32> {
         let session_id = session_id.to_owned();
         self.with_conn(move |conn| {
@@ -1074,7 +1041,7 @@ impl Store {
         .await
     }
 
-    /// Met à jour le compteur d'échecs consécutifs (breakers NX-049).
+    /// Updates the consecutive failure counter (breakers NX-049).
     pub async fn set_compaction_failures(
         &self,
         session_id: &str,
@@ -1096,14 +1063,14 @@ impl Store {
         .await
     }
 
-    /// Exécute une requête de **lecture** (SELECT / WITH) sur la base de session
-    /// et retourne les lignes en JSON (tableau d'objets colonnes→valeurs).
+    /// Executes a **read** query (SELECT / WITH) on the session database
+    /// and returns the rows as JSON (array of column→value objects).
     ///
-    /// Les écritures des tables d'état passent par l'API interne, jamais par ce
-    /// chemin (spec §10.2). Toute autre instruction est refusée.
+    /// Writes to the state tables go through the internal API, never through
+    /// this path (spec §10.2). Any other statement is refused.
     ///
-    /// Après `prepare`, l'instruction non en lecture seule est refusée via
-    /// `Statement::readonly` (défense en profondeur, spec §10.2).
+    /// After `prepare`, a non-read-only statement is refused via
+    /// `Statement::readonly` (defense in depth, spec §10.2).
     pub async fn query(&self, sql: &str) -> Result<serde_json::Value> {
         let sql = sql.to_owned();
         self.with_conn(move |conn| {
@@ -1140,7 +1107,7 @@ impl Store {
         .await
     }
 
-    /// Compteurs bruts de KPI (M5, spec §11 / `NX-075`) : tours par
+    /// Raw KPI counters (M5, spec §11 / `NX-075`): turns by
     /// `stop_reason`, tokens (budgets), compactions.
     pub async fn kpi_counts(&self) -> Result<KpiCounts> {
         self.with_conn(|conn| {
@@ -1158,7 +1125,6 @@ impl Store {
                 end_turn: by_reason("end_turn")? as u64,
                 budget: by_reason("budget")? as u64,
                 cancelled: by_reason("cancelled")? as u64,
-                error: by_reason("error")? as u64,
                 in_progress: count("SELECT COUNT(*) FROM turns WHERE ended_at IS NULL")? as u64,
                 total_tokens: conn
                     .query_row(
@@ -1174,10 +1140,10 @@ impl Store {
     }
 
     // ------------------------------------------------------------------
-    // Swarm (M4, spec §7.4) — membres, board, locks, worktrees
+    // Swarm (M4, spec §7.4) — members, board, locks, worktrees
     // ------------------------------------------------------------------
 
-    /// Crée un membre du swarm (session ACP enfant), état initial `active`.
+    /// Creates a swarm member (child ACP session), initial state `active`.
     pub async fn create_member(
         &self,
         session_id: &str,
@@ -1204,7 +1170,7 @@ impl Store {
         .await
     }
 
-    /// Transition d'état d'un membre ; retourne l'ancien état (pour la loggée).
+    /// State transition of a member; returns the old state (for logging).
     pub async fn set_member_status(
         &self,
         session_id: &str,
@@ -1236,8 +1202,8 @@ impl Store {
         .await
     }
 
-    /// Tue un membre : état `killed` **et** libération de ses locks (spec §9).
-    /// Retourne le nombre de locks libérés.
+    /// Kills a member: `killed` state **and** release of its locks (spec §9).
+    /// Returns the number of locks released.
     pub async fn kill_member(&self, session_id: &str, member_id: &str) -> Result<u64> {
         let (session_id, member_id) = (session_id.to_owned(), member_id.to_owned());
         self.with_conn(move |conn| {
@@ -1259,7 +1225,7 @@ impl Store {
         .await
     }
 
-    /// Liste les membres d'une session (ordre de création).
+    /// Lists the members of a session (creation order).
     pub async fn list_members(&self, session_id: &str) -> Result<Vec<MemberRow>> {
         let session_id = session_id.to_owned();
         self.with_conn(move |conn| {
@@ -1267,26 +1233,24 @@ impl Store {
                 "SELECT id, name, role, model, status, worktree FROM members
                  WHERE session_id = ?1 ORDER BY created_at, id",
             )?;
-            let rows = stmt.query_map(params![session_id], |r| {
-                Ok(MemberRow {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                    role: r.get(2)?,
-                    model: r.get(3)?,
-                    status: r.get(4)?,
-                    worktree: r.get(5)?,
-                })
-            })?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row?);
-            }
-            Ok(out)
+            let rows = stmt
+                .query_map(params![session_id], |r| {
+                    Ok(MemberRow {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        role: r.get(2)?,
+                        model: r.get(3)?,
+                        status: r.get(4)?,
+                        worktree: r.get(5)?,
+                    })
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
         })
         .await
     }
 
-    /// Nombre de membres d'une session (gate « 8 membres »).
+    /// Number of members of a session ("8 members" gate).
     pub async fn count_members(&self, session_id: &str) -> Result<i64> {
         let session_id = session_id.to_owned();
         self.with_conn(move |conn| {
@@ -1300,10 +1264,10 @@ impl Store {
         .await
     }
 
-    /// Poste un message sur le board (source unique de coordination).
+    /// Posts a message on the board (single source of coordination).
     ///
-    /// Corps redigé à la frontière (P0-G) — idempotent avec la redaction
-    /// déjà faite côté moteur.
+    /// Body redacted at the boundary (P0-G) — idempotent with the
+    /// redaction already done on the engine side.
     pub async fn post_board(
         &self,
         session_id: &str,
@@ -1332,8 +1296,8 @@ impl Store {
         .await
     }
 
-    /// Posts visibles par `target` (`@all` ou `@<target>`) postés après `since_ms`.
-    /// Le target est passé avec son `@` (ex. `@alice`).
+    /// Posts visible to `target` (`@all` or `@<target>`) posted after `since_ms`.
+    /// The target is passed with its `@` (e.g. `@alice`).
     pub async fn board_posts_for(
         &self,
         session_id: &str,
@@ -1347,26 +1311,24 @@ impl Store {
                  WHERE session_id = ?1 AND (target = '@all' OR target = ?2) AND created_at > ?3
                  ORDER BY created_at, id",
             )?;
-            let rows = stmt.query_map(params![session_id, target, at], |r| {
-                Ok(BoardPostRow {
-                    id: r.get(0)?,
-                    author: r.get(1)?,
-                    target: r.get(2)?,
-                    kind: r.get(3)?,
-                    body: r.get(4)?,
-                    created_at: r.get(5)?,
-                })
-            })?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row?);
-            }
-            Ok(out)
+            let rows = stmt
+                .query_map(params![session_id, target, at], |r| {
+                    Ok(BoardPostRow {
+                        id: r.get(0)?,
+                        author: r.get(1)?,
+                        target: r.get(2)?,
+                        kind: r.get(3)?,
+                        body: r.get(4)?,
+                        created_at: r.get(5)?,
+                    })
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
         })
         .await
     }
 
-    /// Tout le board d'une session (ordre chronologique).
+    /// The whole board of a session (chronological order).
     pub async fn list_board(&self, session_id: &str) -> Result<Vec<BoardPostRow>> {
         let session_id = session_id.to_owned();
         self.with_conn(move |conn| {
@@ -1374,30 +1336,28 @@ impl Store {
                 "SELECT id, author, target, kind, body, created_at FROM board_posts
                  WHERE session_id = ?1 ORDER BY created_at, id",
             )?;
-            let rows = stmt.query_map(params![session_id], |r| {
-                Ok(BoardPostRow {
-                    id: r.get(0)?,
-                    author: r.get(1)?,
-                    target: r.get(2)?,
-                    kind: r.get(3)?,
-                    body: r.get(4)?,
-                    created_at: r.get(5)?,
-                })
-            })?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row?);
-            }
-            Ok(out)
+            let rows = stmt
+                .query_map(params![session_id], |r| {
+                    Ok(BoardPostRow {
+                        id: r.get(0)?,
+                        author: r.get(1)?,
+                        target: r.get(2)?,
+                        kind: r.get(3)?,
+                        body: r.get(4)?,
+                        created_at: r.get(5)?,
+                    })
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
         })
         .await
     }
 
-    /// Acquiert un lock de fichier (atomique, TTL).
-    /// `Ok(true)` = acquis ; `Ok(false)` = conflit d'ownership (à mapper `-32903`).
+    /// Acquires a file lock (atomic, TTL).
+    /// `Ok(true)` = acquired; `Ok(false)` = ownership conflict (to map `-32903`).
     ///
-    /// Une seule instruction (anti-TOCTOU) : le steal ne se fait que si le
-    /// lock existant est périmé (`expires_at < now`) ou déjà le nôtre.
+    /// A single statement (anti-TOCTOU): the steal only happens if the
+    /// existing lock is expired (`expires_at < now`) or already ours.
     pub async fn acquire_lock(
         &self,
         session_id: &str,
@@ -1428,7 +1388,7 @@ impl Store {
         .await
     }
 
-    /// Libère un lock (uniquement si le propriétaire est l'appelant).
+    /// Releases a lock (only if the owner is the caller).
     pub async fn release_lock(&self, path: &str, owner: &str) -> Result<bool> {
         let (path, owner) = (path.to_owned(), owner.to_owned());
         self.with_conn(move |conn| {
@@ -1441,7 +1401,7 @@ impl Store {
         .await
     }
 
-    /// Libère les locks périmés (`expires_at < now`) ; retourne le nombre.
+    /// Releases expired locks (`expires_at < now`); returns the count.
     pub async fn release_expired_locks(&self) -> Result<u64> {
         self.with_conn(|conn| {
             let n = conn.execute(
@@ -1453,7 +1413,7 @@ impl Store {
         .await
     }
 
-    /// Locks détenus par un propriétaire (kill / doctor).
+    /// Locks held by an owner (kill / doctor).
     pub async fn locks_for_owner(&self, owner: &str) -> Result<Vec<FileLockRow>> {
         let owner = owner.to_owned();
         self.with_conn(move |conn| {
@@ -1461,25 +1421,23 @@ impl Store {
                 "SELECT path, owner, session_id, acquired_at, expires_at FROM file_locks
                  WHERE owner = ?1 ORDER BY path",
             )?;
-            let rows = stmt.query_map(params![owner], |r| {
-                Ok(FileLockRow {
-                    path: r.get(0)?,
-                    owner: r.get(1)?,
-                    session_id: r.get(2)?,
-                    acquired_at: r.get(3)?,
-                    expires_at: r.get(4)?,
-                })
-            })?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row?);
-            }
-            Ok(out)
+            let rows = stmt
+                .query_map(params![owner], |r| {
+                    Ok(FileLockRow {
+                        path: r.get(0)?,
+                        owner: r.get(1)?,
+                        session_id: r.get(2)?,
+                        acquired_at: r.get(3)?,
+                        expires_at: r.get(4)?,
+                    })
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
         })
         .await
     }
 
-    /// Tous les locks d'une session (doctor : détection des périmés).
+    /// All locks of a session (doctor: detection of expired ones).
     pub async fn list_locks(&self, session_id: &str) -> Result<Vec<FileLockRow>> {
         let session_id = session_id.to_owned();
         self.with_conn(move |conn| {
@@ -1487,25 +1445,23 @@ impl Store {
                 "SELECT path, owner, session_id, acquired_at, expires_at FROM file_locks
                  WHERE session_id = ?1 ORDER BY path",
             )?;
-            let rows = stmt.query_map(params![session_id], |r| {
-                Ok(FileLockRow {
-                    path: r.get(0)?,
-                    owner: r.get(1)?,
-                    session_id: r.get(2)?,
-                    acquired_at: r.get(3)?,
-                    expires_at: r.get(4)?,
-                })
-            })?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row?);
-            }
-            Ok(out)
+            let rows = stmt
+                .query_map(params![session_id], |r| {
+                    Ok(FileLockRow {
+                        path: r.get(0)?,
+                        owner: r.get(1)?,
+                        session_id: r.get(2)?,
+                        acquired_at: r.get(3)?,
+                        expires_at: r.get(4)?,
+                    })
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
         })
         .await
     }
 
-    /// Enregistre un worktree pour un membre.
+    /// Records a worktree for a member.
     pub async fn create_worktree(
         &self,
         session_id: &str,
@@ -1528,7 +1484,7 @@ impl Store {
         .await
     }
 
-    /// Worktrees d'une session avec l'état du membre qui y travaille.
+    /// Worktrees of a session with the state of the member working in them.
     pub async fn list_worktrees(&self, session_id: &str) -> Result<Vec<WorktreeRow>> {
         let session_id = session_id.to_owned();
         self.with_conn(move |conn| {
@@ -1537,32 +1493,30 @@ impl Store {
                  LEFT JOIN members m ON m.id = w.member_id
                  WHERE w.session_id = ?1 ORDER BY w.created_at",
             )?;
-            let rows = stmt.query_map(params![session_id], |r| {
-                Ok(WorktreeRow {
-                    path: r.get(0)?,
-                    member_id: r.get(1)?,
-                    member_status: r.get(2)?,
-                })
-            })?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row?);
-            }
-            Ok(out)
+            let rows = stmt
+                .query_map(params![session_id], |r| {
+                    Ok(WorktreeRow {
+                        path: r.get(0)?,
+                        member_id: r.get(1)?,
+                        member_status: r.get(2)?,
+                    })
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
         })
         .await
     }
 
     // ------------------------------------------------------------------
-    // Lease de session (P0-C, NX-FU-01)
+    // Session lease (P0-C, NX-FU-01)
     // ------------------------------------------------------------------
 
-    /// Acquiert (ou renouvelle) le lease d'une session.
+    /// Acquires (or renews) the lease of a session.
     ///
-    /// **Une seule instruction atomique** (anti-TOCTOU — ne pas copier le
-    /// SELECT-then-upsert) : le steal ne se fait que si le lease existant est
-    /// périmé (`expires_at < now`) ou déjà le nôtre. `now` et le TTL sont
-    /// fournis par l'appelant (ms ; même sémantique que [`now_ms`]).
+    /// **A single atomic statement** (anti-TOCTOU — do not copy the
+    /// SELECT-then-upsert pattern): the steal only happens if the existing
+    /// lease is expired (`expires_at < now`) or already ours. `now` and the
+    /// TTL are provided by the caller (ms; same semantics as [`now_ms`]).
     pub async fn acquire_lease(
         &self,
         session_id: &str,
@@ -1571,8 +1525,8 @@ impl Store {
         now: i64,
     ) -> Result<LeaseAcquisition> {
         let (session_id, owner) = (session_id.to_owned(), owner.to_owned());
-        // Le TTL est déjà borné (1 h) par l'appelant via `lease_ttl_ms` ;
-        // `saturating_add` garde la forme sûre contre tout débordement.
+        // The TTL is already bounded (1 h) by the caller via `lease_ttl_ms`;
+        // `saturating_add` keeps the safe form against any overflow.
         let expires = now.saturating_add(ttl_ms as i64);
         self.with_conn(move |conn| {
             let n = conn.execute(
@@ -1593,8 +1547,8 @@ impl Store {
         .await
     }
 
-    /// Renouvelle un lease (uniquement par son propriétaire).
-    /// `true` = le lease existait et est à jour ; `false` = rien à faire.
+    /// Renews a lease (only by its owner).
+    /// `true` = the lease existed and is updated; `false` = nothing to do.
     pub async fn renew_lease(
         &self,
         session_id: &str,
@@ -1615,7 +1569,7 @@ impl Store {
         .await
     }
 
-    /// Libère un lease (uniquement par son propriétaire).
+    /// Releases a lease (only by its owner).
     pub async fn release_lease(&self, session_id: &str, owner: &str) -> Result<bool> {
         let (session_id, owner) = (session_id.to_owned(), owner.to_owned());
         self.with_conn(move |conn| {
@@ -1628,7 +1582,7 @@ impl Store {
         .await
     }
 
-    /// Le lease de la session est-il vivant pour cet owner (`expires_at >= now`) ?
+    /// Is the session lease alive for this owner (`expires_at >= now`)?
     pub async fn lease_live(&self, session_id: &str, owner: &str, now: i64) -> Result<bool> {
         let (session_id, owner) = (session_id.to_owned(), owner.to_owned());
         self.with_conn(move |conn| {
@@ -1647,46 +1601,46 @@ impl Store {
     }
 
     // ------------------------------------------------------------------
-    // Reprise (M4, spec §9)
+    // Resume (M4, spec §9)
     // ------------------------------------------------------------------
 
-    /// Reprise après crash multi-processus (NX-FU-01, spec §9).
+    /// Multi-process resume after a crash (NX-FU-01, spec §9).
     ///
-    /// Politique (issue NX-FU-01) :
-    /// - **jamais** une session dont un autre owner tient un lease valide —
-    ///   la course à la reprise se joue sur le steal du lease, et une session
-    ///   protégée est laissée telle quelle ;
-    /// - un tool non idempotent (`shell`, `external`) est **jamais
-    ///   réexécuté** : il est fermé `failed` avec un résultat explicite
-    ///   (état incertain) ; un tool `fs` est signalé « vérifier avant
-    ///   réapplication » ;
-    /// - l'opération est **idempotente** : toutes les instructions sont
-    ///   conditionnelles, un second passage ne change rien.
+    /// Policy (issue NX-FU-01):
+    /// - **never** a session for which another owner holds a valid lease —
+    ///   the resume race is settled on the lease steal, and a protected
+    ///   session is left as is;
+    /// - a non-idempotent tool (`shell`, `external`) is **NEVER
+    ///   re-executed**: it is closed `failed` with an explicit result
+    ///   (uncertain state); an `fs` tool is flagged "verify before
+    ///   reapplication";
+    /// - the operation is **idempotent**: all statements are
+    ///   conditional, a second pass changes nothing.
     ///
-    /// Pour chaque session cible, la reprise est [`Self::recover_session`]
-    /// (transaction `BEGIN IMMEDIATE` : steal du lease — upsert conditionnel,
-    /// TTL [`lease_ttl_ms`] ; si la course est perdue, la session est passée —
-    /// fermeture des tours ouverts en `cancelled`, clôture des tool-calls
-    /// ouverts en `failed`, libération des locks fichiers de la session :
-    /// l'owner est déclaré mort, quelle que soit l'expiration).
+    /// For each target session, the resume is [`Self::recover_session`]
+    /// (`BEGIN IMMEDIATE` transaction: lease steal — conditional upsert,
+    /// TTL [`lease_ttl_ms`]; if the race is lost, the session is skipped —
+    /// closing open turns as `cancelled`, closing open tool calls as
+    /// `failed`, releasing the session's file locks:
+    /// the owner is declared dead, whatever the expiration).
     ///
-    /// À la fin : nettoyage hygiénique des leases périmés non candidats
-    /// (non normatif) puis [`Self::release_expired_locks`].
+    /// At the end: hygiene cleanup of expired non-candidate leases
+    /// (non-normative) then [`Self::release_expired_locks`].
     ///
-    /// Limites documentées :
-    /// - un processus **hangué** (pas mort) qui cesse de renouveler son lease
-    ///   sera repris après le TTL, mais rien ne l'empêche d'écrire : pas de
-    ///   kill par pid ;
-    /// - le lease n'est pas une **authentification** : n'importe quel
-    ///   processus peut se déclarer owner d'une session ;
-    /// - **rollout mixte versions** : ne pas faire tourner deux versions de
-    ///   nexum sur le même store en même temps (les anciennes n'ont pas de
+    /// Documented limits:
+    /// - a **hung** (not dead) process that stops renewing its lease
+    ///   will be resumed after the TTL, but nothing prevents it from writing:
+    ///   no kill by pid;
+    /// - a lease is not an **authentication**: any
+    ///   process can declare itself the owner of a session;
+    /// - **mixed-versions rollout**: do not run two versions of
+    ///   nexum on the same store at the same time (old ones have no
     ///   leases).
     pub async fn recover_orphans(&self, owner: &str, now: i64) -> Result<OrphanRecovery> {
         let owner = owner.to_owned();
-        // Candidats : sessions avec un tour ouvert ou un tool non clos,
-        // dont on a le droit de reprendre la session (pas de lease valide
-        // d'un autre owner).
+        // Candidates: sessions with an open turn or an unclosed tool,
+        // for which we are allowed to resume the session (no valid lease
+        // from another owner).
         let owner_scan = owner.clone();
         let candidates = self
             .with_conn(move |conn| {
@@ -1711,16 +1665,16 @@ impl Store {
 
         let mut report = OrphanRecovery::default();
         for session in candidates {
-            // Une transaction `BEGIN IMMEDIATE` par session : la course au
-            // steal se joue sur le write lock.
+            // A `BEGIN IMMEDIATE` transaction per session: the steal race
+            // is settled on the write lock.
             let r = self.recover_session(&session, &owner, now).await?;
             report.sessions += r.sessions;
             report.turns_closed += r.turns_closed;
             report.tool_calls_failed += r.tool_calls_failed;
         }
 
-        // Nettoyage hygiénique (non normatif) : leases périmés de sessions
-        // qui ne sont plus des candidats.
+        // Hygiene cleanup (non-normative): expired leases of sessions
+        // that are no longer candidates.
         self.with_conn(move |conn| {
             conn.execute(
                 "DELETE FROM leases WHERE expires_at < ?1 AND session_id NOT IN (
@@ -1734,30 +1688,30 @@ impl Store {
             Ok(())
         })
         .await?;
-        // Locks périmés (globale, sûre : l'expiration est l'unique critère).
+        // Expired locks (global, safe: expiration is the only criterion).
         self.release_expired_locks().await?;
         Ok(report)
     }
 
-    /// Reprise scopée à une session (NX-FU-01) : même transaction qu'une
-    /// session de [`Self::recover_orphans`] — steal du lease (absent, périmé
-    /// ou déjà le nôtre) dans une transaction `BEGIN IMMEDIATE`, sinon skip ;
-    /// fermeture des tours ouverts (`cancelled`) ; clôture des tool-calls
-    /// ouverts (`failed`, CASE par `side_effect`) ; réparation de
-    /// l'historique (C2) : une réponse `tool` synthétique est insérée pour
-    /// chaque `tool_call_id` d'assistant resté sans réponse après un crash
-    /// de batch (le résultat d'un tool-call `completed` est préservé, sinon
-    /// texte terminal « crash ») — sans cela, un provider strict (OpenAI)
-    /// rejetterait l'historique repris. Suppression des locks fichiers de la
-    /// session (la colonne `session_id` existe — schema v1).
+    /// Resume scoped to a session (NX-FU-01): same transaction as one
+    /// session of [`Self::recover_orphans`] — lease steal (absent, expired
+    /// or already ours) in a `BEGIN IMMEDIATE` transaction, otherwise skip;
+    /// closing open turns (`cancelled`); closing open tool calls
+    /// (`failed`, CASE by `side_effect`); history
+    /// repair (C2): a synthetic `tool` response is inserted for
+    /// each assistant `tool_call_id` left without a response after a batch
+    /// crash (the result of a `completed` tool call is preserved, otherwise
+    /// terminal text "crash") — without this, a strict provider (OpenAI)
+    /// would reject the resumed history. Removal of the session's file
+    /// locks (the `session_id` column exists — schema v1).
     ///
-    /// L'invariant de l'historique vaut pour **toute** voie de reprise :
-    /// [`Self::recover_orphans`] délègue chaque session à cette méthode.
+    /// The history invariant holds for **every** resume path:
+    /// [`Self::recover_orphans`] delegates each session to this method.
     ///
-    /// Idempotente : toutes les instructions sont conditionnelles, un second
-    /// passage ne change rien. Le rapport compte la session si le lease a été
-    /// pris, et les tours fermés et tool-calls clos au passage (une session
-    /// saine reprise pour son lease renvoie donc `{sessions: 1, 0, 0}`).
+    /// Idempotent: all statements are conditional, a second
+    /// pass changes nothing. The report counts the session if the lease was
+    /// taken, and the turns closed and tool calls closed along the way (a
+    /// healthy session resumed for its lease therefore returns `{sessions: 1, 0, 0}`).
     pub async fn recover_session(
         &self,
         session_id: &str,
@@ -1768,8 +1722,8 @@ impl Store {
         self.with_conn(move |conn| {
             let mut report = OrphanRecovery::default();
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            // `lease_ttl_ms` est déjà borné (1 h) — `saturating_add` garde la
-            // forme sûre contre tout débordement.
+            // `lease_ttl_ms` is already bounded (1 h) — `saturating_add` keeps the
+            // safe form against any overflow.
             let ttl = lease_ttl_ms() as i64;
             let n = tx.execute(
                 "INSERT INTO leases (session_id, owner, acquired_at, expires_at)
@@ -1781,8 +1735,8 @@ impl Store {
                 params![session_id, owner, now, now.saturating_add(ttl)],
             )?;
             if n == 0 {
-                // Perdu la course (un autre owner tient un lease valide) :
-                // la session est laissée telle quelle.
+                // Lost the race (another owner holds a valid lease):
+                // the session is left as is.
                 tx.rollback()?;
                 return Ok(report);
             }
@@ -1803,10 +1757,10 @@ impl Store {
                  WHERE session_id = ?1 AND status IN ('pending', 'in_progress')",
                 params![session_id],
             )?;
-            // C2 : l'invariant « une réponse `tool` par `tool_call_id` » est
-            // rétabli dans la MÊME transaction, APRÈS la clôture des
-            // tool-calls ouverts (un `in_progress` ne peut plus être pris
-            // pour un résultat validé) — aucune fenêtre d'incohérence.
+            // C2: the "one `tool` response per `tool_call_id`" invariant is
+            // re-established in the SAME transaction, AFTER the closing of
+            // open tool calls (an `in_progress` can no longer be taken
+            // for a validated result) — no inconsistency window.
             let repaired = repair_missing_tool_messages(&tx, &session_id)?;
             if repaired > 0 {
                 tracing::info!(
@@ -1815,8 +1769,8 @@ impl Store {
                     "reprise : réponses tool manquantes insérées"
                 );
             }
-            // Locks fichiers de la session : l'owner est déclaré mort
-            // (quelle que soit l'expiration).
+            // File locks of the session: the owner is declared dead
+            // (whatever the expiration).
             tx.execute(
                 "DELETE FROM file_locks WHERE session_id = ?1",
                 params![session_id],
@@ -1828,26 +1782,26 @@ impl Store {
         .await
     }
 
-    /// Répare l'historique d'une session (C2) **hors reprise** — wrapper
-    /// public minimal autour de [`repair_missing_tool_messages`], dans la
-    /// même transaction `BEGIN IMMEDIATE` que [`Self::recover_session`] :
-    /// - une réponse `tool` synthétisée pour chaque `tool_call_id` d'un
-    ///   assistant resté sans réponse (les réponses déjà persistées sont
-    ///   conservées telles quelles) ;
-    /// - le résultat validé d'un tool-call `completed` prime (jamais
-    ///   remplacé), sinon texte terminal explicite (effet externe incertain) ;
-    /// - contenu redigé (P0-G), encodage du codec, `seq` allouée par le même
-    ///   upsert atomique — idempotent (une réponse déjà présente n'est
-    ///   jamais dupliquée).
+    /// Repairs the history of a session (C2) **outside resume** — a
+    /// minimal public wrapper around [`repair_missing_tool_messages`], in
+    /// the same `BEGIN IMMEDIATE` transaction as [`Self::recover_session`]:
+    /// - a synthesized `tool` response for each `tool_call_id` of an
+    ///   assistant left without a response (already persisted responses
+    ///   are kept as they are);
+    /// - the validated result of a `completed` tool call wins (never
+    ///   replaced), otherwise explicit terminal text (external effect uncertain);
+    /// - redacted content (P0-G), codec encoding, `seq` allocated by the same
+    ///   atomic upsert — idempotent (an already present response is
+    ///   never duplicated).
     ///
-    /// Contrairement à [`Self::recover_session`], cette méthode ne vole pas
-    /// le lease, ne ferme ni tour ni tool-call ouvert, ne supprime pas les
-    /// locks fichiers : elle ne fait QUE rétablir l'invariant d'historique.
-    /// Usage prévu : le panic d'un tour ACP (C35), après le
-    /// `end_turn("error")` best-effort — le processus est vivant et
-    /// propriétaire de la session, seule la trace du tour est incohérente.
+    /// Unlike [`Self::recover_session`], this method does not steal
+    /// the lease, does not close open turns or tool calls, does not remove
+    /// file locks: it ONLY restores the history invariant.
+    /// Intended use: the panic of an ACP turn (C35), after the
+    /// best-effort `end_turn("error")` — the process is alive and
+    /// owner of the session, only the turn trace is inconsistent.
     ///
-    /// Renvoie le nombre de réponses insérées.
+    /// Returns the number of responses inserted.
     pub async fn repair_history(&self, session_id: &str) -> Result<usize> {
         let session_id = session_id.to_owned();
         self.with_conn(move |conn| {
@@ -1859,7 +1813,7 @@ impl Store {
         .await
     }
 
-    /// Tool-calls d'une session encore ouverts (`pending`/`in_progress`).
+    /// Tool calls of a session still open (`pending`/`in_progress`).
     pub async fn open_tool_calls(&self, session_id: &str) -> Result<Vec<OpenToolCall>> {
         let session_id = session_id.to_owned();
         self.with_conn(move |conn| {
@@ -1868,41 +1822,37 @@ impl Store {
                  WHERE session_id = ?1 AND status IN ('pending', 'in_progress')
                  ORDER BY seq",
             )?;
-            let rows = stmt.query_map(params![session_id], |r| {
-                Ok(OpenToolCall {
-                    id: r.get(0)?,
-                    seq: r.get(1)?,
-                    kind: r.get(2)?,
-                    status: r.get(3)?,
-                    side_effect: r.get(4)?,
-                })
-            })?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row?);
-            }
-            Ok(out)
+            let rows = stmt
+                .query_map(params![session_id], |r| {
+                    Ok(OpenToolCall {
+                        id: r.get(0)?,
+                        seq: r.get(1)?,
+                        kind: r.get(2)?,
+                        status: r.get(3)?,
+                        side_effect: r.get(4)?,
+                    })
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
         })
         .await
     }
 
-    /// Séquences de messages d'une session (doctor : incohérences de `seq`).
+    /// Message sequences of a session (doctor: `seq` inconsistencies).
     pub async fn message_seqs(&self, session_id: &str) -> Result<Vec<i64>> {
         let session_id = session_id.to_owned();
         self.with_conn(move |conn| {
             let mut stmt =
                 conn.prepare("SELECT seq FROM messages WHERE session_id = ?1 ORDER BY seq")?;
-            let rows = stmt.query_map(params![session_id], |r| r.get(0))?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row?);
-            }
-            Ok(out)
+            let rows = stmt
+                .query_map(params![session_id], |r| r.get(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
         })
         .await
     }
 
-    /// Nombre de migrations appliquées.
+    /// Number of migrations applied.
     pub async fn applied_migrations(&self) -> Result<u32> {
         self.with_conn(|conn| {
             let v: i64 = conn.query_row(
@@ -1916,51 +1866,77 @@ impl Store {
     }
 }
 
-/// Répare l'historique d'une session après un crash de batch d'outils (C2) :
-/// chaque message `assistant` portant des `calls` doit être suivi d'une
-/// réponse `tool` par `tool_call_id` — sinon un provider strict (OpenAI)
-/// rejette l'historique à la reprise. Les réponses manquantes sont insérées
-/// DANS la transaction de reprise (même mécanisme que
-/// [`Store::recover_session`]) :
-/// - le résultat déjà validé d'un tool-call `completed` prime et est
-///   préservé tel quel (jamais remplacé) ;
-/// - sinon (in_progress/failed/absent) un texte terminal explicite — l'effet
-///   externe est incertain, on n'affirme JAMAIS que l'action n'a pas eu lieu ;
-/// - contenu redigé (P0-G), encodage identique au codec du moteur
+/// Inserts a `compactions` trace row (shared by `record_compaction` and the
+/// `apply_compaction` transaction — same columns, same `{sid}-c-{seq}` id).
+/// The `summary` must already be redacted (P0-G) by the caller.
+fn insert_compaction_trace(
+    conn: &Connection,
+    session_id: &str,
+    seq: i64,
+    trigger: &str,
+    input_tokens: i64,
+    summary: &str,
+    retained: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO compactions (id, session_id, seq, trigger, input_tokens, summary, retained, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            format!("{session_id}-c-{seq}"),
+            session_id,
+            seq,
+            trigger,
+            input_tokens,
+            summary,
+            retained,
+            now_ms()
+        ],
+    )?;
+    Ok(())
+}
+
+/// Repairs the history of a session after a tool batch crash (C2):
+/// each `assistant` message carrying `calls` must be followed by a
+/// `tool` response per `tool_call_id` — otherwise a strict provider (OpenAI)
+/// rejects the history on resume. The missing responses are inserted
+/// INSIDE the resume transaction (same mechanism as
+/// [`Store::recover_session`]):
+/// - the already validated result of a `completed` tool call wins and is
+///   preserved as-is (never replaced);
+/// - otherwise (in_progress/failed/absent) an explicit terminal text — the
+///   external effect is uncertain, one NEVER claims the action did not happen;
+/// - redacted content (P0-G), encoding identical to the engine codec
 ///   (`{"tool_call_id","text"}`, nexum-core `codec::stored_to_chat`), id
-///   `{sid}-m-{seq}`, `seq` alloué par le même upsert atomique que
-///   [`Store::next_seq`] ;
-/// - idempotent : une réponse déjà présente n'est jamais dupliquée.
+///   `{sid}-m-{seq}`, `seq` allocated by the same atomic upsert as
+///   [`Store::next_seq`];
+/// - idempotent: an already present response is never duplicated.
 ///
-/// Renvoie le nombre de réponses insérées. Complexité O(messages) — une fois
-/// au recovery, acceptable.
+/// Returns the number of responses inserted. Complexity O(messages) — once
+/// at recovery, acceptable.
 fn repair_missing_tool_messages(tx: &rusqlite::Transaction<'_>, session_id: &str) -> Result<usize> {
-    // Un passage de chargement : (seq, role, content, turn_id) dans l'ordre
-    // `seq`, et l'ensemble des `tool_call_id` déjà répondus.
-    let mut messages: Vec<(i64, String, String, String)> = Vec::new();
-    {
+    // One loading pass: (seq, role, content, turn_id) in
+    // `seq` order, and the set of already answered `tool_call_id`.
+    let messages: Vec<(i64, String, String, String)> = {
         let mut stmt = tx.prepare(
             "SELECT seq, role, content, turn_id FROM messages
              WHERE session_id = ?1 ORDER BY seq",
         )?;
-        let rows = stmt.query_map(params![session_id], |r| {
+        stmt.query_map(params![session_id], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
             ))
-        })?;
-        for row in rows {
-            messages.push(row?);
-        }
-    }
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?
+    };
     let mut answered: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (_, role, content, _) in &messages {
         if role != "tool" {
             continue;
         }
-        // Même lecture que le codec : objet JSON portant `tool_call_id`.
+        // Same reading as the codec: JSON object carrying `tool_call_id`.
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(content)
             && let Some(id) = v.get("tool_call_id").and_then(serde_json::Value::as_str)
         {
@@ -1968,15 +1944,15 @@ fn repair_missing_tool_messages(tx: &rusqlite::Transaction<'_>, session_id: &str
         }
     }
 
-    // Les appels d'assistant restés sans réponse (avec le turn porteur, pour
-    // la clé étrangère de l'insert).
+    // Assistant calls left without a response (with the carrying turn, for
+    // the foreign key of the insert).
     let mut missing: Vec<(String, String)> = Vec::new();
     for (_, role, content, turn_id) in &messages {
         if role != "assistant" {
             continue;
         }
-        // Même détection que `parse_assistant` : un objet avec `calls` ; un
-        // assistant en texte simple (hors encodage) n'a rien à réparer.
+        // Same detection as `parse_assistant`: an object with `calls`; a
+        // plain-text assistant (outside encoding) has nothing to repair.
         let Ok(v) = serde_json::from_str::<serde_json::Value>(content) else {
             continue;
         };
@@ -1998,16 +1974,16 @@ fn repair_missing_tool_messages(tx: &rusqlite::Transaction<'_>, session_id: &str
 
     let mut repaired = 0usize;
     for (call_id, turn_id) in missing {
-        // Source de vérité du texte : le résultat persisté d'un tool-call
-        // `completed` (déjà validé et redigé à la frontière) ; sinon le
-        // texte terminal de crash. (Appelé APRÈS l'UPDATE de clôture de la
-        // reprise : un `in_progress` est déjà `failed` ici.)
-        // Fail-closed : seule l'ABSENCE de row (`QueryReturnedNoRows`) mène
-        // au texte crash — cas normal d'un appel sans trace. Toute autre
-        // erreur SQL est propagée (`?`) : la transaction rollbacke et la
-        // reprise échoue proprement, au lieu de remplacer un résultat
-        // `completed` validé par le texte crash à cause d'une erreur store
-        // transitoire.
+        // Source of truth for the text: the persisted result of a tool call
+        // `completed` (already validated and redacted at the boundary); otherwise the
+        // crash terminal text. (Called AFTER the resume closing UPDATE:
+        // an `in_progress` is already `failed` here.)
+        // Fail-closed: only the ABSENCE of the row (`QueryReturnedNoRows`) leads
+        // to the crash text — the normal case of a call without trace. Any other
+        // SQL error is propagated (`?`): the transaction rolls back and the
+        // resume fails cleanly, instead of replacing a validated
+        // `completed` result with the crash text because of a transient store
+        // error.
         let row: Option<(String, Option<String>)> = match tx.query_row(
             "SELECT status, result FROM tool_calls WHERE id = ?1 AND session_id = ?2",
             params![call_id, session_id],
@@ -2066,12 +2042,12 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         let version = (idx + 1) as i64;
         if version > applied {
             let tx = conn.transaction()?;
-            // `OR IGNORE` + re-vérification : deux processus qui migrent une
-            // base fraîche en même temps ne s'écrasent pas — la première
-            // écriture de la transaction prend le write lock, puis le
-            // `changes()` de l'insert re-vérifie qui a réellement enregistré
-            // la version (l'autre processus ayant déjà commité, l'insert est
-            // un no-op et le batch est sauté, le schéma étant déjà appliqué).
+            // `OR IGNORE` + re-check: two processes migrating a
+            // fresh database at the same time do not clobber each other — the first
+            // write of the transaction takes the write lock, then the
+            // `changes()` of the insert re-checks who actually recorded
+            // the version (the other process having already committed, the insert is
+            // a no-op and the batch is skipped, the schema already applied).
             let inserted = tx.execute(
                 "INSERT OR IGNORE INTO migrations (version, applied_at) VALUES (?1, ?2)",
                 params![version, now_ms()],
@@ -2080,17 +2056,17 @@ fn migrate(conn: &mut Connection) -> Result<()> {
                 tx.execute_batch(sql)?;
             }
             tx.commit()?;
-            // C7 : la passe Rust de la v4 court APRÈS le batch SQL (ordre
-            // cohérent avec la table `migrations` — la version y est déjà
-            // enregistrée). `inserted == 1` garantit qu'elle ne s'exécute
-            // qu'une fois, même si deux processus migrent en même temps
-            // (le perdant de la course saute batch et passe ensemble).
+            // C7: the Rust pass of v4 runs AFTER the SQL batch (order
+            // consistent with the `migrations` table — the version is already
+            // recorded there). `inserted == 1` guarantees it executes
+            // only once, even if two processes migrate at the same time
+            // (the loser of the race skips batch and pass together).
             if version == 4 && inserted == 1 {
                 let redacted = redact_permission_rules(conn)?;
-                // Réduit le WAL après la réécriture (best effort) : la valeur
-                // LOGIQUE est remplacée, mais des résidus peuvent subsister
-                // physiquement dans les pages réallouées — pas d'effacement
-                // forensique, c'est la limite assumée du support SQLite.
+                // Shrinks the WAL after the rewrite (best effort): the
+                // LOGICAL value is replaced, but residues may remain
+                // physically in the reallocated pages — no forensic
+                // erasure, it is the accepted limit of SQLite support.
                 let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
                 tracing::debug!(redacted, "migration v4 : règles de permission redigées");
             }
@@ -2100,13 +2076,13 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
-/// C7 : redaction rétroactive des règles de permission (migration v4).
+/// C7: retroactive redaction of permission rules (migration v4).
 ///
-/// Transaction IMMEDIATE : lecture `(id, rule)`, redaction de chaque règle,
-/// UPDATE uniquement si la valeur diffère — idempotent par construction
-/// ([`redact`] l'est et la condition de diff court-circuite le reste). Seul
-/// le NOMBRE de règles modifiées est journalisé, jamais leur contenu
-/// (règle 6).
+/// IMMEDIATE transaction: reads `(id, rule)`, redacts each rule,
+/// UPDATEs only if the value differs — idempotent by construction
+/// ([`redact`] is, and the diff condition short-circuits the rest). Only
+/// the NUMBER of changed rules is logged, never their content
+/// (rule 6).
 fn redact_permission_rules(conn: &mut Connection) -> Result<usize> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let rules: Vec<(String, String)> = {
@@ -2135,42 +2111,42 @@ fn redact_permission_rules(conn: &mut Connection) -> Result<usize> {
     Ok(redacted)
 }
 
-/// Plancher d'intervalle du heartbeat (F-6, anti-boucle chaude) : en
-/// dessous de 100 ms la boucle martèlerait le store sans temps de
-/// respiration — tout intervalle plus court est clampé. Fonction pure,
-/// testée directement (C6).
+/// Heartbeat interval floor (F-6, anti-hot-loop): below
+/// 100 ms the loop would hammer the store with no breathing room —
+/// any shorter interval is clamped. Pure function,
+/// tested directly (C6).
 #[must_use]
 fn heartbeat_interval_ms(interval_ms: u64) -> u64 {
     interval_ms.max(100)
 }
 
-/// Décision « log-once » de l'épisode d'échec du heartbeat (C6) : `true`
-/// uniquement quand le compteur de ticks consécutifs avec échec atteint 2 —
-/// ni au premier tick (bruit), ni aux suivants (spam). Le réarmement est le
-/// retour à 0 du compteur par un tick intégralement réussi.
+/// "Log-once" decision of the heartbeat failure episode (C6): `true`
+/// only when the counter of consecutive failed ticks reaches 2 —
+/// neither at the first tick (noise), nor at the following ones (spam). The reset is the
+/// counter returning to 0 by a fully successful tick.
 #[must_use]
 fn heartbeat_should_log(consec: u32) -> bool {
     consec == 2
 }
 
-/// Heartbeat des leases de session (NX-FU-01) : tous les `interval_ms`,
-/// renouvelle les leases des sessions listées par `collect`.
+/// Heartbeat of session leases (NX-FU-01): every `interval_ms`,
+/// renews the leases of the sessions listed by `collect`.
 ///
-/// La tâche vit sur le runtime async (pas de `spawn_blocking` au-dessus :
-/// `renew_lease` s'offload elle-même). **Pas d'auto-démotion** : l'abandon du
-/// tour est fait par le moteur via [`Store::lease_live`] (NX-FU-01) ; ici on
-/// se contente de signaler après 2 renouvellements consécutifs ratés.
+/// The task lives on the async runtime (no `spawn_blocking` above it:
+/// `renew_lease` offloads itself). **No auto-demotion**: the
+/// turn abandonment is done by the engine via [`Store::lease_live`] (NX-FU-01); here we
+/// only signal after 2 consecutive failed renewals.
 ///
-/// L'échec du renew d'une session n'interrompt pas les autres (anti-cascade)
-/// : chaque session est renouvelée indépendamment à chaque tick, les échecs
-/// du tick sont comptés, et l'état « épisode d'échec » logue `tracing::error!`
-/// UNE FOIS (quand le compteur de ticks consécutifs avec échec passe de 1 à
-/// 2), réarmé par un tick intégralement réussi. `interval_ms` est borné en
-/// dessous (plancher 100 ms, anti-boucle chaude).
+/// A failed renewal of one session does not interrupt the others (anti-cascade)
+/// : each session is renewed independently at every tick, the
+/// failures of the tick are counted, and the "failure episode" state logs `tracing::error!`
+/// ONCE (when the counter of consecutive failed ticks goes from 1 to
+/// 2), reset by a fully successful tick. `interval_ms` is bounded
+/// below (floor 100 ms, anti-hot-loop).
 ///
-/// `now_fn` fournit l'horloge (ms), lue à chaque tick : la production passe
-/// [`now_ms`] (comportement inchangé), les tests injectent une horloge
-/// virtuelle (C6) pour piloter l'expiration sans dépendre du temps réel.
+/// `now_fn` provides the clock (ms), read at each tick: production passes
+/// [`now_ms`] (unchanged behavior), tests inject a virtual
+/// clock (C6) to drive expiration without depending on real time.
 #[must_use]
 pub async fn lease_heartbeat(
     store: Store,
@@ -2181,14 +2157,14 @@ pub async fn lease_heartbeat(
     now_fn: Arc<dyn Fn() -> i64 + Send + Sync>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        // Plancher anti-boucle chaude (F-6).
+        // Anti-hot-loop floor (F-6).
         let interval = Duration::from_millis(heartbeat_interval_ms(interval_ms));
         let mut consec = 0u32;
         loop {
             tokio::time::sleep(interval).await;
             let now = (now_fn)();
-            // F-3 : chaque session est renouvelée indépendamment — l'échec de
-            // l'une n'interrompt pas les autres (anti-cascade).
+            // F-3: each session is renewed independently — the failure of
+            // one does not interrupt the others (anti-cascade).
             let mut failed = 0u32;
             for s in collect().iter() {
                 if !store
@@ -2199,8 +2175,8 @@ pub async fn lease_heartbeat(
                     failed += 1;
                 }
             }
-            // Épisode d'échec : logué UNE FOIS (au 2ᵉ tick consécutif avec
-            // échec), réarmé par un tick intégralement réussi.
+            // Failure episode: logged ONCE (on the 2nd consecutive failed
+            // tick), reset by a fully successful tick.
             if failed > 0 {
                 consec += 1;
                 if heartbeat_should_log(consec) {
@@ -2244,7 +2220,7 @@ mod tests {
         let store = Store::open(&path).await.unwrap();
         assert_eq!(store.applied_migrations().await.unwrap(), 4);
 
-        // Vérification directe de l'état du fichier (test, hors chemin applicatif).
+        // Direct check of the file state (test, outside the application path).
         let check = rusqlite::Connection::open(&path).unwrap();
         let tables: i64 = check
             .query_row(
@@ -2264,7 +2240,7 @@ mod tests {
         let store = Store::open(&path).await.unwrap();
         drop(store);
 
-        // Réouverture : les migrations ne se rejouent pas.
+        // Reopen: migrations are not replayed.
         let store = Store::open(&path).await.unwrap();
         assert_eq!(store.applied_migrations().await.unwrap(), 4);
 
@@ -2324,8 +2300,8 @@ mod tests {
         );
     }
 
-    /// NX-009 : `seq` strictement croissant et unique sur `messages` ET
-    /// `tool_calls` confondus (même en alternance des deux).
+    /// NX-009: `seq` strictly increasing and unique across `messages` AND
+    /// `tool_calls` combined (even alternating between the two).
     #[tokio::test]
     async fn next_seq_unique_across_messages_and_tool_calls() {
         let path = temp_path();
@@ -2335,7 +2311,7 @@ mod tests {
 
         let mut seen: Vec<i64> = Vec::new();
         for i in 0..10 {
-            // Alterne message puis tool_call pour forcer les collisions.
+            // Alternates message then tool_call to force collisions.
             let sm = store.next_seq("s").await.unwrap();
             store
                 .append_message(
@@ -2379,14 +2355,14 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// NX-042 (Q6) : N max mémoires avec remplacement LRU — au-delà du N, la
-    /// plus ancienne (par `last_used_at`) est évincée.
+    /// NX-042 (Q6): N max memories with LRU replacement — beyond N, the
+    /// oldest (by `last_used_at`) is evicted.
     #[tokio::test]
     async fn memories_lru_evicts_oldest_beyond_max() {
         let path = temp_path();
         let store = Store::open(&path).await.unwrap();
-        // max = 2. On écrit a, b, puis c : a (la plus ancienne) doit partir.
-        // `last_used_at` est strictement croissant, l'ordre LRU est déterministe.
+        // max = 2. We write a, b, then c: a (the oldest) must go.
+        // `last_used_at` is strictly increasing, the LRU order is deterministic.
         assert_eq!(store.remember_lru("a", "A", 2).await.unwrap(), 0);
         assert_eq!(store.remember_lru("b", "B", 2).await.unwrap(), 0);
         assert_eq!(store.remember_lru("c", "C", 2).await.unwrap(), 1);
@@ -2400,7 +2376,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// NX-042 : réécrire une clé existante la rafraîchit (LRU) sans dupliquer.
+    /// NX-042: rewriting an existing key refreshes it (LRU) without duplicating.
     #[tokio::test]
     async fn remember_updates_existing_key() {
         let path = temp_path();
@@ -2413,7 +2389,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// NX-049 : l'état du breaker persiste (survit au crash / réouverture).
+    /// NX-049: the breaker state persists (survives crash / reopen).
     #[tokio::test]
     async fn compaction_failures_persist() {
         let path = temp_path();
@@ -2427,15 +2403,14 @@ mod tests {
             .unwrap();
         assert_eq!(store.compaction_failures("s").await.unwrap(), 3);
 
-        // Réouverture : le compteur survit.
+        // Reopen: the counter survives.
         drop(store);
         let store = Store::open(&path).await.unwrap();
         assert_eq!(store.compaction_failures("s").await.unwrap(), 3);
         let _ = std::fs::remove_file(&path);
     }
 
-    /// Compaction : enregistrement puis lecture de la dernière (la plus haute
-    /// `seq`).
+    /// Compaction: record then read the latest (the highest `seq`).
     #[tokio::test]
     async fn record_and_load_compactions() {
         let path = temp_path();
@@ -2462,10 +2437,10 @@ mod tests {
     }
 
     // ------------------------------------------------------------------------
-    // C9 : atomicité de la compaction (`apply_compaction`).
+    // C9: atomicity of compaction (`apply_compaction`).
     // ------------------------------------------------------------------------
 
-    /// Fixture C9 : une session avec 4 messages utilisateur (seq 1..4).
+    /// C9 fixture: a session with 4 user messages (seq 1..4).
     async fn session_with_messages(store: &Store, prefix: &str) {
         store.create_session(prefix, "/tmp", "mock").await.unwrap();
         store.begin_turn("t1", prefix).await.unwrap();
@@ -2486,9 +2461,9 @@ mod tests {
         }
     }
 
-    /// C9 (succès) : le préfixe est supprimé, le résumé est à la frontière,
-    /// `load_latest_compaction` renvoie exactement la row écrite, et
-    /// `next_seq` n'a pas régressé.
+    /// C9 (success): the prefix is removed, the summary is at the boundary,
+    /// `load_latest_compaction` returns exactly the row written, and
+    /// `next_seq` has not regressed.
     #[tokio::test]
     async fn apply_compaction_atomic_success() {
         let path = temp_path();
@@ -2527,25 +2502,25 @@ mod tests {
         assert_eq!(latest.summary, "résumé du préfixe");
         assert_eq!(latest.retained, 2);
 
-        // Le compteur n'a pas régressé : la prochaine allocation dépasse le
-        // max courant (4).
+        // The counter has not regressed: the next allocation exceeds the
+        // current max (4).
         let next = store.next_seq("s").await.unwrap();
         assert!(next > 4, "next_seq = {next}");
         let _ = std::fs::remove_file(&path);
     }
 
-    /// C9 (échec injecté en milieu de transaction) : une collision d'id
-    /// volontaire sur `compactions` (PK `{sid}-c-{seq}` pré-écrite) fait
-    /// échouer l'INSERT APRÈS le DELETE — le rollback intégral laisse le
-    /// préfixe intact, sans résumé et sans nouvelle trace.
+    /// C9 (failure injected mid-transaction): a deliberate id
+    /// collision on `compactions` (pre-written PK `{sid}-c-{seq}`) makes
+    /// the INSERT fail AFTER the DELETE — the full rollback leaves the
+    /// prefix intact, without summary and without new trace.
     #[tokio::test]
     async fn apply_compaction_rolls_back_on_mid_transaction_failure() {
         let path = temp_path();
         let store = Store::open(&path).await.unwrap();
         session_with_messages(&store, "s").await;
 
-        // Injection : une trace occupe déjà l'id que `apply_compaction` va
-        // insérer (PK) — l'échec survient après le DELETE du préfixe.
+        // Injection: a trace already occupies the id that `apply_compaction`
+        // will insert (PK) — the failure happens after the prefix DELETE.
         store
             .record_compaction("s", 2, "manual", 1, "trace préexistante", 9)
             .await
@@ -2557,8 +2532,8 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, Error::Sql(_)), "erreur inattendue : {err:?}");
 
-        // Rien n'est écrit : historique intact (préfixe conservé), aucun
-        // message `compaction` inséré, trace préexistante inchangée.
+        // Nothing is written: history intact (prefix kept), no
+        // `compaction` message inserted, pre-existing trace unchanged.
         let msgs = store.load_messages("s").await.unwrap();
         assert_eq!(msgs.len(), 4, "préfixe intact : {msgs:?}");
         assert!(
@@ -2571,10 +2546,10 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// C9 (comptabilisation) : un second `apply_compaction` sur la même
-    /// frontière échoue proprement (collision PK sur `compactions.id`) et le
-    /// rollback préserve intégralement le premier état — une frontière ne
-    /// peut pas être compactée deux fois.
+    /// C9 (accounting): a second `apply_compaction` on the same
+    /// boundary fails cleanly (PK collision on `compactions.id`) and the
+    /// rollback fully preserves the first state — a boundary
+    /// cannot be compacted twice.
     #[tokio::test]
     async fn apply_compaction_second_apply_same_boundary_preserves_first() {
         let path = temp_path();
@@ -2589,9 +2564,9 @@ mod tests {
         let first_comps = store.load_compactions("s").await.unwrap();
         assert_eq!(first_comps.len(), 1);
 
-        // Second apply sur la même frontière : le DELETE retire le message
-        // résumé (seq = frontière) puis l'INSERT de la trace heurte la PK
-        // `{sid}-c-{seq}` déjà écrite → échec, rollback.
+        // Second apply on the same boundary: the DELETE removes the
+        // summary message (seq = boundary) then the trace INSERT hits the
+        // already written PK `{sid}-c-{seq}` → failure, rollback.
         let err = store
             .apply_compaction("s", "t1", 2, "auto", 600, "résumé bis", 2)
             .await
@@ -2609,9 +2584,9 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// P0-D : un DML derrière un CTE (`WITH`) est refusé par la vérification
-    /// `readonly` (spec §10.2) — avant la correction, le `DELETE` exécutait
-    /// (contournement confirmé en audit).
+    /// P0-D: a DML behind a CTE (`WITH`) is refused by the
+    /// `readonly` check (spec §10.2) — before the fix, the `DELETE` executed
+    /// (bypass confirmed in audit).
     #[tokio::test]
     async fn query_rejects_cte_delete() {
         let path = temp_path();
@@ -2653,8 +2628,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// P0-D : même contournement via `UPDATE` derrière un CTE — le modèle de
-    /// la session reste inchangé.
+    /// P0-D: same bypass via `UPDATE` behind a CTE — the
+    /// session's model remains unchanged.
     #[tokio::test]
     async fn query_rejects_cte_update() {
         let path = temp_path();
@@ -2670,7 +2645,7 @@ mod tests {
             "erreur inattendue : {err:?}"
         );
 
-        // Le modèle est inchangé (celui fourni à `create_session`).
+        // The model is unchanged (the one provided to `create_session`).
         let v = store
             .query("SELECT model FROM sessions WHERE id = 's'")
             .await
@@ -2684,8 +2659,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// P0-D : la forme exacte du contournement confirmé en audit (auto-élévation
-    /// par `INSERT` derrière un CTE) — aucune règle ne doit être créée.
+    /// P0-D: the exact form of the bypass confirmed in audit (self-elevation
+    /// via `INSERT` behind a CTE) — no rule must be created.
     #[tokio::test]
     async fn query_rejects_cte_insert() {
         let path = temp_path();
@@ -2705,7 +2680,7 @@ mod tests {
             "erreur inattendue : {err:?}"
         );
 
-        // Aucune règle n'a été insérée.
+        // No rule was inserted.
         let v = store
             .query("SELECT COUNT(*) AS n FROM permission_rules WHERE id = 'evil'")
             .await
@@ -2718,7 +2693,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// P0-D (anti-sur-rejet) : un CTE en lecture pure reste autorisé.
+    /// P0-D (anti-over-rejection): a pure read-only CTE remains allowed.
     #[tokio::test]
     async fn query_allows_cte_select() {
         let path = temp_path();
@@ -2734,9 +2709,9 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// P0-A : deux sessions du même store ont des identifiants de message
-    /// disjoints (`{sid}-m-{seq}`), `load_messages` reste isolé par session et
-    /// la contrainte `UNIQUE(session_id, seq)` demeure effective par session.
+    /// P0-A: two sessions of the same store have disjoint
+    /// message identifiers (`{sid}-m-{seq}`), `load_messages` stays isolated per session, and
+    /// the `UNIQUE(session_id, seq)` constraint remains effective per session.
     #[tokio::test]
     async fn two_sessions_messages_unique_ids_and_isolation() {
         let path = temp_path();
@@ -2781,7 +2756,7 @@ mod tests {
             assert_eq!(m.content, format!("contenu {s2} {i}"));
         }
 
-        // `UNIQUE(session_id, seq)` : même (session, seq) refusé, id distinct.
+        // `UNIQUE(session_id, seq)`: same (session, seq) refused, distinct id.
         let err = store
             .append_message("m-dup", s1, "t1", 1, "user", "dupliqué", None)
             .await
@@ -2790,8 +2765,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// P0-A : les compactions de deux sessions n'ont plus d'identifiants en
-    /// collision (`{sid}-c-{seq}` au lieu de `c-{seq}`).
+    /// P0-A: compactions of two sessions no longer have
+    /// colliding identifiers (`{sid}-c-{seq}` instead of `c-{seq}`).
     #[tokio::test]
     async fn two_sessions_compactions_no_id_collision() {
         let path = temp_path();
@@ -2838,8 +2813,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// P0-A : les anciens identifiants (`m-{seq}`, écrits avant la correction)
-    /// coexistent avec le nouveau format (`{sid}-m-{seq}`) sans friction.
+    /// P0-A: the old identifiers (`m-{seq}`, written before the fix)
+    /// coexist with the new format (`{sid}-m-{seq}`) without friction.
     #[tokio::test]
     async fn old_and_new_message_id_formats_coexist() {
         let path = temp_path();
@@ -2877,7 +2852,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// NX-FU-01 : l'identité du processus est stable (OnceLock) et de forme
+    /// NX-FU-01: the process identity is stable (OnceLock) and of the form
     /// `{pid}-{16hex}`.
     #[test]
     fn process_owner_is_stable_and_prefixed_by_pid() {
@@ -2890,17 +2865,17 @@ mod tests {
         assert!(hex.chars().all(|c| c.is_ascii_hexdigit()));
     }
 
-    /// NX-FU-01 : sans override `NEXUM_LEASE_TTL_MS`, le TTL est le défaut
-    /// (l'override n'est pas testé : l'environnement est partagé par les
-    /// tests parallèles du processus).
+    /// NX-FU-01: without a `NEXUM_LEASE_TTL_MS` override, the TTL is the
+    /// default (the override is not tested: the environment is shared by the
+    /// parallel tests of the process).
     #[test]
     fn lease_ttl_default_without_override() {
         assert_eq!(lease_ttl_ms(), super::LEASE_TTL_MS);
     }
 
-    /// F-6 : le TTL est borné à 100 ms…1 h. L'env étant partagé par tous les
-    /// tests du binaire (pas de manipulation ici), le clamp est testé via la
-    /// fonction pure `clamp_ttl` — `lease_ttl_ms` est une simple lecture +
+    /// F-6: the TTL is bounded to 100 ms…1 h. The env being shared by all
+    /// tests of the binary (no manipulation here), the clamp is tested via
+    /// the pure function `clamp_ttl` — `lease_ttl_ms` is a simple read +
     /// clamp.
     #[test]
     fn lease_ttl_override_clamped() {
@@ -2910,8 +2885,8 @@ mod tests {
         assert_eq!(super::clamp_ttl(super::LEASE_TTL_MS), super::LEASE_TTL_MS);
     }
 
-    /// NX-FU-01 : cycle de vie du lease — acquisition, renouvellement,
-    /// libération, puis acquisition par un autre owner.
+    /// NX-FU-01: lease lifecycle — acquisition, renewal,
+    /// release, then acquisition by another owner.
     #[tokio::test]
     async fn lease_acquire_renew_release() {
         let store = Store::open(temp_path()).await.unwrap();
@@ -3122,14 +3097,14 @@ mod tests {
         assert_eq!(second, OrphanRecovery::default());
     }
 
-    /// NX-FU-01 : la reprise scopée ne touche que la session demandée — une
-    /// autre session ouverte reste INTACTE (le serveur ACP l'appelle à chaque
+    /// NX-FU-01: the scoped resume touches only the requested session —
+    /// another open session stays INTACT (the ACP server calls it on every
     /// `session/load`).
     #[tokio::test]
     async fn recover_session_scoped_to_one_session() {
         let store = Store::open(temp_path()).await.unwrap();
         let now = 1_000_000i64;
-        // Deux sessions avec un état ouvert, aucune lease.
+        // Two sessions with an open state, no lease.
         for (sid, turn, tc) in [("s1", "t1", "tc1"), ("s2", "t2", "tc2")] {
             store.create_session(sid, "/tmp", "mock").await.unwrap();
             store.begin_turn(turn, sid).await.unwrap();
@@ -3149,7 +3124,7 @@ mod tests {
             }
         );
 
-        // S1 : fermée (tour `cancelled`, tool `failed`), lease détenu par B.
+        // S1: closed (turn `cancelled`, tool `failed`), lease held by B.
         assert_eq!(
             store.turn_stop_reason("t1").await.unwrap().as_deref(),
             Some("cancelled")
@@ -3158,7 +3133,7 @@ mod tests {
         assert!(store.open_tool_calls("s1").await.unwrap().is_empty());
         assert!(store.lease_live("s1", "B", now).await.unwrap());
 
-        // S2 : INTACTE — tour ouvert, tool in_progress, aucun lease pour B.
+        // S2: INTACT — turn open, tool in_progress, no lease for B.
         assert_eq!(
             store.in_progress_turns("s2").await.unwrap(),
             vec!["t2".to_string()]
@@ -3265,18 +3240,18 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// C7 : une base au schéma v3 contenant des règles de permission dont le
-    /// préfixe porte un secret (marqueur factice, famille bearer) est migrée
-    /// par `Store::open` : version 4 appliquée, règles redigées EN BASE
-    /// (lecture SQL directe), ré-ouverture inchangée (idempotence), et la
-    /// voie `sql` du store (`Store::query`, lecture seule exposée au modèle)
-    /// relit la table sans exposer le secret — la valeur stockée elle-même
-    /// est redigée.
+    /// C7: a database at the v3 schema containing permission rules whose
+    /// prefix carries a secret (synthetic marker, bearer family) is migrated
+    /// by `Store::open`: version 4 applied, rules redacted IN THE DATABASE
+    /// (direct SQL read), reopen unchanged (idempotence), and the store's
+    /// `sql` path (`Store::query`, read-only exposed to the model)
+    /// re-reads the table without exposing the secret — the stored value
+    /// itself is redacted.
     #[tokio::test]
     async fn migration_v4_redacts_permission_rules() {
         let path = temp_path();
         use super::schema::{MIGRATION_V1, MIGRATION_V2, MIGRATION_V3};
-        // Marqueur factice (famille bearer), jamais de vrai secret.
+        // Synthetic marker (bearer family), never a real secret.
         const FAKE_BEARER: &str = "Bearer abcdef123456789";
         {
             let conn = rusqlite::Connection::open(&path).unwrap();
@@ -3306,8 +3281,8 @@ mod tests {
                 [],
             )
             .unwrap();
-            // Règles d'avant correctif : allow + deny, préfixes portant le
-            // marqueur factice (état que la passe v4 doit assainir).
+            // Pre-fix rules: allow + deny, prefixes carrying the
+            // synthetic marker (state the v4 pass must sanitize).
             let allow_rule = format!("{{\"prefix\":\"deploy {FAKE_BEARER}\"}}");
             conn.execute(
                 "INSERT INTO permission_rules (id, session_id, scope, rule, decision, created_at)
@@ -3327,8 +3302,8 @@ mod tests {
         let store = Store::open(&path).await.unwrap();
         assert_eq!(store.applied_migrations().await.unwrap(), 4);
 
-        // En base (lecture SQL directe) : le marqueur factice a disparu, le
-        // marqueur de redaction est présent — allow ET deny.
+        // In the database (direct SQL read): the synthetic marker has
+        // disappeared, the redaction marker is present — allow AND deny.
         let check = rusqlite::Connection::open(&path).unwrap();
         let (allow_rule, deny_rule): (String, String) = check
             .query_row(
@@ -3344,13 +3319,13 @@ mod tests {
         assert!(deny_rule.contains("[REDACTED]"), "deny : {deny_rule:?}");
         drop(check);
 
-        // Ré-ouverture : la migration ne se rejoue pas, valeurs inchangées
-        // (idempotence de la passe).
+        // Reopen: the migration is not replayed, values unchanged
+        // (idempotence of the pass).
         let store2 = Store::open(&path).await.unwrap();
         assert_eq!(store2.applied_migrations().await.unwrap(), 4);
 
-        // Voie `sql` du store (lecture seule exposée au modèle) : la valeur
-        // stockée étant redigée, la sortie n'expose pas le secret.
+        // The store's `sql` path (read-only exposed to the model): the
+        // stored value being redacted, the output does not expose the secret.
         let rows = store2
             .query("SELECT rule FROM permission_rules WHERE id = 'r1'")
             .await
@@ -3359,8 +3334,8 @@ mod tests {
         assert!(!out.contains(FAKE_BEARER), "voie sql : {out:?}");
         assert!(out.contains("[REDACTED]"), "voie sql : {out:?}");
 
-        // Idempotence : la valeur relue après la seconde ouverture est
-        // identique à celle d'après la première passe.
+        // Idempotence: the value re-read after the second open is
+        // identical to the one after the first pass.
         let again: String = rusqlite::Connection::open(&path)
             .unwrap()
             .query_row(
@@ -3426,20 +3401,20 @@ mod tests {
     }
 
     // ------------------------------------------------------------------------
-    // P0-G : redaction à toutes les frontières de persistance du store.
+    // P0-G: redaction at every store persistence boundary.
     //
-    // Chaque frontière persiste un contenu synthétique contenant
-    // `sk-abcDEF1234567890xyz` ET `API_KEY="quoted-secret-9"` (marqueurs
-    // factices, jamais de vrai secret) puis relit : les secrets sont absents,
-    // `[REDACTED]` présent, la clé conservée.
+    // Each boundary persists a synthetic content containing
+    // `sk-abcDEF1234567890xyz` AND `API_KEY="quoted-secret-9"` (synthetic
+    // markers, never a real secret) then re-reads: the secrets are absent,
+    // `[REDACTED]` present, the key kept.
     // ------------------------------------------------------------------------
 
-    /// Fixture de test P0-G : contenu synthétique (deux marqueurs factices).
+    /// P0-G test fixture: synthetic content (two synthetic markers).
     fn secret_fixture() -> String {
         "clé sk-abcDEF1234567890xyz et API_KEY=\"quoted-secret-9\"".to_owned()
     }
 
-    /// P0-G : `append_message` redige `messages.content` à la frontière.
+    /// P0-G: `append_message` redacts `messages.content` at the boundary.
     #[tokio::test]
     async fn append_message_redacts_content_at_boundary() {
         let store = Store::open(temp_path()).await.unwrap();
@@ -3464,14 +3439,14 @@ mod tests {
         assert!(content.contains("API_KEY"), "clé conservée : {content:?}");
     }
 
-    /// P0-G : `record_tool_call` redige `tool_calls.args` à la frontière.
+    /// P0-G: `record_tool_call` redacts `tool_calls.args` at the boundary.
     #[tokio::test]
     async fn record_tool_call_redacts_args_at_boundary() {
         let store = Store::open(temp_path()).await.unwrap();
         store.create_session("s", "/tmp", "mock").await.unwrap();
         store.begin_turn("t1", "s").await.unwrap();
-        // Arguments JSON d'un fs write : le secret est échappé dans la string
-        // JSON hôte (cas du codec) — la redaction préserve le document.
+        // JSON arguments of an fs write: the secret is escaped in the host
+        // JSON string (codec case) — redaction preserves the document.
         let args = serde_json::json!({
             "path": "a.txt",
             "content": secret_fixture(),
@@ -3494,12 +3469,12 @@ mod tests {
         );
         assert!(stored.contains("[REDACTED]"), "args : {stored:?}");
         assert!(stored.contains("path"), "clé conservée : {stored:?}");
-        // Les arguments restent parseables en JSON.
+        // The arguments remain parseable as JSON.
         let v: serde_json::Value = serde_json::from_str(stored).unwrap();
         assert_eq!(v["path"], "a.txt");
     }
 
-    /// P0-G : `finish_tool_call` redige `tool_calls.result` à la frontière.
+    /// P0-G: `finish_tool_call` redacts `tool_calls.result` at the boundary.
     #[tokio::test]
     async fn finish_tool_call_redacts_result_at_boundary() {
         let store = Store::open(temp_path()).await.unwrap();
@@ -3527,7 +3502,7 @@ mod tests {
         assert!(result.contains("API_KEY"), "clé conservée : {result:?}");
     }
 
-    /// P0-G : `remember_lru` redige `memories.content` à la frontière.
+    /// P0-G: `remember_lru` redacts `memories.content` at the boundary.
     #[tokio::test]
     async fn remember_lru_redacts_content_at_boundary() {
         let store = Store::open(temp_path()).await.unwrap();
@@ -3550,7 +3525,7 @@ mod tests {
         assert!(content.contains("API_KEY"), "clé conservée : {content:?}");
     }
 
-    /// P0-G : `record_compaction` redige `compactions.summary` à la frontière.
+    /// P0-G: `record_compaction` redacts `compactions.summary` at the boundary.
     #[tokio::test]
     async fn record_compaction_redacts_summary_at_boundary() {
         let store = Store::open(temp_path()).await.unwrap();
@@ -3577,7 +3552,7 @@ mod tests {
         assert!(summary.contains("API_KEY"), "clé conservée : {summary:?}");
     }
 
-    /// P0-G : `post_board` redige `board_posts.body` à la frontière.
+    /// P0-G: `post_board` redacts `board_posts.body` at the boundary.
     #[tokio::test]
     async fn post_board_redacts_body_at_boundary() {
         let store = Store::open(temp_path()).await.unwrap();
@@ -3601,23 +3576,23 @@ mod tests {
         assert!(body.contains("API_KEY"), "clé conservée : {body:?}");
     }
 
-    /// P0-B : sémantique additive de `bump_budget` — le moteur transmet un
-    /// delta par itération ; deux bumps s'additionnent et un second tour
-    /// continue d'accumuler, sans reset.
+    /// P0-B: additive semantics of `bump_budget` — the engine sends a
+    /// delta per iteration; two bumps add up and a second turn
+    /// keeps accumulating, without reset.
     #[tokio::test]
     async fn bump_budget_adds_deltas_without_reset() {
         let store = Store::open(temp_path()).await.unwrap();
         store.create_session("s", "/tmp", "mock").await.unwrap();
         store.save_budget("s", 25, 160_000, 60_000).await.unwrap();
 
-        // Tour 1 : deux itérations, deltas 100 puis 200.
+        // Turn 1: two iterations, deltas 100 then 200.
         store.bump_budget("s", 1, 100).await.unwrap();
         store.bump_budget("s", 1, 200).await.unwrap();
         let b = store.load_budget("s").await.unwrap().unwrap();
         assert_eq!(b.spent_tokens, 300, "d1 + d2, pas de sur-comptage");
         assert_eq!(b.spent_turns, 2);
 
-        // Tour 2 : continue d'additionner, sans reset.
+        // Turn 2: keeps adding, without reset.
         store.bump_budget("s", 1, 50).await.unwrap();
         let b = store.load_budget("s").await.unwrap().unwrap();
         assert_eq!(b.spent_tokens, 350);
@@ -3625,10 +3600,10 @@ mod tests {
     }
 
     // ------------------------------------------------------------------------
-    // C2 : réparation de l'historique après crash d'un batch d'outils.
+    // C2: history repair after a tool batch crash.
     // ------------------------------------------------------------------------
 
-    /// Contenu assistant encodé (même format que le codec nexum-core) :
+    /// Encoded assistant content (same format as the nexum-core codec):
     /// `{"text","calls":[{"id","name","args"}]}`.
     fn assistant_json(calls: &[(&str, &str)]) -> String {
         serde_json::json!({
@@ -3641,15 +3616,15 @@ mod tests {
         .to_string()
     }
 
-    /// Contenu réponse outil encodé : `{"tool_call_id","text"}`.
+    /// Encoded tool response content: `{"tool_call_id","text"}`.
     fn tool_json(call_id: &str, text: &str) -> String {
         serde_json::json!({ "tool_call_id": call_id, "text": text }).to_string()
     }
 
-    /// C2 : après crash d'un batch (1 assistant avec 2 calls, 1 seule réponse
-    /// persistée, 1 tool_call `in_progress`), `recover_session` insère UNE
-    /// réponse synthétique pour l'appel resté sans réponse (texte terminal
-    /// « crash »), et un second passage ne duplique rien (idempotence).
+    /// C2: after a batch crash (1 assistant with 2 calls, 1 persisted
+    /// response, 1 tool_call `in_progress`), `recover_session` inserts ONE
+    /// synthetic response for the call left without a response (terminal
+    /// text "crash"), and a second pass duplicates nothing (idempotence).
     #[tokio::test]
     async fn recover_repairs_missing_tool_response_and_is_idempotent() {
         let path = temp_path();
@@ -3657,8 +3632,8 @@ mod tests {
         store.create_session("s", "/tmp", "mock").await.unwrap();
         store.begin_turn("t1", "s").await.unwrap();
 
-        // État post-crash : assistant seq 1 avec 2 calls ; réponse pour c1
-        // (seq 2) ; c2 resté `in_progress` (crash avant clôture et append).
+        // Post-crash state: assistant seq 1 with 2 calls; response for c1
+        // (seq 2); c2 left `in_progress` (crash before close and append).
         let seq = store.next_seq("s").await.unwrap();
         store
             .append_message(
@@ -3704,8 +3679,8 @@ mod tests {
             "c2 clos `failed` par la reprise"
         );
 
-        // Exactement une réponse par call : la synthétique porte le texte
-        // terminal (pas le résultat de c1), après l'assistant.
+        // Exactly one response per call: the synthetic one carries the
+        // terminal text (not the result of c1), after the assistant.
         let msgs = store.load_messages("s").await.unwrap();
         let tools: Vec<&StoredMessage> = msgs.iter().filter(|m| m.role == "tool").collect();
         assert_eq!(tools.len(), 2, "une réponse tool par appel : {tools:?}");
@@ -3721,7 +3696,7 @@ mod tests {
         );
         assert!(synth.seq > 2, "la synthétique suit l'assistant (seq {seq})");
 
-        // Idempotence : un second recover ne duplique rien.
+        // Idempotence: a second recover duplicates nothing.
         store.recover_session("s", "B", 1_000_001).await.unwrap();
         let msgs = store.load_messages("s").await.unwrap();
         assert_eq!(
@@ -3732,9 +3707,9 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// C2 : crash APRÈS la clôture du tool-call (`completed` + résultat
-    /// persisté) mais AVANT l'append du message — la réponse synthétique
-    /// porte le RÉSULTAT validé, pas le texte « interrompu ».
+    /// C2: crash AFTER the tool call close (`completed` + result
+    /// persisted) but BEFORE the message append — the synthetic response
+    /// carries the VALIDATED RESULT, not the "interrupted" text.
     #[tokio::test]
     async fn recover_prefers_persisted_completed_result() {
         let path = temp_path();
@@ -3755,8 +3730,8 @@ mod tests {
             )
             .await
             .unwrap();
-        // L'outil a terminé (résultat persisté) mais le crash a eu lieu avant
-        // l'append du message tool.
+        // The tool finished (result persisted) but the crash happened before
+        // the tool message append.
         store
             .record_tool_call("c1", "s", "t1", 1, "read", "in_progress", "{}", "none")
             .await
@@ -3784,8 +3759,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// C2 : assistant sans `calls` (texte simple), assistant avec `calls: []`
-    /// et historique déjà complet → `recover_session` n'insère RIEN.
+    /// C2: assistant without `calls` (plain text), assistant with `calls: []`
+    /// and history already complete → `recover_session` inserts NOTHING.
     #[tokio::test]
     async fn recover_leaves_complete_history_untouched() {
         let path = temp_path();
@@ -3793,7 +3768,7 @@ mod tests {
         store.create_session("s", "/tmp", "mock").await.unwrap();
         store.begin_turn("t1", "s").await.unwrap();
 
-        // Assistant en texte simple (pas d'encodage, pas de calls).
+        // Assistant in plain text (no encoding, no calls).
         let seq = store.next_seq("s").await.unwrap();
         store
             .append_message(
@@ -3807,7 +3782,7 @@ mod tests {
             )
             .await
             .unwrap();
-        // Assistant avec calls[], tous répondus.
+        // Assistant with calls[], all answered.
         let seq = store.next_seq("s").await.unwrap();
         store
             .append_message(
@@ -3847,15 +3822,15 @@ mod tests {
     }
 
     // ------------------------------------------------------------------------
-    // ACP-3 : `repair_history` — la réparation d'historique (C2) accessible
-    // HORS reprise (panic d'un tour ACP), mêmes garanties, périmètre réduit.
+    // ACP-3: `repair_history` — history repair (C2) accessible
+    // OUTSIDE resume (panic of an ACP turn), same guarantees, reduced scope.
     // ------------------------------------------------------------------------
 
-    /// ACP-3 : état post-panic (assistant avec 2 calls, 1 réponse persistée,
-    /// 1 tool_call `in_progress`) — `repair_history` insère UNE réponse
-    /// synthétique pour l'appel resté sans réponse (texte terminal), ne
-    /// touche pas aux tool-calls ouverts (périmètre : historique seul) et un
-    /// second passage ne duplique rien (idempotence).
+    /// ACP-3: post-panic state (assistant with 2 calls, 1 persisted
+    /// response, 1 tool_call `in_progress`) — `repair_history` inserts ONE
+    /// synthetic response for the call left without a response (terminal
+    /// text), does not touch open tool calls (scope: history only) and a
+    /// second pass duplicates nothing (idempotence).
     #[tokio::test]
     async fn repair_history_fixes_missing_tool_response_and_is_idempotent() {
         let path = temp_path();
@@ -3902,9 +3877,9 @@ mod tests {
             .await
             .unwrap();
 
-        // Périmètre réduit : contrairement à `recover_session`, la
-        // réparation ne ferme PAS les tool-calls ouverts (le processus est
-        // vivant, propriétaire de la session) et ne clôt pas le tour.
+        // Reduced scope: unlike `recover_session`, the
+        // repair does NOT close open tool calls (the process is
+        // alive, owner of the session) and does not close the turn.
         let repaired = store.repair_history("s").await.unwrap();
         assert_eq!(repaired, 1, "une seule réponse manquante");
         assert_eq!(
@@ -3932,7 +3907,7 @@ mod tests {
             "exécution interrompue (crash) ; effet externe incertain"
         );
 
-        // Idempotence : un second passage ne duplique rien.
+        // Idempotence: a second pass duplicates nothing.
         let repaired = store.repair_history("s").await.unwrap();
         assert_eq!(repaired, 0, "idempotence");
         let msgs = store.load_messages("s").await.unwrap();
@@ -3944,8 +3919,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// ACP-3 : le résultat déjà validé d'un tool-call `completed` (persisté
-    /// mais sans message tool) prime — jamais remplacé par le texte terminal.
+    /// ACP-3: the already validated result of a `completed` tool call (persisted
+    /// but without tool message) wins — never replaced by the terminal text.
     #[tokio::test]
     async fn repair_history_preserves_completed_result() {
         let path = temp_path();
@@ -3989,8 +3964,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// ACP-3 : historique déjà complet — `repair_history` n'insère RIEN
-    /// (aucune modification, aucune écriture inutile).
+    /// ACP-3: history already complete — `repair_history` inserts NOTHING
+    /// (no modification, no useless write).
     #[tokio::test]
     async fn repair_history_leaves_complete_history_untouched() {
         let path = temp_path();
@@ -4038,18 +4013,18 @@ mod tests {
     }
 
     // ------------------------------------------------------------------------
-    // C6 : heartbeat des leases (horloge injectée, zéro timing sub-100 ms).
+    // C6: lease heartbeat (injected clock, zero sub-100 ms timing).
     //
-    // Méthode : une horloge virtuelle (`VClock`) lue par le heartbeat à
-    // chaque tick — le test avance le temps quand il veut, la position des
-    // ticks réels (tous ≥ 100 ms) importe peu. Toute attente est une boucle
-    // de polling à deadline large (5 s ≈ 50 ticks), jamais un sleep calé :
-    // les assertions portent sur des bornes hautes, pas des égalités de
-    // timing.
+    // Method: a virtual clock (`VClock`) read by the heartbeat at
+    // each tick — the test advances time when it wants, the position of the
+    // real ticks (all ≥ 100 ms) matters little. Every wait is a polling
+    // loop with a wide deadline (5 s ≈ 50 ticks), never a tuned
+    // sleep: assertions carry on high bounds, not timing
+    // equalities.
     // ------------------------------------------------------------------------
 
-    /// Horloge virtuelle partagée (ms) : le heartbeat lit `now` à chaque tick
-    /// via la closure injectée ; le test pilote la valeur.
+    /// Shared virtual clock (ms): the heartbeat reads `now` at every tick
+    /// via the injected closure; the test drives the value.
     struct VClock(Arc<AtomicI64>);
 
     impl VClock {
@@ -4071,8 +4046,8 @@ mod tests {
         }
     }
 
-    /// Attend (polling de 20 ms, deadline `timeout` ≫ intervalle du
-    /// heartbeat) que `cond` devienne vrai ; `false` = deadline dépassée.
+    /// Waits (20 ms polling, `timeout` deadline ≫ heartbeat
+    /// interval) until `cond` becomes true; `false` = deadline exceeded.
     async fn wait_for<F>(timeout: Duration, mut cond: impl FnMut() -> F) -> bool
     where
         F: std::future::Future<Output = bool>,
@@ -4089,9 +4064,9 @@ mod tests {
         }
     }
 
-    /// Lecture (voie publique `query`, SELECT en lecture seule) de la row de
-    /// lease d'une session : `Some((owner, expires_at))`, `None` si absente.
-    /// Identifiants de session constants dans les tests — interpolation sûre.
+    /// Read (public `query` path, read-only SELECT) of the lease
+    /// row of a session: `Some((owner, expires_at))`, `None` if absent.
+    /// Session identifiers are constants in the tests — safe interpolation.
     async fn lease_row(store: &Store, sid: &str) -> Option<(String, i64)> {
         let v = store
             .query(&format!(
@@ -4106,9 +4081,9 @@ mod tests {
         ))
     }
 
-    /// C6-1 : le heartbeat d'un lease vivant repousse `expires_at` à chaque
-    /// tick — le lease survit bien au-delà de son TTL initial (plusieurs
-    /// ticks) et `lease_live` reste vrai.
+    /// C6-1: the heartbeat of a live lease pushes `expires_at` back at
+    /// every tick — the lease survives well beyond its initial TTL (several
+    /// ticks) and `lease_live` stays true.
     #[tokio::test]
     async fn heartbeat_renews_live_lease() {
         let store = Store::open(temp_path()).await.unwrap();
@@ -4132,8 +4107,8 @@ mod tests {
         )
         .await;
 
-        // Tick avant l'échéance initiale (1_000_500) : `expires_at` est
-        // repoussé strictement au-delà — preuve du renouvellement.
+        // Tick before the initial deadline (1_000_500): `expires_at` is
+        // pushed strictly beyond — proof of the renewal.
         clock.set(1_000_400);
         let renewed = wait_for(Duration::from_secs(5), || async {
             lease_row(&store, "s")
@@ -4143,8 +4118,8 @@ mod tests {
         .await;
         assert!(renewed, "le heartbeat doit avoir repoussé expires_at");
 
-        // Le lease est vivant à un instant POSTÉRIEUR au TTL initial :
-        // seuls des renouvellements effectifs l'expliquent.
+        // The lease is alive at a moment POSTERIOR to the initial TTL:
+        // only effective renewals explain it.
         clock.set(1_000_800);
         assert!(
             store.lease_live("s", "A", clock.get()).await.unwrap(),
@@ -4153,9 +4128,9 @@ mod tests {
         hb.abort();
     }
 
-    /// C6-2 : sans heartbeat, le lease expire — `lease_live` faux au-delà du
-    /// TTL et le steal par un autre owner réussit (déterministe : aucun tick
-    /// en jeu).
+    /// C6-2: without a heartbeat, the lease expires — `lease_live` false
+    /// beyond the TTL and the steal by another owner succeeds (deterministic:
+    /// no tick involved).
     #[tokio::test]
     async fn lease_expires_and_is_stealable_without_heartbeat() {
         let store = Store::open(temp_path()).await.unwrap();
@@ -4165,8 +4140,8 @@ mod tests {
             LeaseAcquisition::Acquired
         );
 
-        // Aucun heartbeat : au-delà de 2× le TTL (marge large), le lease est
-        // mort pour tous.
+        // No heartbeat: beyond 2× the TTL (wide margin), the lease is
+        // dead for everyone.
         let late = 1_001_000;
         assert!(!store.lease_live("s", "A", late).await.unwrap());
         assert_eq!(
@@ -4176,8 +4151,8 @@ mod tests {
         );
     }
 
-    /// C6-3 : plusieurs sessions indépendantes du même owner — un tick du
-    /// heartbeat renouvelle TOUTES les sessions listées par `collect`.
+    /// C6-3: several independent sessions of the same owner — a tick of
+    /// the heartbeat renews ALL the sessions listed by `collect`.
     #[tokio::test]
     async fn heartbeat_renews_all_sessions_of_owner() {
         let store = Store::open(temp_path()).await.unwrap();
@@ -4200,8 +4175,8 @@ mod tests {
         )
         .await;
 
-        // Tick avant l'échéance initiale (1_000_500) : les trois leases sont
-        // repoussés strictement au-delà.
+        // Tick before the initial deadline (1_000_500): the three leases
+        // are pushed strictly beyond.
         clock.set(1_000_400);
         let all_renewed = wait_for(Duration::from_secs(5), || async {
             for sid in ["s1", "s2", "s3"] {
@@ -4217,7 +4192,7 @@ mod tests {
         .await;
         assert!(all_renewed, "les 3 leases doivent être renouvelées");
 
-        // Tous vivants à un instant postérieur au TTL initial.
+        // All alive at a moment posterior to the initial TTL.
         clock.set(1_000_800);
         for sid in ["s1", "s2", "s3"] {
             assert!(
@@ -4228,9 +4203,9 @@ mod tests {
         hb.abort();
     }
 
-    /// C6-4 : anti-cascade — le lease de S1 volé par B (échec de renew
-    /// PERMANENT : la clause `owner = 'A'` ne matche plus) n'empêche pas le
-    /// renouvellement de S2, saine, sur plusieurs ticks successifs.
+    /// C6-4: anti-cascade — S1's lease stolen by B (PERMANENT
+    /// renewal failure: the `owner = 'A'` clause no longer matches) does not prevent
+    /// the renewal of S2, which is healthy, over several consecutive ticks.
     #[tokio::test]
     async fn heartbeat_failure_on_one_session_does_not_stop_others() {
         let store = Store::open(temp_path()).await.unwrap();
@@ -4242,16 +4217,16 @@ mod tests {
             );
         }
 
-        // Sans heartbeat, l'horloge saute au-delà des deux TTL (marge > 2×) :
-        // B vole S1 ; S2 reste à A (personne ne la prend).
+        // Without a heartbeat, the clock jumps beyond both TTLs (margin > 2×):
+        // B steals S1; S2 stays with A (nobody takes it).
         let late = 1_002_000;
         assert_eq!(
             store.acquire_lease("s1", "B", 500, late).await.unwrap(),
             LeaseAcquisition::Acquired
         );
 
-        // Le heartbeat de A liste les DEUX sessions : S1 échouera à chaque
-        // tick (owner = B), S2 doit continuer d'être renouvelée.
+        // A's heartbeat lists BOTH sessions: S1 will fail on every
+        // tick (owner = B), S2 must keep being renewed.
         let sids = vec!["s1".to_owned(), "s2".to_owned()];
         let clock = VClock::at(late);
         let hb = lease_heartbeat(
@@ -4264,8 +4239,8 @@ mod tests {
         )
         .await;
 
-        // S2 est renouvelée : premier tick avec now ≥ 1_002_400 → expires
-        // ≥ 1_002_900, strictement au-delà du lease initial (1_000_500).
+        // S2 is renewed: first tick with now ≥ 1_002_400 → expires
+        // ≥ 1_002_900, strictly beyond the initial lease (1_000_500).
         clock.set(1_002_400);
         let s2_first_tick = wait_for(Duration::from_secs(5), || async {
             lease_row(&store, "s2")
@@ -4278,9 +4253,9 @@ mod tests {
             "S2 doit être renouvelée malgré l'échec de S1"
         );
 
-        // Renouvellement SOUTENU : l'horloge avance, un nouveau tick (now
-        // ≥ 1_002_700) repousse expires ≥ 1_003_200 — au moins deux ticks
-        // sont donc passés avec S1 en échec permanent.
+        // SUSTAINED renewal: the clock advances, a new tick (now
+        // ≥ 1_002_700) pushes expires back to ≥ 1_003_200 — so at least two ticks
+        // have passed with S1 in permanent failure.
         clock.set(1_002_700);
         let s2_sustained = wait_for(Duration::from_secs(5), || async {
             lease_row(&store, "s2")
@@ -4290,9 +4265,9 @@ mod tests {
         .await;
         assert!(s2_sustained, "S2 doit continuer d'être renouvelée");
 
-        // S1 n'a PAS été touchée : la row reste à B avec son expires_at
-        // d'origine (l'UPDATE de A ne peut pas matcher — invariant hors
-        // timing, valable quel que soit le nombre de ticks écoulés).
+        // S1 has NOT been touched: the row stays with B and its
+        // original expires_at (A's UPDATE cannot match — a timing-independent
+        // invariant, valid whatever the number of ticks elapsed).
         let (owner, exp) = lease_row(&store, "s1")
             .await
             .expect("le lease volé de S1 existe");
@@ -4302,10 +4277,10 @@ mod tests {
         hb.abort();
     }
 
-    /// C6-5 : décision « log-once » — le log ne survient qu'au 2ᵉ tick
-    /// consécutif en échec ; un tick propre réarme le compteur et un nouvel
-    /// échec isolé ne re-logue pas (fonction pure `heartbeat_should_log`,
-    /// plus fiable qu'un abonné tracing).
+    /// C6-5: "log-once" decision — the log happens only on the 2nd
+    /// consecutive failed tick; a clean tick resets the counter and a new
+    /// isolated failure does not log again (pure function `heartbeat_should_log`,
+    /// more reliable than a tracing subscriber).
     #[test]
     fn heartbeat_should_log_only_second_consecutive_failure() {
         assert!(!heartbeat_should_log(0), "pas de tick, pas de log");
@@ -4313,8 +4288,8 @@ mod tests {
         assert!(heartbeat_should_log(2), "2ᵉ échec consécutif : log");
         assert!(!heartbeat_should_log(3), "pas de spam au-delà du 2ᵉ");
 
-        // Séquence complète échec, échec, tick propre, échec, échec : deux
-        // épisodes distincts, log aux positions 2 et 5 uniquement.
+        // Complete sequence failure, failure, clean tick, failure, failure: two
+        // distinct episodes, log at positions 2 and 5 only.
         let mut consec = 0u32;
         let mut logged = Vec::new();
         for (i, ok) in [false, false, true, false, false].into_iter().enumerate() {
@@ -4334,9 +4309,9 @@ mod tests {
         );
     }
 
-    /// C6-6 : plancher temporel — tout intervalle demandé sous 100 ms est
-    /// clampé (fonction pure extraite de la boucle, testée directement :
-    /// aucun timing réel à mesurer).
+    /// C6-6: time floor — any requested interval below 100 ms is
+    /// clamped (pure function extracted from the loop, tested directly:
+    /// no real timing to measure).
     #[test]
     fn heartbeat_interval_floor_is_100ms() {
         assert_eq!(heartbeat_interval_ms(0), 100);
@@ -4344,14 +4319,14 @@ mod tests {
         assert_eq!(heartbeat_interval_ms(99), 100);
         assert_eq!(heartbeat_interval_ms(100), 100, "la borne exacte passe");
         assert_eq!(heartbeat_interval_ms(250), 250, "au-dessus : inchangé");
-        // L'intervalle de production (10 s, cf. LEASE_HEARTBEAT_MS) n'est pas
-        // clampé.
+        // The production interval (10 s, cf. LEASE_HEARTBEAT_MS) is not
+        // clamped.
         assert_eq!(heartbeat_interval_ms(10_000), 10_000);
     }
 
-    /// C6-7 : récupération après retour du store — le lease de A volé par B,
-    /// puis le lease de B expiré à son tour : A ré-acquiert (steal d'un
-    /// expiré) et son renew redevient effectif (plus d'échecs).
+    /// C6-7: recovery after the store comes back — A's lease stolen by B,
+    /// then B's lease in turn expired: A re-acquires (steal of an
+    /// expired one) and its renew becomes effective again (no more failures).
     #[tokio::test]
     async fn heartbeat_recovers_after_lease_stolen_then_reacquired() {
         let store = Store::open(temp_path()).await.unwrap();
@@ -4374,26 +4349,26 @@ mod tests {
         )
         .await;
 
-        // Le lease de A expire, B le vole (déterministe).
+        // A's lease expires, B steals it (deterministic).
         clock.set(1_001_000);
         assert_eq!(
             store.acquire_lease("s", "B", 300, 1_001_000).await.unwrap(),
             LeaseAcquisition::Acquired
         );
-        // L'échec de A est réel et stable : son renew ne matche plus.
+        // A's failure is real and stable: its renew no longer matches.
         clock.set(1_001_400);
         assert!(!store.renew_lease("s", "A", 300, clock.get()).await.unwrap());
 
-        // Le lease de B expire à son tour : A re-acquiert (owner différent,
-        // expiré → steal autorisé).
+        // B's lease in turn expires: A re-acquires (different owner,
+        // expired → steal allowed).
         clock.set(1_002_000);
         assert_eq!(
             store.acquire_lease("s", "A", 300, 1_002_000).await.unwrap(),
             LeaseAcquisition::Acquired
         );
 
-        // Le heartbeat retrouve un renew effectif : `expires_at` repousse
-        // strictement au-delà de 1_002_300 (posé par le re-acquire).
+        // The heartbeat finds an effective renew again: `expires_at` pushed
+        // strictly beyond 1_002_300 (set by the re-acquire).
         clock.set(1_002_100);
         let renewed = wait_for(Duration::from_secs(5), || async {
             lease_row(&store, "s")
@@ -4409,9 +4384,9 @@ mod tests {
         hb.abort();
     }
 
-    /// C6-8 : owner vivant jamais volé — tant que A renouvelle, chaque
-    /// tentative d'acquisition de B échoue (`HeldByOther`), y compris APRÈS
-    /// l'échéance initiale du lease (le renouvellement l'a repoussée).
+    /// C6-8: living owner never stolen — as long as A renews, each
+    /// acquisition attempt by B fails (`HeldByOther`), including AFTER
+    /// the initial deadline of the lease (the renewal has pushed it back).
     #[tokio::test]
     async fn heartbeat_renewal_prevents_steal_by_other() {
         let store = Store::open(temp_path()).await.unwrap();
@@ -4434,8 +4409,8 @@ mod tests {
         )
         .await;
 
-        // Pendant la validité du lease initial : refusé, sans même attendre
-        // un tick (déterministe).
+        // During the validity of the initial lease: refused, without even waiting
+        // for a tick (deterministic).
         for t in [1_000_100, 1_000_200, 1_000_300] {
             assert_eq!(
                 store.acquire_lease("s", "B", 500, t).await.unwrap(),
@@ -4444,9 +4419,9 @@ mod tests {
             );
         }
 
-        // Le heartbeat a repoussé l'échéance : B réessaie alors À UN INSTANT
-        // POSTÉRIEUR à l'échéance initiale (1_000_500) — toujours refusé,
-        // car le premier renouvellement (now ≥ 1_000_400) a posé
+        // The heartbeat has pushed the deadline back: B then retries AT A MOMENT
+        // POSTERIOR to the initial deadline (1_000_500) — still refused,
+        // because the first renewal (now ≥ 1_000_400) has set
         // expires ≥ 1_000_900.
         clock.set(1_000_400);
         let renewed = wait_for(Duration::from_secs(5), || async {
@@ -4464,8 +4439,8 @@ mod tests {
         hb.abort();
     }
 
-    /// C6-9 : simultanéité — deux heartbeats concurrents sur des sessions
-    /// distinctes (même owner, même horloge) se renouvellent sans se gêner.
+    /// C6-9: concurrency — two concurrent heartbeats on
+    /// distinct sessions (same owner, same clock) renew without interfering.
     #[tokio::test]
     async fn heartbeat_concurrent_tasks_on_distinct_sessions() {
         let store = Store::open(temp_path()).await.unwrap();
@@ -4520,13 +4495,13 @@ mod tests {
     }
 
     // ------------------------------------------------------------------------
-    // C14 : matrice crash recovery (états fabriqués via les API publiques du
-    // store, comme les tests recovery existants ; les statuts terminaux
-    // `completed`/`failed`/`denied`/`cancelled` ne sont jamais réécrits).
+    // C14: crash recovery matrix (states fabricated via the store's
+    // public APIs, like the existing recovery tests; the terminal statuses
+    // `completed`/`failed`/`denied`/`cancelled` are never rewritten).
     // ------------------------------------------------------------------------
 
-    /// Instantané d'état d'une session pour les comparaisons d'idempotence
-    /// (C14-5/9) : messages, tool-calls, tours ouverts, stop_reason par tour.
+    /// State snapshot of a session for idempotence
+    /// comparisons (C14-5/9): messages, tool calls, open turns, stop_reason per turn.
     async fn session_snapshot(
         store: &Store,
         sid: &str,
@@ -4549,9 +4524,9 @@ mod tests {
         )
     }
 
-    /// C14-1 : crash pendant la génération modèle — tour ouvert, AUCUN
-    /// message assistant ni tool-call : la reprise ferme le tour en
-    /// `cancelled` sans rien toucher d'autre, le message user est préservé.
+    /// C14-1: crash during model generation — turn open, NO
+    /// assistant message nor tool call: the resume closes the turn as
+    /// `cancelled` without touching anything else, the user message is preserved.
     #[tokio::test]
     async fn recover_crash_during_model_generation() {
         let store = Store::open(temp_path()).await.unwrap();
@@ -4591,18 +4566,18 @@ mod tests {
             "aucun tool-call n'a existé : rien n'est fabriqué"
         );
 
-        // Le message user est intact, aucune insertion parasite.
+        // The user message is intact, no spurious insertion.
         let msgs = store.load_messages("s").await.unwrap();
         assert_eq!(msgs.len(), 1, "historique inchangé : {msgs:?}");
         assert_eq!(msgs[0].role, "user");
         assert_eq!(msgs[0].content, "la question");
     }
 
-    /// C14-2 : crash AVANT la persistance du batch tool_calls — l'assistant
-    /// porte N = 2 calls, zéro row tool_calls, zéro message tool : la reprise
-    /// ferme le tour et répare l'historique avec UNE réponse synthétique par
-    /// call (texte terminal « effet incertain »). La cohérence provider-safe
-    /// de la projection est vérifiée côté nexum-core (codec).
+    /// C14-2: crash BEFORE the tool_calls batch persistence — the assistant
+    /// carries N = 2 calls, zero tool_calls rows, zero tool message: the resume
+    /// closes the turn and repairs the history with ONE synthetic response per
+    /// call (terminal text "uncertain effect"). The provider-safe
+    /// coherence of the projection is verified on the nexum-core side (codec).
     #[tokio::test]
     async fn recover_crash_before_tool_batch_persisted() {
         let store = Store::open(temp_path()).await.unwrap();
@@ -4621,7 +4596,7 @@ mod tests {
             )
             .await
             .unwrap();
-        // Aucune row tool_calls, aucun message tool : crash avant le batch.
+        // No tool_calls rows, no tool message: crash before the batch.
 
         let report = store.recover_session("s", "B", 1_000_000).await.unwrap();
         assert_eq!(
@@ -4637,8 +4612,8 @@ mod tests {
             Some("cancelled")
         );
 
-        // L'historique compte exactement une réponse par call, au texte
-        // terminal « effet incertain », toutes après l'assistant.
+        // The history counts exactly one response per call, with the
+        // terminal text "uncertain effect", all after the assistant.
         let msgs = store.load_messages("s").await.unwrap();
         let tools: Vec<&StoredMessage> = msgs.iter().filter(|m| m.role == "tool").collect();
         assert_eq!(tools.len(), 2, "une réponse par call : {tools:?}");
@@ -4654,10 +4629,10 @@ mod tests {
         assert!(tools[0].seq < tools[1].seq, "seq croissants");
     }
 
-    /// C14-3 : crash en MILIEU de batch — c1 `completed` avec résultat
-    /// validé, c2 `in_progress`, aucun message tool : le résultat de c1 est
-    /// préservé tel quel (perte zéro), c2 est clos `failed` (« état
-    /// incertain » côté shell), et l'historique offre 2 réponses.
+    /// C14-3: crash MID batch — c1 `completed` with a
+    /// validated result, c2 `in_progress`, no tool message: c1's result is
+    /// preserved as-is (zero loss), c2 is closed `failed` ("state
+    /// uncertain" on the shell side), and the history provides 2 responses.
     #[tokio::test]
     async fn recover_mid_batch_completed_result_is_kept() {
         let store = Store::open(temp_path()).await.unwrap();
@@ -4676,8 +4651,8 @@ mod tests {
             )
             .await
             .unwrap();
-        // c1 a fini (résultat persisté), c2 est resté ouvert ; aucun message
-        // tool : crash avant la fin du batch.
+        // c1 finished (result persisted), c2 stayed open; no tool
+        // message: crash before the end of the batch.
         store
             .record_tool_call("c1", "s", "t1", 1, "execute", "in_progress", "{}", "shell")
             .await
@@ -4694,8 +4669,8 @@ mod tests {
         let report = store.recover_session("s", "B", 1_000_000).await.unwrap();
         assert_eq!(report.tool_calls_failed, 1, "c2 seul est clos");
 
-        // Rows : c1 INTACT (statut terminal jamais réécrit), c2 `failed` avec
-        // le texte shell « état incertain ».
+        // Rows: c1 INTACT (terminal status never rewritten), c2 `failed` with
+        // the shell text "state uncertain".
         let calls = store.load_tool_calls("s").await.unwrap();
         let c1 = calls.iter().find(|c| c.id == "c1").unwrap();
         let c2 = calls.iter().find(|c| c.id == "c2").unwrap();
@@ -4707,8 +4682,8 @@ mod tests {
             Some("état incertain (lancé, résultat inconnu)")
         );
 
-        // Historique : 2 réponses — le résultat validé de c1 prime, c2 porte
-        // le texte terminal.
+        // History: 2 responses — c1's validated result wins, c2 carries
+        // the terminal text.
         let msgs = store.load_messages("s").await.unwrap();
         let tools: Vec<&StoredMessage> = msgs.iter().filter(|m| m.role == "tool").collect();
         assert_eq!(tools.len(), 2, "une réponse par call : {tools:?}");
@@ -4723,9 +4698,9 @@ mod tests {
         );
     }
 
-    /// C14-4 : crash après la fin d'un outil (réponse c1 déjà persistée) mais
-    /// avant la fin du batch — la réponse synthétique de c2 s'insère en `seq`
-    /// strictement croissant APRÈS l'existant, sans réordonner l'historique.
+    /// C14-4: crash after the end of a tool (c1's response already persisted) but
+    /// before the end of the batch — c2's synthetic response is inserted in `seq`
+    /// strictly increasing AFTER the existing one, without reordering the history.
     #[tokio::test]
     async fn recover_appends_synthetic_in_seq_order() {
         let store = Store::open(temp_path()).await.unwrap();
@@ -4769,8 +4744,8 @@ mod tests {
 
         store.recover_session("s", "B", 1_000_000).await.unwrap();
 
-        // Les seq de messages restent strictement croissants et la réponse
-        // synthétique de c2 arrive APRÈS la réponse existante de c1.
+        // Message seqs stay strictly increasing and c2's
+        // synthetic response arrives AFTER c1's existing response.
         let seqs = store.message_seqs("s").await.unwrap();
         assert!(
             seqs.windows(2).all(|w| w[0] < w[1]),
@@ -4792,10 +4767,10 @@ mod tests {
         assert_eq!(v["tool_call_id"], "c2");
     }
 
-    /// C14-5 : recovery exécuté deux fois (session puis orphans) — les
-    /// statuts `completed` ne sont JAMAIS réécrits et l'état complet
-    /// (messages, tool-calls, tours) est identique après chaque passe
-    /// supplémentaire : idempotence intégrale, messages compris.
+    /// C14-5: recovery executed twice (session then orphans) — the
+    /// `completed` statuses are NEVER rewritten and the complete state
+    /// (messages, tool calls, turns) is identical after each additional
+    /// pass: full idempotence, messages included.
     #[tokio::test]
     async fn recover_repeated_passes_never_rewrite_completed() {
         let store = Store::open(temp_path()).await.unwrap();
@@ -4827,11 +4802,11 @@ mod tests {
             .await
             .unwrap();
 
-        // Passe 1 : répare (c2 → failed, réponse synthétique pour c2).
+        // Pass 1: repair (c2 → failed, synthetic response for c2).
         store.recover_session("s", "B", 1_000_000).await.unwrap();
         let snap1 = session_snapshot(&store, "s", &["t1"]).await;
 
-        // Passe 2 puis 3 : strictement rien ne change.
+        // Pass 2 then 3: strictly nothing changes.
         store.recover_session("s", "B", 1_000_001).await.unwrap();
         assert_eq!(
             session_snapshot(&store, "s", &["t1"]).await,
@@ -4850,21 +4825,21 @@ mod tests {
             "le recover_orphans ne réécrit rien"
         );
 
-        // Le résultat terminé reste identique mot pour mot.
+        // The finished result remains identical word for word.
         let calls = store.load_tool_calls("s").await.unwrap();
         let c1 = calls.iter().find(|c| c.id == "c1").unwrap();
         assert_eq!(c1.status, "completed");
         assert_eq!(c1.result.as_deref(), Some("RÉSULTAT C1 VALIDÉ"));
     }
 
-    /// C14-6 : reprise après fermeture inattendue — deux tours dans la
-    /// session (un clos proprement, un ouvert) : la reprise ne touche QU'AU
-    /// tour ouvert, le tour clos garde son stop_reason d'origine.
+    /// C14-6: resume after unexpected close — two turns in the
+    /// session (one properly closed, one open): the resume touches ONLY
+    /// the open turn, the closed turn keeps its original stop_reason.
     #[tokio::test]
     async fn recover_only_touches_the_open_turn() {
         let store = Store::open(temp_path()).await.unwrap();
         store.create_session("s", "/tmp", "mock").await.unwrap();
-        // Tour 1 : clos proprement.
+        // Turn 1: properly closed.
         store.begin_turn("t1", "s").await.unwrap();
         let seq = store.next_seq("s").await.unwrap();
         store
@@ -4880,7 +4855,7 @@ mod tests {
             .await
             .unwrap();
         store.end_turn("t1", "end_turn").await.unwrap();
-        // Tour 2 : resté ouvert par le crash.
+        // Turn 2: left open by the crash.
         store.begin_turn("t2", "s").await.unwrap();
         store
             .record_tool_call("tc1", "s", "t2", 1, "execute", "in_progress", "{}", "shell")
@@ -4898,13 +4873,13 @@ mod tests {
             "seul le tour ouvert est compté"
         );
 
-        // Tour clos : stop_reason d'origine intact.
+        // Closed turn: original stop_reason intact.
         assert_eq!(
             store.turn_stop_reason("t1").await.unwrap().as_deref(),
             Some("end_turn"),
             "le tour clos proprement n'est pas retouché"
         );
-        // Tour ouvert : fermé `cancelled`, tool clos `failed`.
+        // Open turn: closed `cancelled`, tool closed `failed`.
         assert_eq!(
             store.turn_stop_reason("t2").await.unwrap().as_deref(),
             Some("cancelled")
@@ -4913,18 +4888,18 @@ mod tests {
         let calls = store.load_tool_calls("s").await.unwrap();
         let tc1 = calls.iter().find(|c| c.id == "tc1").unwrap();
         assert_eq!(tc1.status, "failed");
-        // L'historique du tour clos est intact.
+        // The closed turn's history is intact.
         let msgs = store.load_messages("s").await.unwrap();
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].content, "première question");
     }
 
-    /// C14-7 : double écrivain après expiration et reprise de lease — B
-    /// reprend la session (tour → `cancelled`, tool → `failed`) puis le
-    /// zombie A tente `finish_tool_call` et `end_turn` : erreurs TYPÉES
-    /// (`ToolCallAlreadyClosed` / `TurnAlreadyClosed`, pas d'erreur SQL) et
-    /// aucune écriture tardive n'écrase les statuts posés par la reprise
-    /// (statuts terminaux immuables).
+    /// C14-7: double writer after expiration and lease resume — B
+    /// resumes the session (turn → `cancelled`, tool → `failed`) then
+    /// zombie A attempts `finish_tool_call` and `end_turn`: TYPED errors
+    /// (`ToolCallAlreadyClosed` / `TurnAlreadyClosed`, no SQL error) and
+    /// no late write overwrites the statuses set by the resume
+    /// (terminal statuses immutable).
     #[tokio::test]
     async fn recover_zombie_writer_hits_terminal_errors() {
         let store = Store::open(temp_path()).await.unwrap();
@@ -4947,7 +4922,7 @@ mod tests {
             .record_tool_call("tc1", "s", "t1", 1, "execute", "in_progress", "{}", "shell")
             .await
             .unwrap();
-        // Le lease de A a expiré (posé 2 s avant `now`, TTL 1 s).
+        // A's lease has expired (set 2 s before `now`, TTL 1 s).
         assert_eq!(
             store
                 .acquire_lease("s", "A", 1_000, 1_000_000 - 2_000)
@@ -4956,7 +4931,7 @@ mod tests {
             LeaseAcquisition::Acquired
         );
 
-        // B reprend (le lease expiré est volé dans la transaction).
+        // B resumes (the expired lease is stolen in the transaction).
         let report = store.recover_session("s", "B", 1_000_000).await.unwrap();
         assert_eq!(
             report,
@@ -4967,7 +4942,7 @@ mod tests {
             }
         );
 
-        // Le zombie A écrit tardivement : refus typé des deux fois.
+        // Zombie A writes late: typed refusal both times.
         let err = store
             .finish_tool_call("tc1", "completed", Some("écriture tardive"))
             .await
@@ -4982,7 +4957,7 @@ mod tests {
             "erreur : {err:?}"
         );
 
-        // Les statuts posés par la reprise sont intacts (jamais écrasés).
+        // The statuses set by the resume are intact (never overwritten).
         let calls = store.load_tool_calls("s").await.unwrap();
         let tc1 = calls.iter().find(|c| c.id == "tc1").unwrap();
         assert_eq!(tc1.status, "failed");
@@ -4998,18 +4973,18 @@ mod tests {
         assert!(store.lease_live("s", "B", 1_000_000).await.unwrap());
     }
 
-    /// C14-8 : écriture tardive par l'ancien owner (MESSAGES) — après la
-    /// reprise de B, le zombie A append un message tool : `append_message`
-    /// alloue un `seq` neuf (la contrainte UNIQUE(session_id, seq) n'est pas
-    /// heurtée), la réponse synthétique de reprise reste en place et les
-    /// statuts terminaux sont intacts.
+    /// C14-8: late write by the former owner (MESSAGES) — after
+    /// B's resume, zombie A appends a tool message: `append_message`
+    /// allocates a fresh `seq` (the UNIQUE(session_id, seq) constraint is not
+    /// hit), the resume synthetic response stays in place and the
+    /// terminal statuses are intact.
     ///
-    /// Limite DOCUMENTÉE (le lease n'est pas une authentification) : l'écriture
-    /// tardive est POSSIBLE — elle s'ajoute en fin d'historique, jamais
-    /// destructive : elle ne réécrit ni ne supprime rien, et la projection
-    /// reste structurellement cohérente (chaque réponse porte un
-    /// `tool_call_id` correct ; le doublon sémantique de réponse pour c1 est
-    /// la limite assumée, vérifiée aussi côté codec nexum-core).
+    /// DOCUMENTED limit (a lease is not an authentication): the late
+    /// write is POSSIBLE — it appends at the end of the history, never
+    /// destructive: it rewrites nothing and removes nothing, and the projection
+    /// stays structurally coherent (every response carries a
+    /// correct `tool_call_id`; the semantic duplication of the response for c1
+    /// is the accepted limit, also verified on the nexum-core codec side).
     #[tokio::test]
     async fn recover_late_message_appends_without_destroying_recovery() {
         let store = Store::open(temp_path()).await.unwrap();
@@ -5046,12 +5021,12 @@ mod tests {
             .await
             .unwrap();
 
-        // B reprend : c1 → failed, réponse synthétique insérée pour c1.
+        // B resumes: c1 → failed, synthetic response inserted for c1.
         store.recover_session("s", "B", 1_000_000).await.unwrap();
         let after_recovery = store.load_messages("s").await.unwrap();
 
-        // Écriture tardive du zombie A : ajouté avec un `seq` neuf alloué
-        // par `next_seq` — ni erreur SQL, ni écrasement.
+        // Zombie A's late write: added with a fresh `seq` allocated
+        // by `next_seq` — no SQL error, no overwrite.
         let seq = store.next_seq("s").await.unwrap();
         store
             .append_message(
@@ -5066,8 +5041,8 @@ mod tests {
             .await
             .unwrap();
 
-        // La reprise n'a pas été détruite : les rows d'avant l'écriture
-        // tardive sont toutes encore là, à leur place.
+        // The resume was not destroyed: the rows from before the
+        // late write are all still there, in their place.
         let msgs = store.load_messages("s").await.unwrap();
         assert_eq!(
             &msgs[..after_recovery.len()],
@@ -5079,11 +5054,11 @@ mod tests {
         assert_eq!(v["tool_call_id"], "c1");
         assert_eq!(v["text"], "écriture tardive A");
 
-        // Seq strictement croissants (projection ordonnée préservée).
+        // Strictly increasing seqs (ordered projection preserved).
         let seqs = store.message_seqs("s").await.unwrap();
         assert!(seqs.windows(2).all(|w| w[0] < w[1]), "seq : {seqs:?}");
 
-        // Statuts terminaux intacts.
+        // Terminal statuses intact.
         let calls = store.load_tool_calls("s").await.unwrap();
         let c1 = calls.iter().find(|c| c.id == "c1").unwrap();
         assert_eq!(c1.status, "failed");
@@ -5097,13 +5072,13 @@ mod tests {
         );
     }
 
-    /// C14-9 : reprise répétée — `recover_orphans` et `recover_session`
-    /// alternés sur 4 passes : après la 2ᵉ, l'état complet des deux sessions
-    /// est stable (aucune passe ne change plus rien).
+    /// C14-9: repeated resume — `recover_orphans` and `recover_session`
+    /// alternated over 4 passes: after the 2nd, the complete state of both
+    /// sessions is stable (no pass changes anything anymore).
     #[tokio::test]
     async fn recover_alternating_passes_reach_stable_state() {
         let store = Store::open(temp_path()).await.unwrap();
-        // S1 : crash en milieu de batch (c1 complété, c2 ouvert).
+        // S1: mid-batch crash (c1 completed, c2 open).
         store.create_session("s1", "/tmp", "mock").await.unwrap();
         store.begin_turn("t1", "s1").await.unwrap();
         let seq = store.next_seq("s1").await.unwrap();
@@ -5131,7 +5106,7 @@ mod tests {
             .record_tool_call("c2", "s1", "t1", 2, "execute", "in_progress", "{}", "shell")
             .await
             .unwrap();
-        // S2 : crash pendant la génération modèle.
+        // S2: crash during model generation.
         store.create_session("s2", "/tmp", "mock").await.unwrap();
         store.begin_turn("t2", "s2").await.unwrap();
         let seq = store.next_seq("s2").await.unwrap();
@@ -5148,7 +5123,7 @@ mod tests {
             .await
             .unwrap();
 
-        // Passe 1 (orphans) : les deux sessions sont réparées.
+        // Pass 1 (orphans): both sessions are repaired.
         let report = store.recover_orphans("B", 1_000_000).await.unwrap();
         assert_eq!(
             report,
@@ -5159,7 +5134,7 @@ mod tests {
             }
         );
 
-        // Passe 2 (session) : plus rien à faire.
+        // Pass 2 (session): nothing left to do.
         let r = store.recover_session("s1", "B", 1_000_001).await.unwrap();
         assert_eq!(
             r,
@@ -5181,13 +5156,13 @@ mod tests {
         let snap1 = session_snapshot(&store, "s1", &["t1"]).await;
         let snap2 = session_snapshot(&store, "s2", &["t2"]).await;
 
-        // Passe 3 (orphans) : plus aucun candidat, état inchangé.
+        // Pass 3 (orphans): no more candidates, state unchanged.
         let report = store.recover_orphans("B", 1_000_002).await.unwrap();
         assert_eq!(report, OrphanRecovery::default());
         assert_eq!(session_snapshot(&store, "s1", &["t1"]).await, snap1);
         assert_eq!(session_snapshot(&store, "s2", &["t2"]).await, snap2);
 
-        // Passe 4 (session) : idem, état inchangé.
+        // Pass 4 (session): same, state unchanged.
         store.recover_session("s1", "B", 1_000_003).await.unwrap();
         store.recover_session("s2", "B", 1_000_003).await.unwrap();
         assert_eq!(session_snapshot(&store, "s1", &["t1"]).await, snap1);

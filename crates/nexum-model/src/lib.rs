@@ -1,11 +1,12 @@
-//! `ModelProvider` : trait de complétion + backends (spec §7.2, backlog NX-020→023).
+//! `ModelProvider`: completion trait + backends (spec §7.2, backlog
+//! NX-020→023).
 //!
-//! Le moteur de tour (`nexum-core`) ne dépend que de ce trait ; les backends
-//! sont interchangeables. Le backend `mock` est scripté et déterministe
+//! The turn engine (`nexum-core`) depends only on this trait; the backends
+//! are interchangeable. The `mock` backend is scripted and deterministic
 //! (tests, evals, TCK).
 //!
-//! Règle 6 : aucune donnée sensible (clé API, corps de réponse) ne figure
-//! dans un message d'erreur.
+//! Rule 6: no sensitive data (API key, response body) appears in an error
+//! message.
 
 pub mod mock;
 pub mod model_info;
@@ -18,48 +19,49 @@ use std::pin::Pin;
 
 pub use model_info::ModelInfo;
 
-/// Rôle d'un message de la conversation.
+/// Role of a conversation message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageRole {
-    /// Message système (personnalité, contraintes).
+    /// System message (personality, constraints).
     System,
-    /// Message de l'utilisateur.
+    /// User message.
     User,
-    /// Message de l'assistant.
+    /// Assistant message.
     Assistant,
-    /// Résultat d'un outil (répond à `tool_call_id`).
+    /// Tool result (answers to `tool_call_id`).
     Tool,
 }
 
-/// Appel d'outil demandé par l'assistant.
+/// Tool call requested by the assistant.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelToolCall {
-    /// Identifiant stable attribué par le provider (NX-010).
+    /// Stable identifier assigned by the provider (NX-010).
     pub id: String,
-    /// Nom de l'outil invoqué.
+    /// Name of the invoked tool.
     pub name: String,
-    /// Arguments JSON de l'appel.
+    /// Arguments JSON of the call.
     pub arguments: serde_json::Value,
 }
 
-/// Message de la conversation.
+/// Conversation message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChatMessage {
-    /// Rôle de l'émetteur.
+    /// Sender role.
     pub role: MessageRole,
-    /// Contenu texte (vide pour un message assistant portant seulement des appels d'outils).
+    /// Text content (empty for an assistant message carrying only tool
+    /// calls).
     pub content: String,
-    /// Appels d'outils demandés (messages assistant uniquement).
+    /// Requested tool calls (assistant messages only).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ModelToolCall>,
-    /// Identifiant de l'appel d'outils auquel répond ce message (messages outil).
+    /// Identifier of the tool call this message answers (tool messages).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
 }
 
 impl ChatMessage {
-    /// Construit un message texte simple.
+    /// Builds a simple text message.
     #[must_use]
     pub fn text(role: MessageRole, content: impl Into<String>) -> Self {
         Self {
@@ -70,7 +72,7 @@ impl ChatMessage {
         }
     }
 
-    /// Construit un message assistant avec appels d'outils.
+    /// Builds an assistant message with tool calls.
     #[must_use]
     pub fn assistant_with_calls(content: impl Into<String>, calls: Vec<ModelToolCall>) -> Self {
         Self {
@@ -81,7 +83,7 @@ impl ChatMessage {
         }
     }
 
-    /// Construit le résultat d'un outil.
+    /// Builds the result of a tool.
     #[must_use]
     pub fn tool(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
         Self {
@@ -93,32 +95,34 @@ impl ChatMessage {
     }
 }
 
-/// Spécification d'outil exposée au modèle (schéma JSON d'entrées).
+/// Tool specification exposed to the model (input JSON schema).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolSpec {
-    /// Nom de l'outil (identique au registre).
+    /// Tool name (identical to the registry).
     pub name: String,
-    /// Description lisible par le modèle.
+    /// Description readable by the model.
     pub description: String,
-    /// Schéma JSON des paramètres.
+    /// JSON schema of the parameters.
     pub input_schema: serde_json::Value,
 }
 
-/// Demande de complétion.
+/// Completion request.
 #[derive(Debug, Clone)]
 pub struct ModelRequest<'a> {
-    /// Historique de la conversation (système en premier).
+    /// Conversation history (system first).
     pub messages: &'a [ChatMessage],
-    /// Outils disponibles (vide si aucun).
+    /// Available tools (empty if none).
     pub tools: &'a [ToolSpec],
-    /// Sortie maximale demandée (borne par [`ModelInfo::max_output_tokens`]).
+    /// Requested maximum output (bounded by
+    /// [`ModelInfo::max_output_tokens`]).
     pub max_output_tokens: u32,
-    /// Arrêt du tour en cours (le flux émet alors [`ModelError::Aborted`]).
+    /// Stop of the current turn (the stream then emits
+    /// [`ModelError::Aborted`]).
     pub cancel: tokio_util::sync::CancellationToken,
 }
 
 impl<'a> ModelRequest<'a> {
-    /// Construit une demande sans annulation (tests).
+    /// Builds a request without cancellation (tests).
     #[must_use]
     pub fn new(messages: &'a [ChatMessage], tools: &'a [ToolSpec], max_output_tokens: u32) -> Self {
         Self {
@@ -130,41 +134,41 @@ impl<'a> ModelRequest<'a> {
     }
 }
 
-/// Comptage de tokens d'une complétion.
+/// Token count of a completion.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
-    /// Tokens d'entrée consommés.
+    /// Consumed input tokens.
     pub input_tokens: u32,
-    /// Tokens de sortie produits.
+    /// Produced output tokens.
     pub output_tokens: u32,
 }
 
 impl Usage {
-    /// Total des deux compteurs.
+    /// Total of the two counters.
     #[must_use]
     pub fn total(&self) -> u32 {
         self.input_tokens.saturating_add(self.output_tokens)
     }
 }
 
-/// Raison de fin d'une complétion (spécifiée par le provider).
+/// End reason of a completion (specified by the provider).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FinishReason {
-    /// Fin normale (texte seul).
+    /// Normal end (text only).
     #[default]
     Stop,
-    /// Le modèle a demandé des appels d'outils.
+    /// The model requested tool calls.
     ToolCalls,
-    /// Plafond de sortie atteint (troncature) — `max_tokens` côté API.
+    /// Output ceiling reached (truncation) — `max_tokens` on the API side.
     MaxTokens,
-    /// Filtre de contenu.
+    /// Content filter.
     ContentFilter,
-    /// Autre (non modélisée).
+    /// Other (not modeled).
     Other,
 }
 
 impl FinishReason {
-    /// Mapping depuis la chaîne `finish_reason` des APIs OpenAI-compatibles.
+    /// Mapping from the `finish_reason` string of OpenAI-compatible APIs.
     #[must_use]
     pub fn from_api(s: &str) -> Self {
         match s {
@@ -177,65 +181,65 @@ impl FinishReason {
     }
 }
 
-/// Événement produit par le flux d'une complétion.
+/// Event produced by the stream of a completion.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ModelEvent {
-    /// Fragment de texte streamé (dans l'ordre de production).
+    /// Streamed text fragment (in production order).
     TextDelta(String),
-    /// Fin de la réponse : contenu complet + appels d'outils + usage.
+    /// End of the response: full content + tool calls + usage.
     Final {
-        /// Texte complet de la réponse (concaténation des deltas).
+        /// Full text of the response (concatenation of the deltas).
         content: String,
-        /// Appels d'outils demandés (vide si la réponse est texte seul).
+        /// Requested tool calls (empty if the response is text only).
         tool_calls: Vec<ModelToolCall>,
-        /// Comptage de tokens.
+        /// Token count.
         usage: Usage,
-        /// Raison de fin (notamment [`FinishReason::MaxTokens`] → le résumé
-        /// en NOOP, spec §7.3).
+        /// End reason (in particular [`FinishReason::MaxTokens`] → the
+        /// NOOP summary, spec §7.3).
         finish_reason: FinishReason,
     },
 }
 
-/// Flux d'événements d'une complétion.
+/// Stream of completion events.
 pub type ModelStream = Pin<Box<dyn Stream<Item = Result<ModelEvent, ModelError>> + Send>>;
 
-/// Erreur d'un backend de modèle.
+/// Error of a model backend.
 #[derive(Debug, thiserror::Error)]
 pub enum ModelError {
-    /// Échec HTTP du provider (statut ; le corps de réponse n'est jamais repris).
+    /// Provider HTTP failure (status; the response body is never echoed).
     #[error("provider HTTP : statut {status} sur {path}")]
     Http {
-        /// Statut HTTP renvoyé.
+        /// Returned HTTP status.
         status: u16,
-        /// Chemin de la ressource (jamais l'URL complète, jamais de jeton).
+        /// Resource path (never the full URL, never a token).
         path: String,
     },
-    /// Échec de connexion au provider.
+    /// Failure to connect to the provider.
     #[error("provider : connexion impossible ({0})")]
     Connect(String),
-    /// Réponse du provider illisible.
+    /// Provider response unreadable.
     #[error("provider : réponse illisible ({0})")]
     Decode(String),
-    /// La complétion a été annulée (annulation du tour).
+    /// The completion was cancelled (turn cancellation).
     #[error("complétion annulée")]
     Aborted,
-    /// Le script du mock est épuisé.
+    /// The mock script is exhausted.
     #[error("mock : script épuisé (plus d'étapes de script)")]
     ScriptExhausted,
 }
 
-/// Fournisseur de complétion (spec §7.2).
+/// Completion provider (spec §7.2).
 ///
-/// Une implémentation est stateless du point de vue de la conversation :
-/// tout l'historique est porté par [`ModelRequest`].
+/// An implementation is stateless from the conversation point of view:
+/// the whole history is carried by [`ModelRequest`].
 pub trait ModelProvider: Send + Sync {
-    /// Métadonnées du modèle servi (fenêtre, sortie maximale).
+    /// Metadata of the served model (window, maximum output).
     fn model_info(&self) -> ModelInfo;
 
-    /// Lance une complétion ; renvoie le flux à consommer.
+    /// Starts a completion; returns the stream to consume.
     ///
-    /// Future boxée (object-safe) : le moteur tient un `dyn ModelProvider`.
-    /// La future produite est `Send` (consommée dans des tâches tokio).
+    /// Boxed future (object-safe): the engine holds a `dyn ModelProvider`.
+    /// The produced future is `Send` (consumed in tokio tasks).
     fn complete<'a>(
         &'a self,
         request: ModelRequest<'a>,
