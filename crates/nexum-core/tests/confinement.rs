@@ -56,7 +56,7 @@ fn create_junction(link: &Path, target: &Path) -> std::io::Result<()> {
         .map_err(|e| std::io::Error::other(format!("mklink injoignable : {e}")))?;
     if !output.status.success() {
         return Err(std::io::Error::other(format!(
-            "mklink /J a échoué ({}) : {}",
+            "mklink /J failed ({}): {}",
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
         )));
@@ -65,7 +65,7 @@ fn create_junction(link: &Path, target: &Path) -> std::io::Result<()> {
     // link) — a success reported by cmd is not enough.
     if link.symlink_metadata().is_err() {
         return Err(std::io::Error::other(format!(
-            "mklink /J rapporte un succès mais {link:?} n'existe pas"
+            "mklink /J reports success but {link:?} does not exist"
         )));
     }
     Ok(())
@@ -85,14 +85,14 @@ fn require_dir_link(link: &Path, target: &Path) -> bool {
     {
         if std::env::var("NEXUM_SKIP_JUNCTION_TESTS").as_deref() == Ok("1") {
             eprintln!(
-                "SKIP jonction demandée via NEXUM_SKIP_JUNCTION_TESTS=1 : {link:?} → {target:?}"
+                "SKIP junction requested via NEXUM_SKIP_JUNCTION_TESTS=1: {link:?} → {target:?}"
             );
             return false;
         }
         if let Err(e) = create_junction(link, target) {
             panic!(
-                "environnement incapable de créer une jonction {link:?} → {target:?} : {e} — \
-                 scénario non évaluable (échappatoire documentée : NEXUM_SKIP_JUNCTION_TESTS=1)"
+                "environment cannot create a junction {link:?} → {target:?}: {e} — \
+                 scenario not evaluable (documented escape hatch: NEXUM_SKIP_JUNCTION_TESTS=1)"
             );
         }
         true
@@ -101,14 +101,14 @@ fn require_dir_link(link: &Path, target: &Path) -> bool {
     {
         if std::env::var("NEXUM_SKIP_JUNCTION_TESTS").as_deref() == Ok("1") {
             eprintln!(
-                "SKIP symlink demandé via NEXUM_SKIP_JUNCTION_TESTS=1 : {link:?} → {target:?}"
+                "SKIP symlink requested via NEXUM_SKIP_JUNCTION_TESTS=1: {link:?} → {target:?}"
             );
             return false;
         }
         if let Err(e) = std::os::unix::fs::symlink(target, link) {
             panic!(
-                "environnement incapable de créer un symlink {link:?} → {target:?} : {e} — \
-                 scénario non évaluable (échappatoire documentée : NEXUM_SKIP_JUNCTION_TESTS=1)"
+                "environment cannot create a symlink {link:?} → {target:?}: {e} — \
+                 scenario not evaluable (documented escape hatch: NEXUM_SKIP_JUNCTION_TESTS=1)"
             );
         }
         true
@@ -134,7 +134,7 @@ async fn run_big_output_turn(ws: &Path, session: &str, db: &Path) -> Vec<ToolCal
             ),
             ("fs".to_owned(), json!({"op": "read", "path": "big.txt"})),
         ]),
-        ScriptStep::Text("fin du tour".to_owned()),
+        ScriptStep::Text("end of turn".to_owned()),
     ]));
     let registry = Arc::new(Registry::new().register(nexum_core::FsTool::tool()));
     let engine = TurnEngine::new(
@@ -152,7 +152,7 @@ async fn run_big_output_turn(ws: &Path, session: &str, db: &Path) -> Vec<ToolCal
         model: "mock".into(),
         cwd: ws.to_path_buf(),
         budgets: Budgets::default(),
-        user_message: Some("produis une grosse sortie".into()),
+        user_message: Some("produce a large output".into()),
         compact_pct: 0.85,
         completion: None,
         lease_owner: None,
@@ -161,8 +161,8 @@ async fn run_big_output_turn(ws: &Path, session: &str, db: &Path) -> Vec<ToolCal
     let cancel = CancellationToken::new();
     let reason = tokio::time::timeout(Duration::from_secs(60), engine.run_turn(&cfg, &cancel, tx))
         .await
-        .expect("le tour doit se terminer")
-        .expect("le tour doit réussir");
+        .expect("the turn must finish")
+        .expect("the turn must succeed");
     assert_eq!(reason, StopReason::EndTurn);
     // Drain to free the sender (turn end reached).
     while rx.recv().await.is_some() {}
@@ -175,7 +175,7 @@ fn read_call<'a>(calls: &'a [ToolCallRow]) -> &'a ToolCallRow {
     calls
         .iter()
         .find(|c| c.args.contains("\"read\""))
-        .expect("appel fs read présent dans la trace")
+        .expect("fs read call present in the trace")
 }
 
 /// Acceptance criterion: `.nexum` as a junction/symlink to the outside →
@@ -206,18 +206,18 @@ async fn artifacts_cannot_escape_workspace_via_nexum_link() {
     // version (artifact refused by the confinement: the canonicalized path
     // leaves the workspace via the link).
     assert!(
-        result.contains("sortie tronquée"),
-        "sortie attendue tronquée : {result:?}"
+        result.contains("output truncated"),
+        "expected truncated output: {result:?}"
     );
     assert!(
-        !result.contains("version complète"),
-        "artefact écrit malgré le lien vers l'extérieur : {result:?}"
+        !result.contains("full version"),
+        "artifact written despite the link outside: {result:?}"
     );
 
     // Nothing leaked out of the workspace via the link.
     assert!(
         !outside.join("artifacts").exists(),
-        "dossier artefacts créé hors workspace via le lien"
+        "artifacts directory created outside workspace via the link"
     );
     assert!(!outside.join("leak.txt").exists(), "fuite hors workspace");
 
@@ -239,8 +239,8 @@ async fn artifacts_written_under_nexum_without_link() {
     let result = read.result.clone().unwrap_or_default();
 
     assert!(
-        result.contains("version complète"),
-        "artefact attendu, marqueur sans version complète : {result:?}"
+        result.contains("full version"),
+        "expected artifact, marker without full version: {result:?}"
     );
     // The artifact file properly exists under `.nexum/artifacts/<session>/`.
     let artifact = ws
@@ -248,11 +248,7 @@ async fn artifacts_written_under_nexum_without_link() {
         .join("artifacts")
         .join("s-ctrl")
         .join(format!("fs-{}.txt", read.id));
-    assert!(
-        artifact.exists(),
-        "artefact absent : {}",
-        artifact.display()
-    );
+    assert!(artifact.exists(), "artifact absent: {}", artifact.display());
 
     let _ = std::fs::remove_dir_all(&base);
 }

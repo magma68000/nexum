@@ -82,7 +82,7 @@ impl OpenAiProvider {
             .or_else(|_| std::env::var("OPENAI_API_KEY"))
             .map_err(|_| {
                 ModelError::Connect(
-                    "aucune clé API (NEXUM_OPENAI_API_KEY ou OPENAI_API_KEY) dans l'environnement"
+                    "no API key (NEXUM_OPENAI_API_KEY or OPENAI_API_KEY) in the environment"
                         .to_owned(),
                 )
             })?;
@@ -112,7 +112,7 @@ impl OpenAiProvider {
                         MessageRole::System => "system",
                         MessageRole::User => "user",
                         MessageRole::Assistant => "assistant",
-                        MessageRole::Tool => "outil (cas géré ci-dessus)",
+                        MessageRole::Tool => "tool (handled above)",
                     },
                     "content": m.content,
                 }),
@@ -312,7 +312,7 @@ impl Stream for SseStream {
                 }
                 Poll::Ready(Some(Err(_))) => {
                     return Poll::Ready(Some(Err(ModelError::Decode(
-                        "flux interrompu par le provider".to_owned(),
+                        "stream interrupted by the provider".to_owned(),
                     ))));
                 }
             }
@@ -373,7 +373,7 @@ impl ModelProvider for OpenAiProvider {
                 .await
                 .map_err(|e| {
                     if e.is_connect() {
-                        ModelError::Connect("serveur injoignable".to_owned())
+                        ModelError::Connect("server unreachable".to_owned())
                     } else {
                         ModelError::Connect(e.to_string())
                     }
@@ -425,18 +425,18 @@ mod tests {
         let mut events = Vec::new();
         events.extend(feed(
             &mut parser,
-            "data: {\"choices\":[{\"delta\":{\"content\":\"Bon\"}}]}\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n",
         ));
         events.extend(feed(
             &mut parser,
-            "data: {\"choices\":[{\"delta\":{\"content\":\"jour\"}}]}\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n",
         ));
         events.extend(feed(
             &mut parser,
             "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}\n",
         ));
         assert_eq!(events.len(), 3);
-        assert!(matches!(events[0], Ok(ModelEvent::TextDelta(ref t)) if t == "Bon"));
+        assert!(matches!(events[0], Ok(ModelEvent::TextDelta(ref t)) if t == "Hel"));
         match &events[2] {
             Ok(ModelEvent::Final {
                 content,
@@ -444,13 +444,13 @@ mod tests {
                 usage,
                 finish_reason,
             }) => {
-                assert_eq!(content, "Bonjour");
+                assert_eq!(content, "Hello");
                 assert!(tool_calls.is_empty());
                 assert_eq!(usage.input_tokens, 3);
                 assert_eq!(usage.output_tokens, 2);
                 assert_eq!(*finish_reason, FinishReason::Stop);
             }
-            other => panic!("attendu Final, obtenu {other:?}"),
+            other => panic!("expected Final, got {other:?}"),
         }
     }
 
@@ -463,7 +463,7 @@ mod tests {
         let mut events = Vec::new();
         events.extend(feed(
             &mut parser,
-            "data: {\"choices\":[{\"delta\":{\"content\":\"résumé trop long\"}}]}\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"summary too long\"}}]}\n",
         ));
         events.extend(feed(
             &mut parser,
@@ -477,13 +477,13 @@ mod tests {
             ModelEvent::Final { finish_reason, .. } => {
                 assert_eq!(finish_reason, FinishReason::MaxTokens)
             }
-            other => panic!("attendu Final, obtenu {other:?}"),
+            other => panic!("expected Final, got {other:?}"),
         }
         // And the parser did capture the delta before the truncation.
         assert!(
             events
                 .iter()
-                .any(|e| matches!(e, Ok(ModelEvent::TextDelta(t)) if t == "résumé trop long"))
+                .any(|e| matches!(e, Ok(ModelEvent::TextDelta(t)) if t == "summary too long"))
         );
     }
 
@@ -500,7 +500,7 @@ mod tests {
             FinishReason::from_api("content_filter"),
             FinishReason::ContentFilter
         );
-        assert_eq!(FinishReason::from_api("inconnu"), FinishReason::Other);
+        assert_eq!(FinishReason::from_api("unknown"), FinishReason::Other);
     }
 
     #[test]
@@ -532,7 +532,7 @@ mod tests {
                 assert_eq!(tool_calls[0].name, "shell");
                 assert_eq!(tool_calls[0].arguments, json!({"command": "dir"}));
             }
-            other => panic!("attendu Final, obtenu {other:?}"),
+            other => panic!("expected Final, got {other:?}"),
         }
     }
 
@@ -557,7 +557,7 @@ mod tests {
             "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":18,\"completion_tokens\":4}}\n",
         ));
         events.extend(feed(&mut parser, "data: [DONE]\n"));
-        match events.last().expect("un événement final") {
+        match events.last().expect("a final event") {
             Ok(ModelEvent::Final {
                 content,
                 usage,
@@ -569,7 +569,7 @@ mod tests {
                 assert_eq!(usage.output_tokens, 4);
                 assert_eq!(*finish_reason, FinishReason::Stop);
             }
-            other => panic!("attendu Final, obtenu {other:?}"),
+            other => panic!("expected Final, got {other:?}"),
         }
     }
 
@@ -578,7 +578,7 @@ mod tests {
         // A SSE line cut in two chunks (without a newline in the middle)
         // must be reconstituted without loss.
         let mut parser = SseParser::new();
-        let line = "data: {\"choices\":[{\"delta\":{\"content\":\"moi\"}}]}";
+        let line = "data: {\"choices\":[{\"delta\":{\"content\":\"me\"}}]}";
         let mid = line.len() / 2;
         let mut events = feed(&mut parser, &line[..mid]);
         // No newline yet: no event, buffer kept.
@@ -588,7 +588,7 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert!(matches!(
             events[0],
-            Ok(ModelEvent::TextDelta(ref t)) if t == "moi"
+            Ok(ModelEvent::TextDelta(ref t)) if t == "me"
         ));
     }
 
@@ -610,22 +610,22 @@ mod tests {
         let mut deltas = 0usize;
         let done = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while let Some(item) = s.next().await {
-                match item.expect("pas d'erreur") {
+                match item.expect("no error") {
                     ModelEvent::TextDelta(_) => deltas += 1,
                     ModelEvent::Final { .. } => finals += 1,
                 }
             }
         })
         .await;
-        assert!(done.is_ok(), "le flux doit se terminer après l'EOF");
+        assert!(done.is_ok(), "the stream must terminate after EOF");
         assert_eq!(deltas, 1);
-        assert!((1..=2).contains(&finals), "Final émis {finals} fois");
+        assert!((1..=2).contains(&finals), "Final emitted {finals} times");
     }
 
     #[test]
     fn messages_map_to_openai_format() {
         let messages = vec![
-            ChatMessage::text(MessageRole::System, "tu es Nexum"),
+            ChatMessage::text(MessageRole::System, "you are Nexum"),
             ChatMessage::text(MessageRole::User, "hello"),
             ChatMessage::assistant_with_calls(
                 String::new(),
@@ -651,13 +651,13 @@ mod tests {
     fn debug_never_exposes_api_key() {
         let provider = OpenAiProvider::new(
             "https://api.example.com/v1",
-            "sk-testSYNTHETIQUEkey1234567890",
+            "sk-testSYNTHETICkey1234567890",
             "gpt-test",
         );
         let dbg = format!("{provider:?}");
         assert!(
-            !dbg.contains("sk-testSYNTHETIQUEkey1234567890"),
-            "clé exposée en Debug : {dbg}"
+            !dbg.contains("sk-testSYNTHETICkey1234567890"),
+            "key exposed in Debug: {dbg}"
         );
         assert!(dbg.contains("[redacted]"), "Debug : {dbg}");
         assert!(dbg.contains("base_url"), "Debug : {dbg}");

@@ -1,10 +1,10 @@
-﻿[package]
+[package]
 name = "nexum-eval"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Evals + assertions sur la trace (M2)"
+description = "Evals + trace assertions (M2)"
 
 [lints]
 workspace = true

@@ -1,9 +1,9 @@
-//! Prompt lint (NX-067) — anti-patterns in the harness prompts.
+//! Prompt lint (NX-067) - anti-patterns in the harness prompts.
 //!
 //! Detects three families (spec §11, rules 2/4):
-//! - **boosters**: IMPORTANT / MUST / CRITICAL / « tu dois »…
-//! - **rituals**: « step by step », « réfléchis avant », « double-check »…
-//! - **reason-aloud injunctions**: « explain your reasoning »…
+//! - **boosters**: IMPORTANT / MUST / CRITICAL / "you must".
+//! - **rituals**: "step by step", "think before", "double-check".
+//! - **reason-aloud injunctions**: "explain your reasoning".
 //!
 //! The CI gate (`run`) only scans the **string literals** of the production
 //! code (not identifiers, not comments, not test code): a `must_not` field
@@ -16,8 +16,8 @@ use std::process::ExitCode;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Category {
     Booster,
-    Rituel,
-    Raisonnement,
+    Ritual,
+    Reasoning,
 }
 
 impl Category {
@@ -25,15 +25,15 @@ impl Category {
     pub fn label(self) -> &'static str {
         match self {
             Self::Booster => "booster",
-            Self::Rituel => "rituel",
-            Self::Raisonnement => "injonction à raisonner",
+            Self::Ritual => "ritual",
+            Self::Reasoning => "reasoning injunction",
         }
     }
 }
 
 /// Minimal length of a literal to be considered a **prompt**
 /// (the harness prompts are long templates; a label, a schema key or an
-/// option id — « must_not », « allow_always » — is not one).
+/// option id - "must_not", "allow_always" - is not one).
 const MIN_PROMPT_LEN: usize = 40;
 
 /// A detected anti-pattern.
@@ -58,11 +58,6 @@ const BOOSTERS: &[&str] = &[
     "highly",
     "definitely",
     "certainly",
-    "très important",
-    "très crucial",
-    "impératif",
-    "toujours",
-    "jamais",
 ];
 
 const RITUALS: &[&str] = &[
@@ -80,8 +75,6 @@ const RITUALS: &[&str] = &[
     "take a deep breath",
     "let's work through",
     "think about",
-    "pense pas à pas",
-    "réfléchis avant",
 ];
 
 const REASON_ALOUD: &[&str] = &[
@@ -94,8 +87,6 @@ const REASON_ALOUD: &[&str] = &[
     "reason through",
     "let's reason",
     "explain your thinking",
-    "montre ton raisonnement",
-    "explique ton raisonnement",
 ];
 
 /// Detects anti-patterns in a text (pure, testable).
@@ -108,8 +99,8 @@ pub fn find_antipatterns(text: &str) -> Vec<(Category, String)> {
     let mut out = Vec::new();
     for (category, patterns) in [
         (Category::Booster, BOOSTERS),
-        (Category::Rituel, RITUALS),
-        (Category::Raisonnement, REASON_ALOUD),
+        (Category::Ritual, RITUALS),
+        (Category::Reasoning, REASON_ALOUD),
     ] {
         for p in patterns {
             if contains(&lower, p) {
@@ -280,7 +271,7 @@ pub fn lint_file(path: &std::path::Path) -> Vec<AntiPattern> {
     out
 }
 
-/// Strips `#[cfg(test)] mod … { … }` blocks (brace matching).
+/// Strips `#[cfg(test)] mod .. { .. }` blocks (brace matching).
 fn strip_test_modules(source: &str) -> String {
     let lines: Vec<&str> = source.lines().collect();
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
@@ -288,7 +279,7 @@ fn strip_test_modules(source: &str) -> String {
     while i < lines.len() {
         let trimmed = lines[i].trim();
         if trimmed == "#[cfg(test)]" {
-            // Skip to the next `mod … {`, then match the braces.
+            // Skip to the next `mod .. {`, then match the braces.
             let mut j = i + 1;
             while j < lines.len() && lines[j].trim().is_empty() {
                 j += 1;
@@ -330,7 +321,7 @@ pub fn run() -> ExitCode {
     let crates = root.join("crates");
     let mut files = Vec::new();
     let Ok(rd) = std::fs::read_dir(&crates) else {
-        eprintln!("lint-prompt : impossible de lire {crates:?}");
+        eprintln!("lint-prompt: cannot read {crates:?}");
         return ExitCode::FAILURE;
     };
     for entry in rd.flatten() {
@@ -359,7 +350,7 @@ pub fn run() -> ExitCode {
         for h in &hits {
             total += 1;
             eprintln!(
-                "  {}:{} — {} : « {} »",
+                "  {}:{} - {}: \"{}\"",
                 rel.display(),
                 h.line,
                 h.category.label(),
@@ -368,10 +359,10 @@ pub fn run() -> ExitCode {
         }
     }
     if total == 0 {
-        println!("lint-prompt : 0 anti-pattern dans les prompts prod — VERT");
+        println!("lint-prompt: 0 anti-patterns in production prompts - GREEN");
         ExitCode::SUCCESS
     } else {
-        eprintln!("lint-prompt : {total} anti-pattern(s) dans les prompts prod — ROUGE");
+        eprintln!("lint-prompt: {total} anti-pattern(s) in production prompts - RED");
         ExitCode::FAILURE
     }
 }
@@ -394,7 +385,7 @@ mod tests {
         );
     }
 
-    /// « must » as a word boundary, not inside « must_not ».
+    /// "must" as a word boundary, not inside "must_not".
     #[test]
     fn must_word_boundary() {
         assert!(
@@ -402,7 +393,7 @@ mod tests {
                 .iter()
                 .any(|(_, p)| p == "must")
         );
-        // « mustache » must not match.
+        // "mustache" must not match.
         assert!(
             !find_antipatterns("a mustache")
                 .iter()
@@ -414,22 +405,22 @@ mod tests {
     #[test]
     fn detects_rituals() {
         let hits = find_antipatterns("Think step by step before you answer.");
-        assert!(hits.iter().any(|(c, _)| *c == Category::Rituel));
+        assert!(hits.iter().any(|(c, _)| *c == Category::Ritual));
     }
 
     /// Reason-aloud injunction detected.
     #[test]
     fn detects_reason_aloud() {
         let hits = find_antipatterns("Please explain your reasoning.");
-        assert!(hits.iter().any(|(c, _)| *c == Category::Raisonnement));
+        assert!(hits.iter().any(|(c, _)| *c == Category::Reasoning));
     }
 
     /// A neutral prompt (Nexum style) triggers nothing.
     #[test]
     fn neutral_prompt_is_clean() {
-        let prompt = "Tu vérifies la complétion d'une tâche à partir de la trace ci-dessous. \
-                      Réponds avec un objet JSON. Une condition sans appel d'outil décisif \
-                      n'est pas prouvée.";
+        let prompt = "You verify task completion from the trace below. \
+                      Respond with a JSON object. A condition without a decisive tool call \
+                      is not proven.";
         assert!(find_antipatterns(prompt).is_empty());
     }
 
@@ -437,9 +428,9 @@ mod tests {
     #[test]
     fn scanner_ignores_identifiers_and_comments() {
         let src = r#"
-            // commentaire IMPORTANT ignoré
+            // IMPORTANT comment ignored
             let must_not = 1;
-            let s = "un prompt propre";
+            let s = "a clean prompt";
         "#;
         let lits = extract_string_literals(src);
         // Only the real literal is extracted (not the comment, not must_not).
@@ -448,8 +439,8 @@ mod tests {
             .map(|(_, c)| c.as_str())
             .collect::<Vec<_>>()
             .join("|");
-        assert!(joined.contains("un prompt propre"));
-        assert!(!joined.to_lowercase().contains("commentaire"));
+        assert!(joined.contains("a clean prompt"));
+        assert!(!joined.to_lowercase().contains("comment"));
         // The identifier must_not is not an anti-pattern here (not a literal).
         let hits: Vec<_> = lits
             .iter()
@@ -482,7 +473,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lint-prompt-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let file = dir.join("sample.rs");
-        // « must_not » (short, schema key) → ignored; long template « IMPORTANT » → flagged.
+        // "must_not" (short, schema key) → ignored; long template "IMPORTANT" → flagged.
         std::fs::write(
             &file,
             "let k = \"must_not\";\nlet p = \"This template is IMPORTANT and quite long enough to be a prompt\";\n",
@@ -491,7 +482,7 @@ mod tests {
         let hits = lint_file(&file);
         assert!(
             !hits.iter().any(|h| h.pattern == "must"),
-            "a short key « must_not » is not a prompt"
+            "a short key \"must_not\" is not a prompt"
         );
         assert!(
             hits.iter()

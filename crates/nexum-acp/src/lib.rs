@@ -65,7 +65,7 @@ const PERMISSION_TIMEOUT: Duration = Duration::from_secs(30);
 const ELICIT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Name of the elicitation form property for "question → option".
-const ELICIT_PROPERTY: &str = "reponse";
+const ELICIT_PROPERTY: &str = "response";
 
 /// Nexum error codes (§7.5).
 pub mod codes {
@@ -121,7 +121,7 @@ fn sessions_lock(
     match sessions.lock() {
         Ok(guard) => guard,
         Err(poisoned) => {
-            tracing::warn!("verrou empoisonné, garde récupérée (sessions)");
+            tracing::warn!("poisoned lock, guard recovered (sessions)");
             poisoned.into_inner()
         }
     }
@@ -134,7 +134,7 @@ fn cancel_lock(
     match cancel.lock() {
         Ok(guard) => guard,
         Err(poisoned) => {
-            tracing::warn!("verrou empoisonné, garde récupérée (slot d'annulation)");
+            tracing::warn!("poisoned lock, guard recovered (cancel slot)");
             poisoned.into_inner()
         }
     }
@@ -278,7 +278,7 @@ struct SessionEntry {
 
 impl NexumState {
     fn unknown_session(&self, id: &str) -> Error {
-        Error::new(ErrorCode::RESOURCE_NOT_FOUND, "session inconnue")
+        Error::new(ErrorCode::RESOURCE_NOT_FOUND, "unknown session")
             .data(json!({ "sessionId": id }))
     }
 
@@ -346,12 +346,12 @@ impl NexumAgent {
         {
             Ok(r) => r,
             Err(e) => {
-                tracing::error!("reprise au démarrage : {e}");
+                tracing::error!("startup recovery: {e}");
                 OrphanRecovery::default()
             }
         };
         if report != OrphanRecovery::default() {
-            tracing::warn!("reprise au démarrage : {report:?}");
+            tracing::warn!("startup recovery: {report:?}");
         }
         let state = Arc::clone(&self.state);
         let collect_state = Arc::clone(&state);
@@ -370,7 +370,7 @@ impl NexumAgent {
             // The guard is released (end of `sweep_inactive`) before any
             // `await` (here: before the spawns).
             for id in &purged {
-                tracing::info!(session = %id, "sweep : session inactive purgée");
+                tracing::info!(session = %id, "sweep: inactive session purged");
                 // Owner-scoped release (`release_lease(id, owner)` NEVER
                 // touches another process's lease); spawn because the
                 // heartbeat closure is synchronous (it runs in the runtime).
@@ -493,7 +493,7 @@ impl NexumAgent {
                             _ => {
                                 return responder.respond_with_error(
                                     Error::internal_error()
-                                        .data("session : conflit de lease inattendu"),
+                                        .data("session: unexpected lease conflict"),
                                 );
                             }
                         }
@@ -554,7 +554,7 @@ impl NexumAgent {
                                 return responder.respond_with_error(
                                     Error::new(
                                         ErrorCode::new(codes::SESSION_HELD),
-                                        "session détenue par un autre processus actif",
+                                        "session held by another active process",
                                     )
                                     .data(json!({ "sessionId": session_id })),
                                 );
@@ -591,7 +591,7 @@ impl NexumAgent {
                             if report.turns_closed > 0 || report.tool_calls_failed > 0 {
                                 tracing::warn!(
                                     session = %session_id,
-                                    "reprise à chaud : {report:?}"
+                                    "hot recovery: {report:?}"
                                 );
                             }
                         }
@@ -605,10 +605,10 @@ impl NexumAgent {
                         if req.cwd.to_string_lossy() != cwd {
                             tracing::warn!(
                                 session = %session_id,
-                                fourni = %req.cwd.display(),
-                                stocké = %cwd,
-                                "session/load : le cwd fourni diffère du cwd stocké \
-                                 (le store fait foi)"
+                                provided = %req.cwd.display(),
+                                stored = %cwd,
+                                "session/load: provided cwd differs from stored cwd \
+                                 (the store is authoritative)"
                             );
                         }
                         sessions_lock(&state.sessions).insert(
@@ -754,7 +754,7 @@ impl NexumAgent {
                                     return responder.respond_with_error(
                                         Error::new(
                                             ErrorCode::new(codes::SESSION_BUSY),
-                                            "un tour est déjà en cours sur cette session",
+                                            "a turn is already running on this session",
                                         )
                                         .data(json!({ "sessionId": session_id })),
                                     );
@@ -883,16 +883,16 @@ impl NexumAgent {
                                             // not an internal error.
                                             Ok(Err(EngineError::LeaseLost)) => Err(Error::new(
                                                 ErrorCode::new(codes::SESSION_HELD),
-                                                "session perdue : détenu par un autre processus",
+                                                "session lost: held by another process",
                                             )
                                             .data(json!({ "sessionId": session_id.clone() }))),
                                             Ok(Err(e)) => {
                                                 tracing::warn!(
                                                     session = %session_id,
-                                                    "tour en erreur : {e}"
+                                                    "turn error: {e}"
                                                 );
                                                 Err(Error::internal_error()
-                                                    .data("erreur interne du moteur"))
+                                                    .data("internal engine error"))
                                             }
                                             Err(payload) => {
                                                 // Payload logged in
@@ -904,7 +904,7 @@ impl NexumAgent {
                                                 tracing::error!(
                                                     session = %session_id,
                                                     turn = %turn_id,
-                                                    "panic pendant le tour : {payload:?}"
+                                                    "panic during turn: {payload:?}"
                                                 );
                                                 // Best-effort: close the turn
                                                 // in the store (`error`) —
@@ -920,7 +920,7 @@ impl NexumAgent {
                                                 {
                                                     tracing::warn!(
                                                         turn = %turn_id,
-                                                        "panic : end_turn en store a échoué : {e}"
+                                                        "panic: store end_turn failed: {e}"
                                                     );
                                                 }
                                                 // ACP-3: history repair
@@ -951,13 +951,13 @@ impl NexumAgent {
                                                     Ok(repaired) => tracing::info!(
                                                         session = %session_id,
                                                         repaired,
-                                                        "panic : réponses tool \
-                                                         manquantes insérées"
+                                                        "panic: tool responses \
+                                                         missing responses inserted"
                                                     ),
                                                     Err(e) => tracing::warn!(
                                                         session = %session_id,
-                                                        "panic : réparation de \
-                                                         l'historique a échoué : {e}"
+                                                        "panic: history repair \
+                                                         failed: {e}"
                                                     ),
                                                 }
                                                 Err(Error::internal_error().data(json!({
@@ -1067,9 +1067,9 @@ fn prompt_response_for(reason: CoreStop) -> Result<PromptResponse, Error> {
         CoreStop::Cancelled => Ok(PromptResponse::new(StopReason::Cancelled)),
         CoreStop::Budget => Err(Error::new(
             ErrorCode::new(codes::BUDGET_EXHAUSTED),
-            "budget épuisé (tours, tokens ou durée)",
+            "budget exhausted (turns, tokens or duration)",
         )),
-        CoreStop::Error => Err(Error::internal_error().data("erreur interne du moteur")),
+        CoreStop::Error => Err(Error::internal_error().data("internal engine error")),
     }
 }
 
@@ -1255,19 +1255,19 @@ impl PermissionAsk for AcpAsk {
         let compound = scope == "shell" && is_compound_shell(target);
         let mut options = vec![PermissionOption::new(
             "allow_once",
-            "Autoriser une fois",
+            "Allow once",
             PermissionOptionKind::AllowOnce,
         )];
         if !compound && !target.is_empty() && !contains_secret(target) {
             options.push(PermissionOption::new(
                 "allow_always",
-                format!("Autoriser systématiquement — portée : préfixe « {target} »"),
+                format!("Always allow — scope: prefix \"{target}\""),
                 PermissionOptionKind::AllowAlways,
             ));
         }
         options.push(PermissionOption::new(
             "reject_once",
-            "Refuser",
+            "Reject",
             PermissionOptionKind::RejectOnce,
         ));
         let tool_call = ToolCallUpdate::new(
@@ -1355,7 +1355,7 @@ impl Elicit for AcpElicit {
         Box::pin(async move {
             let scope = ElicitationSessionScope::new(SessionId::new(session_id));
             let prop = StringPropertySchema::new()
-                .title("Votre réponse")
+                .title("Your answer")
                 .enum_values(options);
             let schema = ElicitationSchema::new().title(question.clone()).property(
                 ELICIT_PROPERTY,
@@ -1398,7 +1398,7 @@ mod elicitation_tests {
     #[test]
     fn accept_returns_chosen_value() {
         let resp = resp_accept(ElicitationContentValue::String("option-b".to_owned()));
-        assert_eq!(interpret_elicitation(&resp, "défaut"), "option-b");
+        assert_eq!(interpret_elicitation(&resp, "default"), "option-b");
     }
 
     /// Decline / cancel → explicit default.
@@ -1406,8 +1406,8 @@ mod elicitation_tests {
     fn decline_and_cancel_return_default() {
         let decline = CreateElicitationResponse::new(ElicitationAction::Decline);
         let cancel = CreateElicitationResponse::new(ElicitationAction::Cancel);
-        assert_eq!(interpret_elicitation(&decline, "défaut"), "défaut");
-        assert_eq!(interpret_elicitation(&cancel, "défaut"), "défaut");
+        assert_eq!(interpret_elicitation(&decline, "default"), "default");
+        assert_eq!(interpret_elicitation(&cancel, "default"), "default");
     }
 
     /// Acceptance without content (or content lacking the property) → default.
@@ -1416,7 +1416,7 @@ mod elicitation_tests {
         let empty = CreateElicitationResponse::new(ElicitationAction::Accept(
             ElicitationAcceptAction::new(),
         ));
-        assert_eq!(interpret_elicitation(&empty, "défaut"), "défaut");
+        assert_eq!(interpret_elicitation(&empty, "default"), "default");
     }
 }
 
@@ -1530,14 +1530,14 @@ mod lifecycle_tests {
         );
         let token = CancellationToken::new();
         let PoseSlot::Posed(cwd, slot) = pose_cancel_slot(&sessions, "s1", &token) else {
-            panic!("la pose doit réussir sur une session connue et libre");
+            panic!("pose must succeed on a known, free session");
         };
         assert_eq!(cwd, PathBuf::from("."));
         // The posed slot is indeed that of the shared entry.
         assert_eq!(cancel_lock(&slot).as_ref(), Some(&token));
         // The sweep does not purge a session that just accepted a prompt.
         let purged = sweep_inactive(&sessions, Instant::now(), SESSION_IDLE_TIMEOUT);
-        assert!(purged.is_empty(), "session active purgée : {purged:?}");
+        assert!(purged.is_empty(), "active session purged: {purged:?}");
         assert!(sessions_lock(&sessions).contains_key("s1"));
     }
 
@@ -1572,7 +1572,7 @@ mod lifecycle_tests {
             entry(SESSION_IDLE_TIMEOUT + Duration::from_secs(3600), true),
         );
         let purged = sweep_inactive(&sessions, Instant::now(), SESSION_IDLE_TIMEOUT);
-        assert!(purged.is_empty(), "tour en cours purgé : {purged:?}");
+        assert!(purged.is_empty(), "turn in progress purged: {purged:?}");
     }
 
     /// ACP-1: two concurrent poses on the same session — exactly ONE
@@ -1600,14 +1600,14 @@ mod lifecycle_tests {
             let remaining = Duration::from_secs(10);
             match rx
                 .recv_timeout(remaining)
-                .expect("worker bloqué (deadlock ?)")
+                .expect("worker blocked (deadlock?)")
             {
                 PoseSlot::Posed(..) => posed += 1,
                 PoseSlot::Busy => busy += 1,
                 PoseSlot::Unknown => panic!("session connue : Unknown impossible"),
             }
         }
-        assert_eq!((posed, busy), (1, 1), "un seul prompt accepté");
+        assert_eq!((posed, busy), (1, 1), "only one prompt accepted");
     }
 
     /// ACP-1: repeated pose/sweep race with synchronized start
@@ -1641,18 +1641,18 @@ mod lifecycle_tests {
                     sweep_inactive(&sessions, Instant::now(), SESSION_IDLE_TIMEOUT)
                 })
             };
-            let posed = posed_thread.join().expect("thread pose paniqué");
-            let purged = sweep_thread.join().expect("thread sweep paniqué");
+            let posed = posed_thread.join().expect("pose thread panicked");
+            let purged = sweep_thread.join().expect("sweep thread panicked");
             match posed {
                 PoseSlot::Posed(..) => assert!(
                     !purged.contains(&"s1".to_owned()),
-                    "round {round} : session posée ET purgée — course réouverte"
+                    "round {round}: session posed AND purged — race reopened"
                 ),
                 PoseSlot::Unknown => assert!(
                     purged.contains(&"s1".to_owned()),
                     "round {round} : purge attendue"
                 ),
-                PoseSlot::Busy => panic!("round {round} : slot vide au départ"),
+                PoseSlot::Busy => panic!("round {round}: slot empty at start"),
             }
         }
     }
@@ -1694,7 +1694,7 @@ mod lifecycle_tests {
             let remaining = deadline.saturating_duration_since(Instant::now());
             assert!(
                 rx.recv_timeout(remaining).is_ok(),
-                "deadlock suspecté : worker non terminé dans le délai"
+                "suspected deadlock: worker did not finish in time"
             );
         }
         // The map remains usable after the stress (no purge: fresh-activity
@@ -1733,7 +1733,7 @@ mod slot_cleanup_tests {
         clear_cancel_slot_if_owned(&cancel_slot, &failed);
         assert!(
             cancel_lock(&cancel_slot).is_none(),
-            "slot fantôme non nettoyé après échec de spawn"
+            "ghost slot not cleaned after spawn failure"
         );
         // A new prompt re-poses its token without getting `-32906`.
         let next = CancellationToken::new();
@@ -1754,7 +1754,7 @@ mod slot_cleanup_tests {
         assert_eq!(
             cancel_lock(&cancel_slot).as_ref(),
             Some(&newer),
-            "le slot d'un autre tour ne doit jamais être supprimé"
+            "another turn's slot must never be removed"
         );
     }
 
@@ -1776,9 +1776,9 @@ mod slot_cleanup_tests {
     fn token_clone_matches_original_but_not_foreign_tokens() {
         let original = CancellationToken::new();
         let clone = original.clone();
-        assert_eq!(original, clone, "clone doit matcher l'original");
+        assert_eq!(original, clone, "clone must match original");
         let autre = CancellationToken::new();
-        assert_ne!(original, autre, "un autre token ne doit pas matcher");
+        assert_ne!(original, autre, "another token must not match");
         assert_ne!(clone, autre);
     }
 }
@@ -1793,9 +1793,9 @@ mod poison_tests {
         let owned = Arc::clone(mutex);
         let handle = std::thread::spawn(move || {
             let _guard = owned.lock().unwrap();
-            panic!("panic en détenant le verrou (empoisonnement simulé)");
+            panic!("panic while holding the lock (simulated poisoning)");
         });
-        assert!(handle.join().is_err(), "le thread doit avoir paniqué");
+        assert!(handle.join().is_err(), "thread must have panicked");
     }
 
     /// C38-acp: after poisoning, the guard is recovered — the map remains

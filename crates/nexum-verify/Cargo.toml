@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Critères de complétion, vérification unique (M5)"
+description = "Completion criteria, single verification (M5)"
 
 [lints]
 workspace = true

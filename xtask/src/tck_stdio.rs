@@ -12,7 +12,7 @@
 //!   separately (diagnostics only, never protocol).
 //!
 //! The binary is resolved in `target/debug`; if it is missing, the
-//! scenarios are reported as « non exécutés » (never « pass ») and the gate
+//! scenarios are reported as "not run" (never "pass") and the gate
 //! fails with the required action (in CI, the `build` step always precedes
 //! the TCK).
 
@@ -35,8 +35,8 @@ const EXIT_WAIT: Duration = Duration::from_secs(15);
 /// Exit polling step (no busy-wait: bounded sleep between polls).
 const EXIT_POLL: Duration = Duration::from_millis(50);
 /// Action message when the binary is not built.
-const BINARY_ACTION: &str = "binaire `nexum` introuvable dans target/debug — \
-lance `cargo build -p nexum-cli` d'abord (en CI, le step build précède le TCK)";
+const BINARY_ACTION: &str = "`nexum` binary not found in target/debug — \\
+run `cargo build -p nexum-cli` first (in CI, the build step precedes the TCK)";
 
 // --------------------------------------------------------------------------
 // Binary resolution
@@ -45,7 +45,7 @@ lance `cargo build -p nexum-cli` d'abord (en CI, le step build précède le TCK)
 fn resolve_binary() -> Result<PathBuf, String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .ok_or("racine du workspace introuvable")?;
+        .ok_or("workspace root not found")?;
     let exe = if cfg!(windows) { "nexum.exe" } else { "nexum" };
     let bin = root.join("target").join("debug").join(exe);
     if bin.is_file() {
@@ -72,8 +72,8 @@ struct StdioHarness {
 /// Writes the generic mock script (text reply, deterministic, offline).
 fn write_mock_script(dir: &Path) -> Result<PathBuf, String> {
     let path = dir.join("script.json");
-    std::fs::write(&path, r#"[ { "text": "réponse mock TCK stdio" } ]"#)
-        .map_err(|e| format!("écrit le script mock : {e}"))?;
+    std::fs::write(&path, r#"[ { "text": "mock TCK stdio response" } ]"#)
+        .map_err(|e| format!("write mock script: {e}"))?;
     Ok(path)
 }
 
@@ -156,19 +156,19 @@ impl StdioHarness {
         self.send_raw(&msg.to_string())
     }
 
-    /// Writes a raw line (for the « non-JSON line » scenario).
+    /// Writes a raw line (for the "non-JSON line" scenario).
     fn send_raw(&self, line: &str) -> Result<(), String> {
-        let mut stdin = self.stdin.as_ref().ok_or("stdin déjà fermé")?;
+        let mut stdin = self.stdin.as_ref().ok_or("stdin already closed")?;
         writeln!(stdin, "{line}")
             .and_then(|()| stdin.flush())
-            .map_err(|e| format!("écriture stdin : {e}"))
+            .map_err(|e| format!("stdin write: {e}"))
     }
 
     fn stderr_dump(&self) -> String {
         self.stderr
             .lock()
             .map(|b| b.join(" | "))
-            .unwrap_or_else(|_| "<stderr illisible>".to_owned())
+            .unwrap_or_else(|_| "<unreadable stderr>".to_owned())
     }
 
     /// Receives the next message with a bounded timeout. **Stdout purity**
@@ -177,25 +177,25 @@ impl StdioHarness {
     fn recv_before(&self, deadline: Instant) -> Result<Value, String> {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err("aucune ligne sur stdout en temps utile".to_owned());
+            return Err("no line on stdout in time".to_owned());
         }
         let line = match self.rx.recv_timeout(remaining) {
             Ok(l) => l,
             Err(RecvTimeoutError::Timeout) => {
-                return Err("aucune ligne sur stdout en temps utile".to_owned());
+                return Err("no line on stdout in time".to_owned());
             }
             Err(RecvTimeoutError::Disconnected) => {
                 return Err(format!(
-                    "stdout fermé avant toute réponse (processus mort ?) — stderr : {}",
+                    "stdout closed before any response (dead process?): stderr: {}",
                     self.stderr_dump()
                 ));
             }
         };
         let msg: Value = serde_json::from_str(&line).map_err(|e| {
-            format!("STDOUT POLLUÉ (ligne non JSON — log parasite ?) : {e} — ligne : {line}")
+            format!("POLLUTED STDOUT (non-JSON line — stray log?): {e} — line: {line}")
         })?;
         if msg.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-            return Err(format!("message non JSON-RPC (jsonrpc absent) : {msg}"));
+            return Err(format!("non-JSON-RPC message (missing jsonrpc): {msg}"));
         }
         Ok(msg)
     }
@@ -231,13 +231,13 @@ impl StdioHarness {
                 .map_err(|e| format!("try_wait : {e}"))?
             {
                 Some(status) => {
-                    return status.code().ok_or_else(|| {
-                        "le processus a été tué par un signal (pas de code de sortie)".to_owned()
-                    });
+                    return status
+                        .code()
+                        .ok_or_else(|| "process was killed by a signal (no exit code)".to_owned());
                 }
                 None if Instant::now() >= deadline => {
                     return Err(format!(
-                        "le processus n'est pas sorti dans le délai ({wait:?}) — stderr : {}",
+                        "process did not exit within the delay ({wait:?}) — stderr: {}",
                         self.stderr_dump()
                     ));
                 }
@@ -269,7 +269,7 @@ fn initialize(h: &StdioHarness, id: i64, caps: Value) -> Result<Value, String> {
     ))?;
     let resp = h.recv_response(id)?;
     if let Some(e) = resp.get("error") {
-        return Err(format!("initialize en erreur : {e}"));
+        return Err(format!("initialize error: {e}"));
     }
     Ok(resp)
 }
@@ -284,12 +284,12 @@ fn session_new(h: &StdioHarness, id: i64, cwd: &Path) -> Result<String, String> 
     ))?;
     let resp = h.recv_response(id)?;
     if let Some(e) = resp.get("error") {
-        return Err(format!("session/new en erreur : {e}"));
+        return Err(format!("session/new error: {e}"));
     }
     resp["result"]["sessionId"]
         .as_str()
         .map(str::to_owned)
-        .ok_or_else(|| format!("pas de sessionId dans la réponse : {resp}"))
+        .ok_or_else(|| format!("no sessionId in response: {resp}"))
 }
 
 // --------------------------------------------------------------------------
@@ -302,7 +302,7 @@ fn stdio_init_answers() -> ScenResult {
     // The line read in full proves the server's flush.
     check(
         resp["result"]["protocolVersion"] == 1,
-        format!("protocolVersion attendu 1, reçu : {resp}"),
+        format!("expected protocolVersion 1, got: {resp}"),
     )?;
     check(
         resp["result"]["agentInfo"]["name"] == "nexum",
@@ -315,23 +315,23 @@ fn stdio_init_then_session_new() -> ScenResult {
     let h = StdioHarness::spawn_default("stdio-seq")?;
     initialize(&h, 1, json!({}))?;
     let sid = session_new(&h, 2, &dir)?;
-    check(!sid.is_empty(), "sessionId vide")
+    check(!sid.is_empty(), "empty sessionId")
 }
 
 fn stdio_non_json_line_is_parse_error() -> ScenResult {
     let h = StdioHarness::spawn_default("stdio-badjson")?;
     initialize(&h, 1, json!({}))?;
-    h.send_raw("ceci n'est pas du JSON")?;
+    h.send_raw("this is not JSON")?;
     let err = h.recv()?;
     check(
         err["id"].is_null() && err["error"]["code"] == -32700,
-        format!("erreur de parse attendue (id null, -32700), reçu : {err}"),
+        format!("expected parse error (id null, -32700), got: {err}"),
     )?;
     // The connection survives: a valid request behind gets a response.
     let resp = initialize(&h, 2, json!({}))?;
     check(
         resp["result"]["protocolVersion"] == 1,
-        format!("l'agent n'a pas survécu à la ligne non-JSON : {resp}"),
+        format!("agent did not survive the non-JSON line: {resp}"),
     )
 }
 
@@ -342,7 +342,7 @@ fn stdio_unknown_method_32601() -> ScenResult {
     let resp = h.recv_response(9)?;
     check(
         resp["error"]["code"] == -32601,
-        format!("code attendu -32601, reçu : {resp}"),
+        format!("expected code -32601, got: {resp}"),
     )
 }
 
@@ -354,7 +354,7 @@ fn stdio_large_message_1mb() -> ScenResult {
     let resp = initialize(&h, 1, json!({ "tckPadding": padding }))?;
     check(
         resp["result"]["protocolVersion"] == 1,
-        format!("réponse attendue à l'init ~1 Mo, reçu : {resp}"),
+        format!("expected response to ~1 MB init, got: {resp}"),
     )
 }
 
@@ -365,7 +365,7 @@ fn stdio_eof_clean_exit() -> ScenResult {
     let code = h.exit_code_within(EXIT_WAIT)?;
     check(
         code == 0,
-        format!("sortie propre attendue (0) sur EOF stdin, code : {code}"),
+        format!("clean exit expected (0) on stdin EOF, code: {code}"),
     )
 }
 
@@ -377,13 +377,13 @@ fn stdio_close_during_prompt_clean_exit() -> ScenResult {
     h.send(&request(
         3,
         "session/prompt",
-        json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "dis bonjour" }] }),
+        json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "say hello" }] }),
     ))?;
     h.close_stdin(); // closure during a request (mock turn)
     let code = h.exit_code_within(EXIT_WAIT)?;
     check(
         code == 0,
-        format!("sortie propre attendue malgré la fermeture pendant le tour, code : {code}"),
+        format!("clean exit expected despite closure during the turn, code: {code}"),
     )
 }
 
@@ -409,37 +409,37 @@ fn runners() -> Vec<StdioRunner> {
     vec![
         runner(
             "stdio-init-answers",
-            "transport réel : initialize répond protocolVersion 1 sur stdout (flush vérifié)",
+            "real transport: initialize responds with protocolVersion 1 on stdout (flush verified)",
             stdio_init_answers,
         ),
         runner(
             "stdio-init-then-session-new",
-            "transport réel : plusieurs requêtes successives sur la même connexion",
+            "real transport: several successive requests on the same connection",
             stdio_init_then_session_new,
         ),
         runner(
             "stdio-non-json-line-is-parse-error",
-            "ligne non-JSON sur stdin → -32700 (id null) sans crash, la connexion survit",
+            "non-JSON line on stdin → -32700 (id null) without crash, connection survives",
             stdio_non_json_line_is_parse_error,
         ),
         runner(
             "stdio-unknown-method-32601",
-            "méthode inconnue sur stdio réel → -32601 (§7.5)",
+            "unknown method on real stdio → -32601 (§7.5)",
             stdio_unknown_method_32601,
         ),
         runner(
             "stdio-large-message-1mb",
-            "message ~1 Mo en une ligne → réponse correcte (framing JSON-Lines)",
+            "~1 MB message on one line → correct response (JSON-Lines framing)",
             stdio_large_message_1mb,
         ),
         runner(
             "stdio-eof-clean-exit",
-            "EOF stdin pendant l'inactivité → exit 0 dans le délai, sans panic",
+            "stdin EOF while idle → exit 0 within the delay, no panic",
             stdio_eof_clean_exit,
         ),
         runner(
             "stdio-close-during-prompt-clean-exit",
-            "fermeture stdin pendant un session/prompt → exit 0 dans le délai, sans panic",
+            "stdin closure during a session/prompt → exit 0 within the delay, no panic",
             stdio_close_during_prompt_clean_exit,
         ),
     ]
@@ -447,8 +447,8 @@ fn runners() -> Vec<StdioRunner> {
 
 /// Runs the stdio transport scenarios.
 ///
-/// If the binary is not built: the scenarios are reported as « non exécutés »
-/// (never « pass ») and the required action is returned to the caller
+/// If the binary is not built: the scenarios are reported as "not run"
+/// (never "pass") and the required action is returned to the caller
 /// (the gate fails cleanly).
 pub(crate) fn run_transport_scenarios() -> (Vec<ScenarioResult>, Option<String>) {
     if resolve_binary().is_err() {
@@ -458,7 +458,7 @@ pub(crate) fn run_transport_scenarios() -> (Vec<ScenarioResult>, Option<String>)
                 id: r.id,
                 description: r.description,
                 status: Status::NotRun,
-                detail: Some("non exécuté : binaire absent".to_owned()),
+                detail: Some("not run: binary missing".to_owned()),
             })
             .collect();
         return (results, Some(BINARY_ACTION.to_owned()));
@@ -474,7 +474,7 @@ pub(crate) fn run_transport_scenarios() -> (Vec<ScenarioResult>, Option<String>)
                 detail: None,
             }),
             Err(detail) => {
-                eprintln!("    ÉCHEC : {detail}");
+                eprintln!("    FAIL: {detail}");
                 out.push(ScenarioResult {
                     id: r.id,
                     description: r.description,

@@ -107,7 +107,7 @@ impl Confine {
                 Component::ParentDir => {
                     if !out.pop() {
                         return Err(ToolError::InvalidArgs(format!(
-                            "chemin au-dessus de la racine : {}",
+                            "path above root: {}",
                             path.display()
                         )));
                     }
@@ -152,7 +152,7 @@ impl Confine {
         for root in roots {
             let root_canon = strip_verbatim(&std::fs::canonicalize(root).map_err(|e| {
                 ToolError::Io(format!(
-                    "root invérifiable (canonicalisation impossible) : {} : {e}",
+                    "unverifiable root (canonicalization failed): {}: {e}",
                     root.display()
                 ))
             })?);
@@ -194,7 +194,7 @@ fn canonicalize_longest_prefix(p: &Path) -> Result<PathBuf, ToolError> {
                 {
                     return Err(ToolError::OutsideRoot {
                         path: format!(
-                            "{} (composant réattaché « {} » : reparse point pendant, refusé)",
+                            "{} (reattached component \"{}\": dangling reparse point, refused)",
                             out.display(),
                             comp.as_os_str().to_string_lossy()
                         ),
@@ -205,14 +205,14 @@ fn canonicalize_longest_prefix(p: &Path) -> Result<PathBuf, ToolError> {
         }
     }
     Err(ToolError::InvalidArgs(format!(
-        "chemin invérifiable (canonicalisation impossible à tout préfixe) : {}",
+        "unverifiable path (canonicalization failed at every prefix): {}",
         p.display()
     )))
 }
 
 /// Strips the Windows verbatim prefix produced by `canonicalize`
-/// (`\\?\C:\…` → `C:\…`, `\\?\UNC\serveur\partage\…` →
-/// `\\serveur\partage\…`). Without this strip, the comparison with a
+/// (`\\?\C:\…` → `C:\…`, `\\?\UNC\server\share\…` →
+/// `\\server\share\…`). Without this strip, the comparison with a
 /// non-verbatim root fails systematically (known pitfall). No-op elsewhere
 /// (a canonicalized POSIX path always starts with `/`).
 fn strip_verbatim(p: &Path) -> PathBuf {
@@ -243,7 +243,7 @@ fn strip_component_suffix(c: &OsStr) -> Result<Cow<'_, OsStr>, ToolError> {
     let trimmed = s.trim_end_matches(['.', ' ']);
     if trimmed.is_empty() {
         return Err(ToolError::InvalidArgs(format!(
-            "composant invalide sous Windows (points/espaces finaux uniquement) : {s:?}"
+            "invalid Windows component (trailing dots/spaces only): {s:?}"
         )));
     }
     if trimmed.len() == s.len() {
@@ -363,10 +363,10 @@ mod tests {
             .arg(link)
             .arg(target)
             .output()
-            .map_err(|e| std::io::Error::other(format!("mklink injoignable : {e}")))?;
+            .map_err(|e| std::io::Error::other(format!("mklink unreachable: {e}")))?;
         if !output.status.success() {
             return Err(std::io::Error::other(format!(
-                "mklink /J a échoué ({}) : {}",
+                "mklink /J failed ({}): {}",
                 output.status,
                 String::from_utf8_lossy(&output.stderr).trim()
             )));
@@ -375,7 +375,7 @@ mod tests {
         // following the link) — a success reported by cmd is not enough.
         if link.symlink_metadata().is_err() {
             return Err(std::io::Error::other(format!(
-                "mklink /J rapporte un succès mais {link:?} n'existe pas"
+                "mklink /J reports success but {link:?} does not exist"
             )));
         }
         Ok(())
@@ -396,14 +396,14 @@ mod tests {
         {
             if std::env::var("NEXUM_SKIP_JUNCTION_TESTS").as_deref() == Ok("1") {
                 eprintln!(
-                    "SKIP jonction demandée via NEXUM_SKIP_JUNCTION_TESTS=1 : {link:?} → {target:?}"
+                    "SKIP junction requested via NEXUM_SKIP_JUNCTION_TESTS=1: {link:?} → {target:?}"
                 );
                 return false;
             }
             if let Err(e) = create_junction(link, target) {
                 panic!(
-                    "environnement incapable de créer une jonction {link:?} → {target:?} : {e} — \
-                     scénario non évaluable (échappatoire documentée : \
+                    "environment cannot create a junction {link:?} → {target:?}: {e} — \
+                     scenario not evaluable (documented escape hatch: \
                      NEXUM_SKIP_JUNCTION_TESTS=1)"
                 );
             }
@@ -413,14 +413,14 @@ mod tests {
         {
             if std::env::var("NEXUM_SKIP_JUNCTION_TESTS").as_deref() == Ok("1") {
                 eprintln!(
-                    "SKIP symlink demandé via NEXUM_SKIP_JUNCTION_TESTS=1 : {link:?} → {target:?}"
+                    "SKIP symlink requested via NEXUM_SKIP_JUNCTION_TESTS=1: {link:?} → {target:?}"
                 );
                 return false;
             }
             if let Err(e) = std::os::unix::fs::symlink(target, link) {
                 panic!(
-                    "environnement incapable de créer un symlink {link:?} → {target:?} : {e} — \
-                     scénario non évaluable (échappatoire documentée : \
+                    "environment cannot create a symlink {link:?} → {target:?}: {e} — \
+                     scenario not evaluable (documented escape hatch: \
                      NEXUM_SKIP_JUNCTION_TESTS=1)"
                 );
             }
@@ -563,7 +563,7 @@ mod tests {
     #[test]
     fn unc_path_is_refused() {
         let root = temp_root("unc");
-        let unc = Path::new(r"\\nx-serveur-inexistant\partage\fichier.txt");
+        let unc = Path::new(r"\\nx-server-nonexistent\share\file.txt");
         assert!(Confine::confine(&[root.clone()], &root, unc, true).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -745,6 +745,6 @@ mod tests {
         assert_eq!(sanitize_filename("___"), "unnamed");
         let s = sanitize_filename(&"a".repeat(120));
         assert_eq!(s.len(), 80);
-        assert_eq!(sanitize_filename("café→héllo"), "caf__h_llo");
+        assert_eq!(sanitize_filename("foo!@bar"), "foo__bar");
     }
 }

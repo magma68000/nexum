@@ -25,27 +25,27 @@ use tokio::sync::Mutex;
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     /// SQLite error.
-    #[error("erreur sqlite : {0}")]
+    #[error("sqlite error: {0}")]
     Sql(#[from] rusqlite::Error),
     /// I/O error (creation of the database folder).
-    #[error("erreur d'E/S : {0}")]
+    #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     /// Blocked task interrupted.
-    #[error("tâche du store interrompue : {0}")]
+    #[error("store task interrupted: {0}")]
     Join(#[from] tokio::task::JoinError),
     /// Resource not found.
     #[error("ressource introuvable : {0}")]
     NotFound(String),
     /// Query refused (the `sql` tool is read-only, spec §10.2).
-    #[error("requête refusée : {0}")]
+    #[error("query refused: {0}")]
     InvalidQuery(String),
     /// Turn already closed (`ended_at` non NULL): double close, typically
     /// after a resume (NX-FU-01).
-    #[error("tour déjà clos : {0}")]
+    #[error("turn already closed: {0}")]
     TurnAlreadyClosed(String),
     /// Tool call already closed (final status written): double close,
     /// typically after a resume (NX-FU-01).
-    #[error("tool-call déjà clos : {0}")]
+    #[error("tool-call already closed: {0}")]
     ToolCallAlreadyClosed(String),
 }
 
@@ -390,7 +390,7 @@ impl Store {
         let mut conn = Connection::open(path)?;
         configure(&conn)?;
         migrate(&mut conn)?;
-        tracing::debug!(path = %path.display(), "store ouvert (WAL)");
+        tracing::debug!(path = %path.display(), "store opened (WAL)");
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -479,7 +479,7 @@ impl Store {
                 if closed == 1 {
                     return Err(Error::TurnAlreadyClosed(turn_id));
                 }
-                return Err(Error::NotFound(format!("tour {turn_id}")));
+                return Err(Error::NotFound(format!("turn {turn_id}")));
             }
             Ok(())
         })
@@ -536,7 +536,7 @@ impl Store {
     /// redaction already done on the engine side.
     #[expect(
         clippy::too_many_arguments,
-        reason = "un paramètre par colonne de la table `messages`"
+        reason = "one parameter per column of the `messages` table"
     )]
     pub async fn append_message(
         &self,
@@ -597,7 +597,7 @@ impl Store {
     /// redaction already done on the engine side.
     #[expect(
         clippy::too_many_arguments,
-        reason = "un paramètre par colonne de la table `tool_calls`"
+        reason = "one parameter per column of the `tool_calls` table"
     )]
     pub async fn record_tool_call(
         &self,
@@ -967,7 +967,7 @@ impl Store {
     /// idempotent with the one already done on the engine side).
     #[expect(
         clippy::too_many_arguments,
-        reason = "un paramètre par colonne écrite (messages + compactions)"
+        reason = "one parameter per written column (messages + compactions)"
     )]
     pub async fn apply_compaction(
         &self,
@@ -1082,13 +1082,13 @@ impl Store {
                 .to_ascii_lowercase();
             if !matches!(head.as_str(), "select" | "with") {
                 return Err(Error::InvalidQuery(
-                    "seules les requêtes de lecture (SELECT / WITH) sont autorisées".to_owned(),
+                    "only read queries (SELECT / WITH) are allowed".to_owned(),
                 ));
             }
             let mut stmt = conn.prepare(trimmed)?;
             if !stmt.readonly() {
                 return Err(Error::InvalidQuery(
-                    "seules les requêtes de lecture (SELECT / WITH) sont autorisées".to_owned(),
+                    "only read queries (SELECT / WITH) are allowed".to_owned(),
                 ));
             }
             let columns: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
@@ -1749,10 +1749,10 @@ impl Store {
                 "UPDATE tool_calls
                  SET status = 'failed',
                      result = CASE side_effect
-                         WHEN 'shell' THEN 'état incertain (lancé, résultat inconnu)'
-                         WHEN 'external' THEN 'état incertain (lancé, résultat inconnu)'
-                         WHEN 'fs' THEN 'interrompue par un crash — vérifier avant réapplication'
-                         ELSE 'interrompue par un crash'
+                         WHEN 'shell' THEN 'uncertain state (started, result unknown)'
+                         WHEN 'external' THEN 'uncertain state (started, result unknown)'
+                         WHEN 'fs' THEN 'interrupted by crash — verify before re-applying'
+                         ELSE 'interrupted by crash'
                      END
                  WHERE session_id = ?1 AND status IN ('pending', 'in_progress')",
                 params![session_id],
@@ -1766,7 +1766,7 @@ impl Store {
                 tracing::info!(
                     session = %session_id,
                     repaired,
-                    "reprise : réponses tool manquantes insérées"
+                    "recovery: missing tool responses inserted"
                 );
             }
             // File locks of the session: the owner is declared dead
@@ -1995,7 +1995,7 @@ fn repair_missing_tool_messages(tx: &rusqlite::Transaction<'_>, session_id: &str
         };
         let text = match row {
             Some((status, Some(result))) if status == "completed" => result,
-            _ => "exécution interrompue (crash) ; effet externe incertain".to_owned(),
+            _ => "execution interrupted (crash); external effect uncertain".to_owned(),
         };
         let content =
             redact(&serde_json::json!({ "tool_call_id": call_id, "text": text }).to_string());
@@ -2068,9 +2068,9 @@ fn migrate(conn: &mut Connection) -> Result<()> {
                 // physically in the reallocated pages — no forensic
                 // erasure, it is the accepted limit of SQLite support.
                 let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
-                tracing::debug!(redacted, "migration v4 : règles de permission redigées");
+                tracing::debug!(redacted, "migration v4: permission rules redacted");
             }
-            tracing::debug!(version, "migration appliquée");
+            tracing::debug!(version, "migration applied");
         }
     }
     Ok(())
@@ -2105,7 +2105,7 @@ fn redact_permission_rules(conn: &mut Connection) -> Result<usize> {
     if redacted > 0 {
         tracing::warn!(
             redacted,
-            "migration v4 : secrets redigés dans permission_rules (nombre seul journalisé)"
+            "migration v4: secrets redacted in permission_rules (count only logged)"
         );
     }
     Ok(redacted)
@@ -2182,7 +2182,7 @@ pub async fn lease_heartbeat(
                 if heartbeat_should_log(consec) {
                     tracing::error!(
                         failed,
-                        "lease : 2 ticks consécutifs avec renouvellement raté — session potentiellement reprise par un autre processus"
+                        "lease: 2 consecutive ticks with failed renewal — session potentially taken over by another process"
                     );
                 }
             } else {
@@ -2345,13 +2345,13 @@ mod tests {
 
         let mut sorted = seen.clone();
         sorted.sort_unstable();
-        assert_eq!(seen, sorted, "seq non croissants dans l'ordre d'émission");
+        assert_eq!(seen, sorted, "seq not increasing in emission order");
         assert_eq!(
             sorted.windows(2).filter(|w| w[0] == w[1]).count(),
             0,
             "doublons de seq : {seen:?}"
         );
-        assert_eq!(seen.first().copied(), Some(1), "départ à 1");
+        assert_eq!(seen.first().copied(), Some(1), "starts at 1");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -2372,7 +2372,7 @@ mod tests {
         assert_eq!(keys.len(), 2);
         assert!(keys.contains(&"b"));
         assert!(keys.contains(&"c"));
-        assert!(!keys.contains(&"a"), "a doit être évincée : {keys:?}");
+        assert!(!keys.contains(&"a"), "a must be evicted: {keys:?}");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -2417,18 +2417,18 @@ mod tests {
         let store = Store::open(&path).await.unwrap();
         store.create_session("s", "/tmp", "mock").await.unwrap();
         store
-            .record_compaction("s", 1, "auto", 1000, "résumé un", 5)
+            .record_compaction("s", 1, "auto", 1000, "summary one", 5)
             .await
             .unwrap();
         store
-            .record_compaction("s", 2, "hard", 2000, "résumé deux", 3)
+            .record_compaction("s", 2, "hard", 2000, "summary two", 3)
             .await
             .unwrap();
 
         let latest = store.load_latest_compaction("s").await.unwrap().unwrap();
         assert_eq!(latest.seq, 2);
         assert_eq!(latest.trigger, "hard");
-        assert_eq!(latest.summary, "résumé deux");
+        assert_eq!(latest.summary, "summary two");
 
         let all = store.load_compactions("s").await.unwrap();
         assert_eq!(all.len(), 2);
@@ -2471,20 +2471,16 @@ mod tests {
         session_with_messages(&store, "s").await;
 
         store
-            .apply_compaction("s", "t1", 2, "auto", 500, "résumé du préfixe", 2)
+            .apply_compaction("s", "t1", 2, "auto", 500, "prefix summary", 2)
             .await
             .unwrap();
 
         let msgs = store.load_messages("s").await.unwrap();
-        assert_eq!(
-            msgs.len(),
-            3,
-            "préfixe seq<=2 remplacé par le résumé : {msgs:?}"
-        );
+        assert_eq!(msgs.len(), 3, "prefix seq<=2 replaced by summary: {msgs:?}");
         assert_eq!(msgs[0].id, "s-c-2");
         assert_eq!(msgs[0].seq, 2);
         assert_eq!(msgs[0].role, "compaction");
-        assert_eq!(msgs[0].content, "résumé du préfixe");
+        assert_eq!(msgs[0].content, "prefix summary");
         assert_eq!(msgs[1].seq, 3);
         assert_eq!(msgs[1].content, "msg 3");
         assert_eq!(msgs[2].seq, 4);
@@ -2499,7 +2495,7 @@ mod tests {
         assert_eq!(latest.seq, 2);
         assert_eq!(latest.trigger, "auto");
         assert_eq!(latest.input_tokens, 500);
-        assert_eq!(latest.summary, "résumé du préfixe");
+        assert_eq!(latest.summary, "prefix summary");
         assert_eq!(latest.retained, 2);
 
         // The counter has not regressed: the next allocation exceeds the
@@ -2522,27 +2518,27 @@ mod tests {
         // Injection: a trace already occupies the id that `apply_compaction`
         // will insert (PK) — the failure happens after the prefix DELETE.
         store
-            .record_compaction("s", 2, "manual", 1, "trace préexistante", 9)
+            .record_compaction("s", 2, "manual", 1, "pre-existing trace", 9)
             .await
             .unwrap();
 
         let err = store
-            .apply_compaction("s", "t1", 2, "auto", 500, "résumé", 2)
+            .apply_compaction("s", "t1", 2, "auto", 500, "summary", 2)
             .await
             .unwrap_err();
-        assert!(matches!(err, Error::Sql(_)), "erreur inattendue : {err:?}");
+        assert!(matches!(err, Error::Sql(_)), "unexpected error: {err:?}");
 
         // Nothing is written: history intact (prefix kept), no
         // `compaction` message inserted, pre-existing trace unchanged.
         let msgs = store.load_messages("s").await.unwrap();
-        assert_eq!(msgs.len(), 4, "préfixe intact : {msgs:?}");
+        assert_eq!(msgs.len(), 4, "prefix intact: {msgs:?}");
         assert!(
             msgs.iter().all(|m| m.role != "compaction"),
-            "aucun résumé ne doit être inséré : {msgs:?}"
+            "no summary must be inserted: {msgs:?}"
         );
         let comps = store.load_compactions("s").await.unwrap();
         assert_eq!(comps.len(), 1);
-        assert_eq!(comps[0].summary, "trace préexistante");
+        assert_eq!(comps[0].summary, "pre-existing trace");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -2557,7 +2553,7 @@ mod tests {
         session_with_messages(&store, "s").await;
 
         store
-            .apply_compaction("s", "t1", 2, "auto", 500, "premier résumé", 2)
+            .apply_compaction("s", "t1", 2, "auto", 500, "first summary", 2)
             .await
             .unwrap();
         let first_msgs = store.load_messages("s").await.unwrap();
@@ -2568,19 +2564,19 @@ mod tests {
         // summary message (seq = boundary) then the trace INSERT hits the
         // already written PK `{sid}-c-{seq}` → failure, rollback.
         let err = store
-            .apply_compaction("s", "t1", 2, "auto", 600, "résumé bis", 2)
+            .apply_compaction("s", "t1", 2, "auto", 600, "second summary", 2)
             .await
             .unwrap_err();
-        assert!(matches!(err, Error::Sql(_)), "erreur inattendue : {err:?}");
+        assert!(matches!(err, Error::Sql(_)), "unexpected error: {err:?}");
 
         assert_eq!(
             store.load_messages("s").await.unwrap(),
             first_msgs,
-            "le premier état (messages) est intact"
+            "first state (messages) is intact"
         );
         let comps = store.load_compactions("s").await.unwrap();
-        assert_eq!(comps, first_comps, "le premier état (trace) est intact");
-        assert_eq!(comps[0].summary, "premier résumé");
+        assert_eq!(comps, first_comps, "first state (trace) is intact");
+        assert_eq!(comps[0].summary, "first summary");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -2601,11 +2597,11 @@ mod tests {
             .query("SELECT COUNT(*) AS n FROM board_posts")
             .await
             .unwrap();
-        let avant: i64 = v.as_array().unwrap()[0]
+        let before: i64 = v.as_array().unwrap()[0]
             .get("n")
             .and_then(|n| n.as_i64())
             .unwrap();
-        assert_eq!(avant, 1);
+        assert_eq!(before, 1);
 
         let err = store
             .query("WITH d AS (SELECT 1) DELETE FROM board_posts")
@@ -2613,18 +2609,18 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(err, Error::InvalidQuery(_)),
-            "erreur inattendue : {err:?}"
+            "unexpected error: {err:?}"
         );
 
         let v = store
             .query("SELECT COUNT(*) AS n FROM board_posts")
             .await
             .unwrap();
-        let apres: i64 = v.as_array().unwrap()[0]
+        let after: i64 = v.as_array().unwrap()[0]
             .get("n")
             .and_then(|n| n.as_i64())
             .unwrap();
-        assert_eq!(apres, avant, "le DELETE derrière le CTE a exécuté");
+        assert_eq!(after, before, "the DELETE behind the CTE executed");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -2642,7 +2638,7 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(err, Error::InvalidQuery(_)),
-            "erreur inattendue : {err:?}"
+            "unexpected error: {err:?}"
         );
 
         // The model is unchanged (the one provided to `create_session`).
@@ -2677,7 +2673,7 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(err, Error::InvalidQuery(_)),
-            "erreur inattendue : {err:?}"
+            "unexpected error: {err:?}"
         );
 
         // No rule was inserted.
@@ -2689,7 +2685,7 @@ mod tests {
             .get("n")
             .and_then(|n| n.as_i64())
             .unwrap();
-        assert_eq!(n, 0, "la règle 'evil' a été insérée");
+        assert_eq!(n, 0, "the 'evil' rule was inserted");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -2758,10 +2754,10 @@ mod tests {
 
         // `UNIQUE(session_id, seq)`: same (session, seq) refused, distinct id.
         let err = store
-            .append_message("m-dup", s1, "t1", 1, "user", "dupliqué", None)
+            .append_message("m-dup", s1, "t1", 1, "user", "duplicate", None)
             .await
             .unwrap_err();
-        assert!(matches!(err, Error::Sql(_)), "erreur inattendue : {err:?}");
+        assert!(matches!(err, Error::Sql(_)), "unexpected error: {err:?}");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -2779,15 +2775,15 @@ mod tests {
         store.create_session(s2, "/tmp", "mock").await.unwrap();
 
         store
-            .record_compaction(s1, 1, "auto", 100, "résumé s1 1", 2)
+            .record_compaction(s1, 1, "auto", 100, "summary s1 1", 2)
             .await
             .unwrap();
         store
-            .record_compaction(s2, 1, "auto", 200, "résumé s2 1", 3)
+            .record_compaction(s2, 1, "auto", 200, "summary s2 1", 3)
             .await
             .unwrap();
         store
-            .record_compaction(s1, 2, "hard", 300, "résumé s1 2", 1)
+            .record_compaction(s1, 2, "hard", 300, "summary s1 2", 1)
             .await
             .unwrap();
 
@@ -2807,7 +2803,7 @@ mod tests {
             .load_latest_compaction(s1)
             .await
             .unwrap()
-            .expect("une compaction attendue pour s1");
+            .expect("expected one compaction for s1");
         assert_eq!(latest.seq, 2);
         assert_eq!(latest.id, format!("{s1}-c-2"));
         let _ = std::fs::remove_file(&path);
@@ -2824,7 +2820,7 @@ mod tests {
         store.begin_turn("t1", sid).await.unwrap();
 
         store
-            .append_message("m-1", sid, "t1", 1, "user", "ancien format", None)
+            .append_message("m-1", sid, "t1", 1, "user", "old format", None)
             .await
             .unwrap();
         let seq = store.next_seq(sid).await.unwrap();
@@ -2836,7 +2832,7 @@ mod tests {
                 "t1",
                 seq,
                 "user",
-                "nouveau format",
+                "new format",
                 None,
             )
             .await
@@ -2858,7 +2854,7 @@ mod tests {
     fn process_owner_is_stable_and_prefixed_by_pid() {
         let o1 = process_owner();
         let o2 = process_owner();
-        assert_eq!(o1, o2, "stable pour la vie du processus");
+        assert_eq!(o1, o2, "stable for process lifetime");
         let (pid, hex) = o1.split_once('-').unwrap();
         assert_eq!(pid, std::process::id().to_string());
         assert_eq!(hex.len(), 16);
@@ -3056,12 +3052,12 @@ mod tests {
         assert_eq!(calls1[0].status, "failed");
         assert_eq!(
             calls1[0].result.as_deref(),
-            Some("interrompue par un crash — vérifier avant réapplication")
+            Some("interrupted by crash — verify before re-applying")
         );
         assert_eq!(calls2[0].status, "failed");
         assert_eq!(
             calls2[0].result.as_deref(),
-            Some("état incertain (lancé, résultat inconnu)")
+            Some("uncertain state (started, result unknown)")
         );
         assert_ne!(calls1[0].result, calls2[0].result);
 
@@ -3344,7 +3340,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(again, allow_rule, "la ré-ouverture ne doit rien changer");
+        assert_eq!(again, allow_rule, "reopening must change nothing");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -3359,13 +3355,10 @@ mod tests {
         store.end_turn("t1", "end_turn").await.unwrap();
 
         let err = store.end_turn("t1", "end_turn").await.unwrap_err();
-        assert!(
-            matches!(err, Error::TurnAlreadyClosed(_)),
-            "erreur : {err:?}"
-        );
+        assert!(matches!(err, Error::TurnAlreadyClosed(_)), "error: {err:?}");
 
         let err = store.end_turn("missing", "end_turn").await.unwrap_err();
-        assert!(matches!(err, Error::NotFound(_)), "erreur : {err:?}");
+        assert!(matches!(err, Error::NotFound(_)), "error: {err:?}");
     }
 
     /// P0-C (security review) : an already-closed tool-call cannot be
@@ -3390,14 +3383,14 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(err, Error::ToolCallAlreadyClosed(_)),
-            "erreur : {err:?}"
+            "error: {err:?}"
         );
 
         let err = store
             .finish_tool_call("missing", "completed", None)
             .await
             .unwrap_err();
-        assert!(matches!(err, Error::NotFound(_)), "erreur : {err:?}");
+        assert!(matches!(err, Error::NotFound(_)), "error: {err:?}");
     }
 
     // ------------------------------------------------------------------------
@@ -3411,7 +3404,7 @@ mod tests {
 
     /// P0-G test fixture: synthetic content (two synthetic markers).
     fn secret_fixture() -> String {
-        "clé sk-abcDEF1234567890xyz et API_KEY=\"quoted-secret-9\"".to_owned()
+        "key sk-abcDEF1234567890xyz and API_KEY=\"quoted-secret-9\"".to_owned()
     }
 
     /// P0-G: `append_message` redacts `messages.content` at the boundary.
@@ -3436,7 +3429,7 @@ mod tests {
             "secret visible : {content:?}"
         );
         assert!(content.contains("[REDACTED]"), "content : {content:?}");
-        assert!(content.contains("API_KEY"), "clé conservée : {content:?}");
+        assert!(content.contains("API_KEY"), "key preserved: {content:?}");
     }
 
     /// P0-G: `record_tool_call` redacts `tool_calls.args` at the boundary.
@@ -3468,7 +3461,7 @@ mod tests {
             "secret visible : {stored:?}"
         );
         assert!(stored.contains("[REDACTED]"), "args : {stored:?}");
-        assert!(stored.contains("path"), "clé conservée : {stored:?}");
+        assert!(stored.contains("path"), "key preserved: {stored:?}");
         // The arguments remain parseable as JSON.
         let v: serde_json::Value = serde_json::from_str(stored).unwrap();
         assert_eq!(v["path"], "a.txt");
@@ -3499,7 +3492,7 @@ mod tests {
             "secret visible : {result:?}"
         );
         assert!(result.contains("[REDACTED]"), "result : {result:?}");
-        assert!(result.contains("API_KEY"), "clé conservée : {result:?}");
+        assert!(result.contains("API_KEY"), "key preserved: {result:?}");
     }
 
     /// P0-G: `remember_lru` redacts `memories.content` at the boundary.
@@ -3507,7 +3500,7 @@ mod tests {
     async fn remember_lru_redacts_content_at_boundary() {
         let store = Store::open(temp_path()).await.unwrap();
         store
-            .remember_lru("clé-test", &secret_fixture(), 10)
+            .remember_lru("key-test", &secret_fixture(), 10)
             .await
             .unwrap();
         let mems = store.load_memories().await.unwrap();
@@ -3522,7 +3515,7 @@ mod tests {
             "secret visible : {content:?}"
         );
         assert!(content.contains("[REDACTED]"), "content : {content:?}");
-        assert!(content.contains("API_KEY"), "clé conservée : {content:?}");
+        assert!(content.contains("API_KEY"), "key preserved: {content:?}");
     }
 
     /// P0-G: `record_compaction` redacts `compactions.summary` at the boundary.
@@ -3549,7 +3542,7 @@ mod tests {
             "secret visible : {summary:?}"
         );
         assert!(summary.contains("[REDACTED]"), "summary : {summary:?}");
-        assert!(summary.contains("API_KEY"), "clé conservée : {summary:?}");
+        assert!(summary.contains("API_KEY"), "key preserved: {summary:?}");
     }
 
     /// P0-G: `post_board` redacts `board_posts.body` at the boundary.
@@ -3573,7 +3566,7 @@ mod tests {
             "secret visible : {body:?}"
         );
         assert!(body.contains("[REDACTED]"), "body : {body:?}");
-        assert!(body.contains("API_KEY"), "clé conservée : {body:?}");
+        assert!(body.contains("API_KEY"), "key preserved: {body:?}");
     }
 
     /// P0-B: additive semantics of `bump_budget` — the engine sends a
@@ -3589,7 +3582,7 @@ mod tests {
         store.bump_budget("s", 1, 100).await.unwrap();
         store.bump_budget("s", 1, 200).await.unwrap();
         let b = store.load_budget("s").await.unwrap().unwrap();
-        assert_eq!(b.spent_tokens, 300, "d1 + d2, pas de sur-comptage");
+        assert_eq!(b.spent_tokens, 300, "d1 + d2, no over-counting");
         assert_eq!(b.spent_turns, 2);
 
         // Turn 2: keeps adding, without reset.
@@ -3607,7 +3600,7 @@ mod tests {
     /// `{"text","calls":[{"id","name","args"}]}`.
     fn assistant_json(calls: &[(&str, &str)]) -> String {
         serde_json::json!({
-            "text": "j'appelle des outils",
+            "text": "I call tools",
             "calls": calls
                 .iter()
                 .map(|(id, name)| serde_json::json!({"id": id, "name": name, "args": {}}))
@@ -3655,7 +3648,7 @@ mod tests {
                 "t1",
                 seq,
                 "tool",
-                &tool_json("c1", "réponse c1"),
+                &tool_json("c1", "response c1"),
                 None,
             )
             .await
@@ -3665,7 +3658,7 @@ mod tests {
             .await
             .unwrap();
         store
-            .finish_tool_call("c1", "completed", Some("réponse c1"))
+            .finish_tool_call("c1", "completed", Some("response c1"))
             .await
             .unwrap();
         store
@@ -3676,25 +3669,25 @@ mod tests {
         let report = store.recover_session("s", "B", 1_000_000).await.unwrap();
         assert_eq!(
             report.tool_calls_failed, 1,
-            "c2 clos `failed` par la reprise"
+            "c2 closed `failed` by recovery"
         );
 
         // Exactly one response per call: the synthetic one carries the
         // terminal text (not the result of c1), after the assistant.
         let msgs = store.load_messages("s").await.unwrap();
         let tools: Vec<&StoredMessage> = msgs.iter().filter(|m| m.role == "tool").collect();
-        assert_eq!(tools.len(), 2, "une réponse tool par appel : {tools:?}");
+        assert_eq!(tools.len(), 2, "one tool response per call: {tools:?}");
         let synth = tools
             .iter()
             .find(|m| m.content.contains("c2"))
-            .expect("réponse synthétique pour c2");
+            .expect("synthetic response for c2");
         let v: serde_json::Value = serde_json::from_str(&synth.content).unwrap();
         assert_eq!(v["tool_call_id"], "c2");
         assert_eq!(
             v["text"],
-            "exécution interrompue (crash) ; effet externe incertain"
+            "execution interrupted (crash); external effect uncertain"
         );
-        assert!(synth.seq > 2, "la synthétique suit l'assistant (seq {seq})");
+        assert!(synth.seq > 2, "synthetic follows assistant (seq {seq})");
 
         // Idempotence: a second recover duplicates nothing.
         store.recover_session("s", "B", 1_000_001).await.unwrap();
@@ -3702,7 +3695,7 @@ mod tests {
         assert_eq!(
             msgs.iter().filter(|m| m.role == "tool").count(),
             2,
-            "pas de duplication : {msgs:?}"
+            "no duplication: {msgs:?}"
         );
         let _ = std::fs::remove_file(&path);
     }
@@ -3737,7 +3730,7 @@ mod tests {
             .await
             .unwrap();
         store
-            .finish_tool_call("c1", "completed", Some("RÉSULTAT C1 VALIDÉ"))
+            .finish_tool_call("c1", "completed", Some("C1 RESULT VALIDATED"))
             .await
             .unwrap();
 
@@ -3745,16 +3738,12 @@ mod tests {
 
         let msgs = store.load_messages("s").await.unwrap();
         let tools: Vec<&StoredMessage> = msgs.iter().filter(|m| m.role == "tool").collect();
-        assert_eq!(
-            tools.len(),
-            1,
-            "la réponse manquante est insérée : {tools:?}"
-        );
+        assert_eq!(tools.len(), 1, "missing response inserted: {tools:?}");
         let v: serde_json::Value = serde_json::from_str(&tools[0].content).unwrap();
         assert_eq!(v["tool_call_id"], "c1");
         assert_eq!(
-            v["text"], "RÉSULTAT C1 VALIDÉ",
-            "le résultat déjà validé prime sur le texte « interrompu »"
+            v["text"], "C1 RESULT VALIDATED",
+            "already validated result wins over the \"interrupted\" text"
         );
         let _ = std::fs::remove_file(&path);
     }
@@ -3777,7 +3766,7 @@ mod tests {
                 "t1",
                 seq,
                 "assistant",
-                "réponse simple sans outils",
+                "simple response without tools",
                 Some("mock"),
             )
             .await
@@ -3804,7 +3793,7 @@ mod tests {
                 "t1",
                 seq,
                 "tool",
-                &tool_json("c1", "réponse c1"),
+                &tool_json("c1", "response c1"),
                 None,
             )
             .await
@@ -3817,7 +3806,7 @@ mod tests {
         let before = store.load_messages("s").await.unwrap();
         store.recover_session("s", "B", 1_000_000).await.unwrap();
         let after = store.load_messages("s").await.unwrap();
-        assert_eq!(after, before, "aucune insertion sur un historique complet");
+        assert_eq!(after, before, "no insertion on complete history");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -3859,7 +3848,7 @@ mod tests {
                 "t1",
                 seq,
                 "tool",
-                &tool_json("c1", "réponse c1"),
+                &tool_json("c1", "response c1"),
                 None,
             )
             .await
@@ -3869,7 +3858,7 @@ mod tests {
             .await
             .unwrap();
         store
-            .finish_tool_call("c1", "completed", Some("réponse c1"))
+            .finish_tool_call("c1", "completed", Some("response c1"))
             .await
             .unwrap();
         store
@@ -3881,30 +3870,30 @@ mod tests {
         // repair does NOT close open tool calls (the process is
         // alive, owner of the session) and does not close the turn.
         let repaired = store.repair_history("s").await.unwrap();
-        assert_eq!(repaired, 1, "une seule réponse manquante");
+        assert_eq!(repaired, 1, "only one missing response");
         assert_eq!(
             store.open_tool_calls("s").await.unwrap().len(),
             1,
-            "c2 reste ouvert : repair_history ne ferme pas les tool-calls"
+            "c2 stays open: repair_history does not close tool-calls"
         );
         assert_eq!(
             store.turn_stop_reason("t1").await.unwrap(),
             None,
-            "le tour reste ouvert : repair_history ne ferme pas les tours"
+            "turn stays open: repair_history does not close turns"
         );
 
         let msgs = store.load_messages("s").await.unwrap();
         let tools: Vec<&StoredMessage> = msgs.iter().filter(|m| m.role == "tool").collect();
-        assert_eq!(tools.len(), 2, "une réponse tool par appel : {tools:?}");
+        assert_eq!(tools.len(), 2, "one tool response per call: {tools:?}");
         let synth = tools
             .iter()
             .find(|m| m.content.contains("c2"))
-            .expect("réponse synthétique pour c2");
+            .expect("synthetic response for c2");
         let v: serde_json::Value = serde_json::from_str(&synth.content).unwrap();
         assert_eq!(v["tool_call_id"], "c2");
         assert_eq!(
             v["text"],
-            "exécution interrompue (crash) ; effet externe incertain"
+            "execution interrupted (crash); external effect uncertain"
         );
 
         // Idempotence: a second pass duplicates nothing.
@@ -3914,7 +3903,7 @@ mod tests {
         assert_eq!(
             msgs.iter().filter(|m| m.role == "tool").count(),
             2,
-            "pas de duplication : {msgs:?}"
+            "no duplication: {msgs:?}"
         );
         let _ = std::fs::remove_file(&path);
     }
@@ -3946,7 +3935,7 @@ mod tests {
             .await
             .unwrap();
         store
-            .finish_tool_call("c1", "completed", Some("RÉSULTAT C1 VALIDÉ"))
+            .finish_tool_call("c1", "completed", Some("C1 RESULT VALIDATED"))
             .await
             .unwrap();
 
@@ -3954,12 +3943,12 @@ mod tests {
 
         let msgs = store.load_messages("s").await.unwrap();
         let tools: Vec<&StoredMessage> = msgs.iter().filter(|m| m.role == "tool").collect();
-        assert_eq!(tools.len(), 1, "réponse manquante insérée : {tools:?}");
+        assert_eq!(tools.len(), 1, "missing response inserted: {tools:?}");
         let v: serde_json::Value = serde_json::from_str(&tools[0].content).unwrap();
         assert_eq!(v["tool_call_id"], "c1");
         assert_eq!(
-            v["text"], "RÉSULTAT C1 VALIDÉ",
-            "le résultat déjà validé prime sur le texte « interrompu »"
+            v["text"], "C1 RESULT VALIDATED",
+            "already validated result wins over the \"interrupted\" text"
         );
         let _ = std::fs::remove_file(&path);
     }
@@ -3994,7 +3983,7 @@ mod tests {
                 "t1",
                 seq,
                 "tool",
-                &tool_json("c1", "réponse c1"),
+                &tool_json("c1", "response c1"),
                 None,
             )
             .await
@@ -4008,7 +3997,7 @@ mod tests {
         let repaired = store.repair_history("s").await.unwrap();
         assert_eq!(repaired, 0);
         let after = store.load_messages("s").await.unwrap();
-        assert_eq!(after, before, "aucune insertion sur un historique complet");
+        assert_eq!(after, before, "no insertion on complete history");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -4116,14 +4105,14 @@ mod tests {
                 .is_some_and(|(_, exp)| exp > 1_000_500)
         })
         .await;
-        assert!(renewed, "le heartbeat doit avoir repoussé expires_at");
+        assert!(renewed, "heartbeat must have pushed back expires_at");
 
         // The lease is alive at a moment POSTERIOR to the initial TTL:
         // only effective renewals explain it.
         clock.set(1_000_800);
         assert!(
             store.lease_live("s", "A", clock.get()).await.unwrap(),
-            "le lease doit rester vivant à travers les ticks"
+            "lease must stay alive across ticks"
         );
         hb.abort();
     }
@@ -4147,7 +4136,7 @@ mod tests {
         assert_eq!(
             store.acquire_lease("s", "B", 500, late).await.unwrap(),
             LeaseAcquisition::Acquired,
-            "le lease expiré doit être volable par B"
+            "expired lease must be stealable by B"
         );
     }
 
@@ -4190,14 +4179,14 @@ mod tests {
             true
         })
         .await;
-        assert!(all_renewed, "les 3 leases doivent être renouvelées");
+        assert!(all_renewed, "all 3 leases must be renewed");
 
         // All alive at a moment posterior to the initial TTL.
         clock.set(1_000_800);
         for sid in ["s1", "s2", "s3"] {
             assert!(
                 store.lease_live(sid, "A", clock.get()).await.unwrap(),
-                "{sid} doit rester vivant à travers les ticks"
+                "{sid} must stay alive across ticks"
             );
         }
         hb.abort();
@@ -4248,10 +4237,7 @@ mod tests {
                 .is_some_and(|(_, exp)| exp > 1_002_500)
         })
         .await;
-        assert!(
-            s2_first_tick,
-            "S2 doit être renouvelée malgré l'échec de S1"
-        );
+        assert!(s2_first_tick, "S2 must be renewed despite S1 failure");
 
         // SUSTAINED renewal: the clock advances, a new tick (now
         // ≥ 1_002_700) pushes expires back to ≥ 1_003_200 — so at least two ticks
@@ -4263,14 +4249,14 @@ mod tests {
                 .is_some_and(|(_, exp)| exp >= 1_003_200)
         })
         .await;
-        assert!(s2_sustained, "S2 doit continuer d'être renouvelée");
+        assert!(s2_sustained, "S2 must keep being renewed");
 
         // S1 has NOT been touched: the row stays with B and its
         // original expires_at (A's UPDATE cannot match — a timing-independent
         // invariant, valid whatever the number of ticks elapsed).
         let (owner, exp) = lease_row(&store, "s1")
             .await
-            .expect("le lease volé de S1 existe");
+            .expect("the stolen lease of S1 exists");
         assert_eq!((owner.as_str(), exp), ("B", 1_002_500));
         assert!(!store.lease_live("s1", "A", 1_002_400).await.unwrap());
         assert!(store.lease_live("s1", "B", 1_002_400).await.unwrap());
@@ -4283,10 +4269,10 @@ mod tests {
     /// more reliable than a tracing subscriber).
     #[test]
     fn heartbeat_should_log_only_second_consecutive_failure() {
-        assert!(!heartbeat_should_log(0), "pas de tick, pas de log");
-        assert!(!heartbeat_should_log(1), "premier échec : silence");
-        assert!(heartbeat_should_log(2), "2ᵉ échec consécutif : log");
-        assert!(!heartbeat_should_log(3), "pas de spam au-delà du 2ᵉ");
+        assert!(!heartbeat_should_log(0), "no tick, no log");
+        assert!(!heartbeat_should_log(1), "first failure: silence");
+        assert!(heartbeat_should_log(2), "2nd consecutive failure: log");
+        assert!(!heartbeat_should_log(3), "no spam beyond the 2nd");
 
         // Complete sequence failure, failure, clean tick, failure, failure: two
         // distinct episodes, log at positions 2 and 5 only.
@@ -4305,7 +4291,7 @@ mod tests {
         assert_eq!(
             logged,
             vec![1, 4],
-            "un log par épisode, réarmé par le tick propre"
+            "one log per episode, rearmed by the clean tick"
         );
     }
 
@@ -4317,8 +4303,8 @@ mod tests {
         assert_eq!(heartbeat_interval_ms(0), 100);
         assert_eq!(heartbeat_interval_ms(1), 100);
         assert_eq!(heartbeat_interval_ms(99), 100);
-        assert_eq!(heartbeat_interval_ms(100), 100, "la borne exacte passe");
-        assert_eq!(heartbeat_interval_ms(250), 250, "au-dessus : inchangé");
+        assert_eq!(heartbeat_interval_ms(100), 100, "exact boundary passes");
+        assert_eq!(heartbeat_interval_ms(250), 250, "above: unchanged");
         // The production interval (10 s, cf. LEASE_HEARTBEAT_MS) is not
         // clamped.
         assert_eq!(heartbeat_interval_ms(10_000), 10_000);
@@ -4376,10 +4362,10 @@ mod tests {
                 .is_some_and(|(_, exp)| exp > 1_002_300)
         })
         .await;
-        assert!(renewed, "le renew de A doit redevenir effectif");
+        assert!(renewed, "A's renew must become effective again");
         assert!(
             store.renew_lease("s", "A", 300, 1_002_200).await.unwrap(),
-            "le renew direct de A confirme la reprise"
+            "A's direct renew confirms recovery"
         );
         hb.abort();
     }
@@ -4415,7 +4401,7 @@ mod tests {
             assert_eq!(
                 store.acquire_lease("s", "B", 500, t).await.unwrap(),
                 LeaseAcquisition::HeldByOther,
-                "tentative de B à {t}"
+                "B attempt at {t}"
             );
         }
 
@@ -4430,11 +4416,11 @@ mod tests {
                 .is_some_and(|(_, exp)| exp > 1_000_500)
         })
         .await;
-        assert!(renewed, "le heartbeat doit avoir repoussé l'échéance");
+        assert!(renewed, "heartbeat must have pushed back the deadline");
         assert_eq!(
             store.acquire_lease("s", "B", 500, 1_000_600).await.unwrap(),
             LeaseAcquisition::HeldByOther,
-            "le lease renouvelé n'est pas volable"
+            "renewed lease is not stealable"
         );
         hb.abort();
     }
@@ -4481,13 +4467,13 @@ mod tests {
                     .is_some_and(|(_, exp)| exp > 1_000_500)
         })
         .await;
-        assert!(both, "les deux heartbeats doivent renouveler");
+        assert!(both, "both heartbeats must renew");
 
         clock.set(1_000_800);
         for sid in ["s1", "s2"] {
             assert!(
                 store.lease_live(sid, "A", clock.get()).await.unwrap(),
-                "{sid} doit rester vivant"
+                "{sid} must stay alive"
             );
         }
         hb1.abort();
@@ -4540,7 +4526,7 @@ mod tests {
                 "t1",
                 seq,
                 "user",
-                "la question",
+                "the question",
                 None,
             )
             .await
@@ -4554,7 +4540,7 @@ mod tests {
                 turns_closed: 1,
                 tool_calls_failed: 0
             },
-            "rien à clore côté outils"
+            "nothing to close on the tools side"
         );
         assert_eq!(
             store.turn_stop_reason("t1").await.unwrap().as_deref(),
@@ -4563,14 +4549,14 @@ mod tests {
         assert!(store.in_progress_turns("s").await.unwrap().is_empty());
         assert!(
             store.open_tool_calls("s").await.unwrap().is_empty(),
-            "aucun tool-call n'a existé : rien n'est fabriqué"
+            "no tool-call existed: nothing is fabricated"
         );
 
         // The user message is intact, no spurious insertion.
         let msgs = store.load_messages("s").await.unwrap();
-        assert_eq!(msgs.len(), 1, "historique inchangé : {msgs:?}");
+        assert_eq!(msgs.len(), 1, "history unchanged: {msgs:?}");
         assert_eq!(msgs[0].role, "user");
-        assert_eq!(msgs[0].content, "la question");
+        assert_eq!(msgs[0].content, "the question");
     }
 
     /// C14-2: crash BEFORE the tool_calls batch persistence — the assistant
@@ -4616,15 +4602,15 @@ mod tests {
         // terminal text "uncertain effect", all after the assistant.
         let msgs = store.load_messages("s").await.unwrap();
         let tools: Vec<&StoredMessage> = msgs.iter().filter(|m| m.role == "tool").collect();
-        assert_eq!(tools.len(), 2, "une réponse par call : {tools:?}");
+        assert_eq!(tools.len(), 2, "one response per call: {tools:?}");
         for (tc, m) in [("c1", tools[0]), ("c2", tools[1])] {
             let v: serde_json::Value = serde_json::from_str(&m.content).unwrap();
             assert_eq!(v["tool_call_id"], tc);
             assert_eq!(
                 v["text"],
-                "exécution interrompue (crash) ; effet externe incertain"
+                "execution interrupted (crash); external effect uncertain"
             );
-            assert!(m.seq > seq, "après l'assistant (seq {seq})");
+            assert!(m.seq > seq, "after assistant (seq {seq})");
         }
         assert!(tools[0].seq < tools[1].seq, "seq croissants");
     }
@@ -4658,7 +4644,7 @@ mod tests {
             .await
             .unwrap();
         store
-            .finish_tool_call("c1", "completed", Some("RÉSULTAT C1 VALIDÉ"))
+            .finish_tool_call("c1", "completed", Some("C1 RESULT VALIDATED"))
             .await
             .unwrap();
         store
@@ -4667,7 +4653,7 @@ mod tests {
             .unwrap();
 
         let report = store.recover_session("s", "B", 1_000_000).await.unwrap();
-        assert_eq!(report.tool_calls_failed, 1, "c2 seul est clos");
+        assert_eq!(report.tool_calls_failed, 1, "only c2 is closed");
 
         // Rows: c1 INTACT (terminal status never rewritten), c2 `failed` with
         // the shell text "state uncertain".
@@ -4675,26 +4661,26 @@ mod tests {
         let c1 = calls.iter().find(|c| c.id == "c1").unwrap();
         let c2 = calls.iter().find(|c| c.id == "c2").unwrap();
         assert_eq!(c1.status, "completed");
-        assert_eq!(c1.result.as_deref(), Some("RÉSULTAT C1 VALIDÉ"));
+        assert_eq!(c1.result.as_deref(), Some("C1 RESULT VALIDATED"));
         assert_eq!(c2.status, "failed");
         assert_eq!(
             c2.result.as_deref(),
-            Some("état incertain (lancé, résultat inconnu)")
+            Some("uncertain state (started, result unknown)")
         );
 
         // History: 2 responses — c1's validated result wins, c2 carries
         // the terminal text.
         let msgs = store.load_messages("s").await.unwrap();
         let tools: Vec<&StoredMessage> = msgs.iter().filter(|m| m.role == "tool").collect();
-        assert_eq!(tools.len(), 2, "une réponse par call : {tools:?}");
+        assert_eq!(tools.len(), 2, "one response per call: {tools:?}");
         let v1: serde_json::Value = serde_json::from_str(&tools[0].content).unwrap();
         assert_eq!(v1["tool_call_id"], "c1");
-        assert_eq!(v1["text"], "RÉSULTAT C1 VALIDÉ", "perte zéro côté c1");
+        assert_eq!(v1["text"], "C1 RESULT VALIDATED", "zero loss for c1");
         let v2: serde_json::Value = serde_json::from_str(&tools[1].content).unwrap();
         assert_eq!(v2["tool_call_id"], "c2");
         assert_eq!(
             v2["text"],
-            "exécution interrompue (crash) ; effet externe incertain"
+            "execution interrupted (crash); external effect uncertain"
         );
     }
 
@@ -4728,7 +4714,7 @@ mod tests {
                 "t1",
                 seq,
                 "tool",
-                &tool_json("c1", "réponse c1"),
+                &tool_json("c1", "response c1"),
                 None,
             )
             .await
@@ -4753,16 +4739,12 @@ mod tests {
         );
         let msgs = store.load_messages("s").await.unwrap();
         let tools: Vec<&StoredMessage> = msgs.iter().filter(|m| m.role == "tool").collect();
-        assert_eq!(
-            tools.len(),
-            2,
-            "réponse existante + synthétique : {tools:?}"
-        );
-        assert_eq!(tools[0].seq, seq_c1, "la réponse existante garde sa place");
+        assert_eq!(tools.len(), 2, "existing + synthetic response: {tools:?}");
+        assert_eq!(tools[0].seq, seq_c1, "existing response keeps its place");
         let v: serde_json::Value = serde_json::from_str(&tools[0].content).unwrap();
         assert_eq!(v["tool_call_id"], "c1");
-        assert_eq!(v["text"], "réponse c1", "jamais réécrite");
-        assert!(tools[1].seq > seq_c1, "la synthétique suit l'existant");
+        assert_eq!(v["text"], "response c1", "never rewritten");
+        assert!(tools[1].seq > seq_c1, "synthetic follows existing");
         let v: serde_json::Value = serde_json::from_str(&tools[1].content).unwrap();
         assert_eq!(v["tool_call_id"], "c2");
     }
@@ -4794,7 +4776,7 @@ mod tests {
             .await
             .unwrap();
         store
-            .finish_tool_call("c1", "completed", Some("RÉSULTAT C1 VALIDÉ"))
+            .finish_tool_call("c1", "completed", Some("C1 RESULT VALIDATED"))
             .await
             .unwrap();
         store
@@ -4811,25 +4793,25 @@ mod tests {
         assert_eq!(
             session_snapshot(&store, "s", &["t1"]).await,
             snap1,
-            "le 2ᵉ recover ne réécrit rien"
+            "2nd recover rewrites nothing"
         );
         let report = store.recover_orphans("B", 1_000_002).await.unwrap();
         assert_eq!(
             report,
             OrphanRecovery::default(),
-            "plus aucun orphelin à reprendre"
+            "no orphan left to recover"
         );
         assert_eq!(
             session_snapshot(&store, "s", &["t1"]).await,
             snap1,
-            "le recover_orphans ne réécrit rien"
+            "recover_orphans rewrites nothing"
         );
 
         // The finished result remains identical word for word.
         let calls = store.load_tool_calls("s").await.unwrap();
         let c1 = calls.iter().find(|c| c.id == "c1").unwrap();
         assert_eq!(c1.status, "completed");
-        assert_eq!(c1.result.as_deref(), Some("RÉSULTAT C1 VALIDÉ"));
+        assert_eq!(c1.result.as_deref(), Some("C1 RESULT VALIDATED"));
     }
 
     /// C14-6: resume after unexpected close — two turns in the
@@ -4849,7 +4831,7 @@ mod tests {
                 "t1",
                 seq,
                 "user",
-                "première question",
+                "first question",
                 None,
             )
             .await
@@ -4870,14 +4852,14 @@ mod tests {
                 turns_closed: 1,
                 tool_calls_failed: 1
             },
-            "seul le tour ouvert est compté"
+            "only the open turn is counted"
         );
 
         // Closed turn: original stop_reason intact.
         assert_eq!(
             store.turn_stop_reason("t1").await.unwrap().as_deref(),
             Some("end_turn"),
-            "le tour clos proprement n'est pas retouché"
+            "cleanly closed turn is not touched"
         );
         // Open turn: closed `cancelled`, tool closed `failed`.
         assert_eq!(
@@ -4891,7 +4873,7 @@ mod tests {
         // The closed turn's history is intact.
         let msgs = store.load_messages("s").await.unwrap();
         assert_eq!(msgs.len(), 1);
-        assert_eq!(msgs[0].content, "première question");
+        assert_eq!(msgs[0].content, "first question");
     }
 
     /// C14-7: double writer after expiration and lease resume — B
@@ -4913,7 +4895,7 @@ mod tests {
                 "t1",
                 seq,
                 "user",
-                "la question",
+                "the question",
                 None,
             )
             .await
@@ -4944,18 +4926,15 @@ mod tests {
 
         // Zombie A writes late: typed refusal both times.
         let err = store
-            .finish_tool_call("tc1", "completed", Some("écriture tardive"))
+            .finish_tool_call("tc1", "completed", Some("late write"))
             .await
             .unwrap_err();
         assert!(
             matches!(err, Error::ToolCallAlreadyClosed(_)),
-            "erreur : {err:?}"
+            "error: {err:?}"
         );
         let err = store.end_turn("t1", "end_turn").await.unwrap_err();
-        assert!(
-            matches!(err, Error::TurnAlreadyClosed(_)),
-            "erreur : {err:?}"
-        );
+        assert!(matches!(err, Error::TurnAlreadyClosed(_)), "error: {err:?}");
 
         // The statuses set by the resume are intact (never overwritten).
         let calls = store.load_tool_calls("s").await.unwrap();
@@ -4963,8 +4942,8 @@ mod tests {
         assert_eq!(tc1.status, "failed");
         assert_eq!(
             tc1.result.as_deref(),
-            Some("état incertain (lancé, résultat inconnu)"),
-            "le résultat de recovery n'est pas remplacé par l'écriture tardive"
+            Some("uncertain state (started, result unknown)"),
+            "recovery result is not replaced by the late write"
         );
         assert_eq!(
             store.turn_stop_reason("t1").await.unwrap().as_deref(),
@@ -4998,7 +4977,7 @@ mod tests {
                 "t1",
                 seq,
                 "user",
-                "la question",
+                "the question",
                 None,
             )
             .await
@@ -5035,7 +5014,7 @@ mod tests {
                 "t1",
                 seq,
                 "tool",
-                &tool_json("c1", "écriture tardive A"),
+                &tool_json("c1", "late write A"),
                 None,
             )
             .await
@@ -5047,12 +5026,12 @@ mod tests {
         assert_eq!(
             &msgs[..after_recovery.len()],
             after_recovery.as_slice(),
-            "les écritures de reprise sont intactes, la tardive s'ajoute après"
+            "recovery writes are intact, the late one is appended after"
         );
         let late = msgs.last().unwrap();
         let v: serde_json::Value = serde_json::from_str(&late.content).unwrap();
         assert_eq!(v["tool_call_id"], "c1");
-        assert_eq!(v["text"], "écriture tardive A");
+        assert_eq!(v["text"], "late write A");
 
         // Strictly increasing seqs (ordered projection preserved).
         let seqs = store.message_seqs("s").await.unwrap();
@@ -5064,7 +5043,7 @@ mod tests {
         assert_eq!(c1.status, "failed");
         assert_eq!(
             c1.result.as_deref(),
-            Some("état incertain (lancé, résultat inconnu)")
+            Some("uncertain state (started, result unknown)")
         );
         assert_eq!(
             store.turn_stop_reason("t1").await.unwrap().as_deref(),
@@ -5099,7 +5078,7 @@ mod tests {
             .await
             .unwrap();
         store
-            .finish_tool_call("c1", "completed", Some("RÉSULTAT C1 VALIDÉ"))
+            .finish_tool_call("c1", "completed", Some("C1 RESULT VALIDATED"))
             .await
             .unwrap();
         store
@@ -5117,7 +5096,7 @@ mod tests {
                 "t2",
                 seq,
                 "user",
-                "la question",
+                "the question",
                 None,
             )
             .await

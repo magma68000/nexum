@@ -109,7 +109,7 @@ mod tests {
             }],
         );
         let enc = encode_assistant(&msg);
-        let dec = parse_assistant(&enc).expect("décodage");
+        let dec = parse_assistant(&enc).expect("decode");
         assert_eq!(dec, msg);
     }
 
@@ -130,7 +130,7 @@ mod tests {
 
     #[test]
     fn tool_message_roundtrip() {
-        let enc = encode_tool("c1", "contenu du fichier");
+        let enc = encode_tool("c1", "file content");
         let v: Value = serde_json::from_str(&enc).unwrap();
         let stored = StoredMessage {
             id: "m2".into(),
@@ -143,7 +143,7 @@ mod tests {
         let last = chat.last().unwrap();
         assert_eq!(last.role, MessageRole::Tool);
         assert_eq!(last.tool_call_id.as_deref(), Some("c1"));
-        assert_eq!(last.content, "contenu du fichier");
+        assert_eq!(last.content, "file content");
         assert!(v["tool_call_id"].is_string());
     }
 
@@ -175,7 +175,7 @@ mod tests {
                 "t1",
                 seq,
                 "user",
-                "la question",
+                "the question",
                 None,
             )
             .await
@@ -189,7 +189,7 @@ mod tests {
                 seq,
                 "assistant",
                 &serde_json::json!({
-                    "text": "je lance le batch",
+                    "text": "I run the batch",
                     "calls": [
                         {"id": "c1", "name": "shell", "args": {}},
                         {"id": "c2", "name": "shell", "args": {}},
@@ -205,7 +205,7 @@ mod tests {
             .await
             .unwrap();
         store
-            .finish_tool_call("c1", "completed", Some("RÉSULTAT C1 VALIDÉ"))
+            .finish_tool_call("c1", "completed", Some("C1 RESULT VALIDATED"))
             .await
             .unwrap();
         store
@@ -227,19 +227,19 @@ mod tests {
                 MessageRole::Tool,
                 MessageRole::Tool,
             ],
-            "projection complète : {chat:?}"
+            "full projection: {chat:?}"
         );
         // The assistant still carries its 2 calls (no batch loss).
         let call_ids: Vec<&str> = chat[2].tool_calls.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(call_ids, ["c1", "c2"]);
         // Reply of the finished call: the validated result, verbatim.
         assert_eq!(chat[3].tool_call_id.as_deref(), Some("c1"));
-        assert_eq!(chat[3].content, "RÉSULTAT C1 VALIDÉ");
+        assert_eq!(chat[3].content, "C1 RESULT VALIDATED");
         // Reply of the interrupted call: terminal "uncertain effect" text.
         assert_eq!(chat[4].tool_call_id.as_deref(), Some("c2"));
         assert_eq!(
             chat[4].content,
-            "exécution interrompue (crash) ; effet externe incertain"
+            "execution interrupted (crash); external effect uncertain"
         );
         // Structurally: a distinct tool_call_id per reply.
         let response_ids: Vec<&str> = chat[3..]
@@ -259,14 +259,14 @@ mod tests {
                 "t1",
                 seq,
                 "tool",
-                &encode_tool("c1", "écriture tardive A"),
+                &encode_tool("c1", "late write A"),
                 None,
             )
             .await
             .unwrap();
         let stored = store.load_messages("s").await.unwrap();
         let chat = history_to_chat("sys", &stored);
-        assert_eq!(chat.len(), 6, "la tardive s'ajoute : {chat:?}");
+        assert_eq!(chat.len(), 6, "late one is appended: {chat:?}");
         assert_eq!(
             chat[..5].iter().map(|m| m.role).collect::<Vec<_>>(),
             [
@@ -276,12 +276,12 @@ mod tests {
                 MessageRole::Tool,
                 MessageRole::Tool,
             ],
-            "l'existant est intact"
+            "existing one is intact"
         );
         let last = chat.last().unwrap();
         assert_eq!(last.role, MessageRole::Tool);
         assert_eq!(last.tool_call_id.as_deref(), Some("c1"));
-        assert_eq!(last.content, "écriture tardive A");
+        assert_eq!(last.content, "late write A");
 
         drop(store);
         let _ = std::fs::remove_file(&path);

@@ -45,10 +45,10 @@ fn print_pump(mut rx: mpsc::UnboundedReceiver<EngineEvent>) -> tokio::task::Join
                     let _ = std::io::stdout().flush();
                 }
                 EngineEvent::ToolCallStarted { name, title, .. } => {
-                    println!("\n[outil] {name} : {title}");
+                    println!("\n[tool] {name}: {title}");
                 }
                 EngineEvent::ToolCallFinished { status, .. } => {
-                    println!("[outil] {}", status.as_str());
+                    println!("[tool] {}", status.as_str());
                 }
                 _ => {}
             }
@@ -96,15 +96,15 @@ async fn repl_loop(
             "/exit" | "/quit" => return true,
             "/context" => match store.load_budget(session).await {
                 Ok(Some(row)) => println!(
-                    "[context] plafonds : {} tours, {} tokens, {} s ; dépensé : {} tours, {} tokens",
+                    "[context] limits: {} turns, {} tokens, {} s; spent: {} turns, {} tokens",
                     row.max_turns,
                     row.max_tokens,
                     row.max_duration_ms / 1000,
                     row.spent_turns,
                     row.spent_tokens,
                 ),
-                Ok(None) => println!("[context] aucun tour commencé (aucun budget)"),
-                Err(e) => eprintln!("[context] erreur : {e}"),
+                Ok(None) => println!("[context] no turn started (no budget)"),
+                Err(e) => eprintln!("[context] error: {e}"),
             },
             other => {
                 let (tx, rx) = mpsc::unbounded_channel();
@@ -148,10 +148,10 @@ async fn repl_loop(
                 match result {
                     Ok(reason) => {
                         if reason != StopReason::EndTurn {
-                            println!("\n[arrêt : {}]", reason.as_str());
+                            println!("\n[stopped: {}]", reason.as_str());
                         }
                     }
-                    Err(e) => eprintln!("\n[erreur moteur : {e}]"),
+                    Err(e) => eprintln!("\n[engine error: {e}]"),
                 }
                 if exit_after {
                     return true;
@@ -165,7 +165,7 @@ async fn repl_loop(
 pub async fn run(opts: &Opts) -> std::process::ExitCode {
     let path = crate::store_path(opts);
     let Ok(store) = Store::open(&path).await else {
-        eprintln!("ouverture de la base store impossible");
+        eprintln!("cannot open the store database");
         return std::process::ExitCode::from(1);
     };
     // NX-FU-01: startup resume; the process holds the session under a
@@ -174,13 +174,13 @@ pub async fn run(opts: &Opts) -> std::process::ExitCode {
     let report = match store.recover_orphans(&owner, now_ms()).await {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("reprise : {e}");
+            eprintln!("resume: {e}");
             OrphanRecovery::default()
         }
     };
     if report != OrphanRecovery::default() {
         eprintln!(
-            "reprise : {} tour(s) fermé(s), {} tool call(s) marqué(s)",
+            "resume: {} turn(s) closed, {} tool call(s) marked",
             report.turns_closed, report.tool_calls_failed
         );
     }
@@ -196,18 +196,18 @@ pub async fn run(opts: &Opts) -> std::process::ExitCode {
         .create_session(&session, opts.cwd.to_str().unwrap_or("."), &model)
         .await
     {
-        eprintln!("création de session : {e}");
+        eprintln!("session creation: {e}");
         return std::process::ExitCode::from(1);
     }
     let ttl = lease_ttl_ms();
     match store.acquire_lease(&session, &owner, ttl, now_ms()).await {
         Ok(LeaseAcquisition::Acquired) => {}
         Ok(LeaseAcquisition::HeldByOther) => {
-            eprintln!("session détenue par un autre processus actif");
+            eprintln!("session held by another active process");
             return std::process::ExitCode::from(1);
         }
         Err(e) => {
-            eprintln!("acquisition du lease : {e}");
+            eprintln!("lease acquisition: {e}");
             return std::process::ExitCode::from(1);
         }
     }

@@ -25,9 +25,9 @@ const MODEL: Duration = Duration::from_secs(180);
 #[test]
 fn e2e_mock_full_session() {
     let script = r#"[
-        { "calls": [ { "name": "fs", "args": { "op": "write", "path": "out.txt", "content": "écrit" } } ] },
-        { "text": "c'est fait" },
-        { "text": "deuxième tour" }
+        { "calls": [ { "name": "fs", "args": { "op": "write", "path": "out.txt", "content": "written" } } ] },
+        { "text": "it's done" },
+        { "text": "second turn" }
     ]"#;
     let (mut screen, dir) = spawn("e2e", "mock", script, false);
 
@@ -40,32 +40,32 @@ fn e2e_mock_full_session() {
 
     // 2. Turn 1: fs tool call, permission requested then accepted.
     screen.send("ecris out.txt\r");
-    assert!(screen.wait_for("[y] accepter"), "{}", screen.report());
+    assert!(screen.wait_for("[y] accept"), "{}", screen.report());
     screen.send("y");
-    assert!(screen.wait_for("c'est fait"), "{}", screen.report());
+    assert!(screen.wait_for("it's done"), "{}", screen.report());
     let deadline = Instant::now() + SCREEN_TIMEOUT;
     while !dir.join("out.txt").exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert_eq!(
         std::fs::read_to_string(dir.join("out.txt")).unwrap(),
-        "écrit"
+        "written"
     );
 
     // 3. Turn 2: the conversation continues on the same script.
     screen.send("continue\r");
-    assert!(screen.wait_for("deuxième tour"), "{}", screen.report());
+    assert!(screen.wait_for("second turn"), "{}", screen.report());
 
     // 4. /context: the AGENTS.md block is visible, Escape closes it.
-    std::fs::write(dir.join("AGENTS.md"), "# Regles\n\nMarque-e2e-CTX.\n").unwrap();
+    std::fs::write(dir.join("AGENTS.md"), "# Rules\n\nMark-e2e-CTX.\n").unwrap();
     screen.send("/context\r");
-    assert!(screen.wait_for("Marque-e2e-CTX"), "{}", screen.report());
+    assert!(screen.wait_for("Mark-e2e-CTX"), "{}", screen.report());
     screen.escape();
 
     // 5. /usage: budgets and compaction thresholds.
     screen.send("/usage\r");
     assert!(
-        screen.wait_for("compaction automatique"),
+        screen.wait_for("automatic compaction"),
         "{}",
         screen.report()
     );
@@ -73,11 +73,7 @@ fn e2e_mock_full_session() {
 
     // 6. /clear: new conversation.
     screen.send("/clear\r");
-    assert!(
-        screen.wait_for("nouvelle conversation"),
-        "{}",
-        screen.report()
-    );
+    assert!(screen.wait_for("new conversation"), "{}", screen.report());
 
     // 7. /exit: clean exit (code 0).
     screen.send("/exit\r");
@@ -112,11 +108,11 @@ async fn e2e_real_model_full_session() {
 
     // 2. Text turn: the model produces a token absent from the question.
     screen.send(
-        "Réponds uniquement par le mot POMME suivi immédiatement du nombre 42, \
-         sans espace ni ponctuation.\r",
+        "Answer only with the word APPLE immediately followed by the number 42, \
+         with no space or punctuation.\r",
     );
     assert!(
-        screen.wait_for_with("POMME42", MODEL),
+        screen.wait_for_with("APPLE42", MODEL),
         "{}",
         screen.report()
     );
@@ -124,12 +120,12 @@ async fn e2e_real_model_full_session() {
     // 3. Agent turn: the fs tool writes a file behind the permission
     //    panel, then the model concludes.
     screen.send(
-        "Utilise l'outil fs avec l'opération write pour écrire exactement \
-         BONJOUR dans le fichier proof.txt, puis réponds uniquement par le \
-         mot VALISE suivi du chiffre 7.\r",
+        "Use the fs tool with the write operation to write exactly \
+         HELLO in the file proof.txt, then answer only with the \
+         word SUITCASE followed by the digit 7.\r",
     );
     assert!(
-        screen.wait_for_with("[y] accepter", MODEL),
+        screen.wait_for_with("[y] accept", MODEL),
         "{}",
         screen.report()
     );
@@ -146,10 +142,10 @@ async fn e2e_real_model_full_session() {
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("proof.txt")).unwrap(),
-        "BONJOUR"
+        "HELLO"
     );
     assert!(
-        screen.wait_for_with("VALISE7", MODEL),
+        screen.wait_for_with("SUITCASE7", MODEL),
         "{}",
         screen.report()
     );
@@ -157,7 +153,7 @@ async fn e2e_real_model_full_session() {
     // 4. /usage: the session's budgets are visible.
     screen.send("/usage\r");
     assert!(
-        screen.wait_for("compaction automatique"),
+        screen.wait_for("automatic compaction"),
         "{}",
         screen.report()
     );
@@ -195,7 +191,7 @@ async fn e2e_real_model_full_session() {
         row["spent_tokens"]
     );
     assert!(
-        row["last"].as_str().unwrap_or("").contains("VALISE7"),
+        row["last"].as_str().unwrap_or("").contains("SUITCASE7"),
         "last assistant message persisted: {:?}",
         row["last"]
     );

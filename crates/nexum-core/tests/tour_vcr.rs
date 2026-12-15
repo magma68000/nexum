@@ -44,7 +44,7 @@ async fn read_request(sock: &mut tokio::net::TcpStream) -> io::Result<()> {
     loop {
         let n = sock.read(&mut tmp).await?;
         if n == 0 {
-            return Err(io::Error::other("fin de connexion avant les en-têtes"));
+            return Err(io::Error::other("end of connection before headers"));
         }
         buf.extend_from_slice(&tmp[..n]);
         if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
@@ -173,9 +173,9 @@ async fn engine_for(tmp: &std::path::Path, base_url: &str) -> TurnEngine {
 /// `end_turn`, tool finished `completed`, text reconstituted.
 #[tokio::test]
 async fn vcr_tour_fs_read_end_turn() {
-    let tmp = std::env::temp_dir().join(format!("nexum-vcr-tour-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("nexum-vcr-turn-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&tmp);
-    std::fs::write(tmp.join("a.txt"), "contenu vcr").unwrap();
+    std::fs::write(tmp.join("a.txt"), "vcr content").unwrap();
 
     let cassette_1: Vec<u8> = r#"data: {"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_vcr1","type":"function","function":{"name":"fs","arguments":""}}]}}]}
 
@@ -188,9 +188,9 @@ data: [DONE]
 "#
     .as_bytes()
     .to_vec();
-    let cassette_2: Vec<u8> = r#"data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"C'est "}}]}
+    let cassette_2: Vec<u8> = r#"data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"It's "}}]}
 
-data: {"choices":[{"index":0,"delta":{"content":"lu."}}]}
+data: {"choices":[{"index":0,"delta":{"content":"read."}}]}
 
 data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"},"usage":{"prompt_tokens":5,"completion_tokens":3}}
 
@@ -209,8 +209,8 @@ data: [DONE]
         engine.run_turn(&cfg(&tmp), &cancel, tx),
     )
     .await
-    .expect("le tour VCR doit se terminer")
-    .expect("le tour VCR doit réussir");
+    .expect("the VCR turn must finish")
+    .expect("the VCR turn must succeed");
     assert_eq!(reason, StopReason::EndTurn);
 
     let mut saw_tool_completed = false;
@@ -220,14 +220,14 @@ data: [DONE]
             EngineEvent::TextDelta(t) => saw_text.push_str(&t),
             EngineEvent::ToolCallFinished { status, output, .. } => {
                 assert_eq!(status, ToolStatus::Completed);
-                assert!(output.contains("contenu vcr"), "sortie : {output}");
+                assert!(output.contains("vcr content"), "output: {output}");
                 saw_tool_completed = true;
             }
             _ => {}
         }
     }
-    assert!(saw_tool_completed, "l'appel d'outil doit être terminé");
-    assert_eq!(saw_text, "C'est lu.");
+    assert!(saw_tool_completed, "the tool call must be complete");
+    assert_eq!(saw_text, "It's read.");
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
@@ -237,10 +237,10 @@ data: [DONE]
 async fn abort_mid_stream_releases_turn() {
     let tmp = std::env::temp_dir().join(format!("nexum-vcr-abort-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&tmp);
-    std::fs::write(tmp.join("a.txt"), "contenu").unwrap();
+    std::fs::write(tmp.join("a.txt"), "content").unwrap();
 
     let partial: Vec<u8> =
-        r#"data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"début "}}]}
+        r#"data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"start "}}]}
 
 data: {"choices":[{"index":0,"delta":{"content":"..."}}]}
 
@@ -269,10 +269,10 @@ data: {"choices":[{"index":0,"delta":{"content":"..."}}]}
         engine.run_turn(&cfg(&tmp), &cancel, tx),
     )
     .await;
-    assert!(result.is_ok(), "la boucle doit être libérée (pas de fuite)");
+    assert!(result.is_ok(), "the loop must be released (no leak)");
     let reason = result
-        .expect("borné dans le temps")
-        .expect("le tour annulé ne doit pas être une erreur");
+        .expect("bounded in time")
+        .expect("the cancelled turn must not be an error");
     assert_eq!(reason, StopReason::Cancelled);
     let _ = cancel_task.await;
     let _ = std::fs::remove_dir_all(&tmp);

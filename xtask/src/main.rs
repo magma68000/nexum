@@ -35,7 +35,7 @@ fn main() -> ExitCode {
             ab::run(structure)
         }
         other => {
-            eprintln!("commande inconnue : {other:?}");
+            eprintln!("unknown command: {other:?}");
             eprintln!("usage : xtask <bench|tck|eval|lint-prompt|ab>");
             ExitCode::FAILURE
         }

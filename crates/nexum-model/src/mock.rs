@@ -88,7 +88,7 @@ impl MockProvider {
         let mut guard = self
             .steps
             .lock()
-            .map_err(|_| ModelError::Decode("mock : verrou empoisonné".to_owned()))?;
+            .map_err(|_| ModelError::Decode("mock: poisoned lock".to_owned()))?;
         guard.pop_front().ok_or(ModelError::ScriptExhausted)
     }
 
@@ -96,7 +96,7 @@ impl MockProvider {
         let mut guard = self
             .call_counter
             .lock()
-            .map_err(|_| ModelError::Decode("mock : verrou empoisonné (compteur)".to_owned()))?;
+            .map_err(|_| ModelError::Decode("mock: poisoned lock (counter)".to_owned()))?;
         *guard = guard.checked_add(1).ok_or(ModelError::ScriptExhausted)?;
         Ok(match self.call_id_seed {
             Some(seed) => format!("call-mock-{seed:x}-{guard}"),
@@ -230,9 +230,9 @@ mod tests {
     #[tokio::test]
     async fn mock_streams_text_in_order() {
         let provider = MockProvider::new(vec![ScriptStep::Text(
-            "premier fragment long puis second fragment encore plus long".to_owned(),
+            "first long fragment then an even longer second fragment".to_owned(),
         )]);
-        let msgs = [ChatMessage::text(MessageRole::User, "salut")];
+        let msgs = [ChatMessage::text(MessageRole::User, "hi")];
         let req = ModelRequest::new(&msgs, &[], 100);
         let mut stream = provider.complete(req).await.unwrap();
         let mut text = String::new();
@@ -248,7 +248,7 @@ mod tests {
                     final_event = true;
                     assert_eq!(
                         content,
-                        "premier fragment long puis second fragment encore plus long"
+                        "first long fragment then an even longer second fragment"
                     );
                     assert!(tool_calls.is_empty());
                 }
@@ -257,7 +257,7 @@ mod tests {
         assert!(final_event);
         assert_eq!(
             text,
-            "premier fragment long puis second fragment encore plus long"
+            "first long fragment then an even longer second fragment"
         );
         assert_eq!(provider.remaining_steps(), 0);
     }
@@ -285,7 +285,7 @@ mod tests {
 
     #[tokio::test]
     async fn mock_aborts_when_cancelled() {
-        let provider = MockProvider::new(vec![ScriptStep::Text("texte".to_owned())]);
+        let provider = MockProvider::new(vec![ScriptStep::Text("text".to_owned())]);
         let cancel = tokio_util::sync::CancellationToken::new();
         cancel.cancel();
         let msgs = [ChatMessage::text(MessageRole::User, "x")];
@@ -307,7 +307,7 @@ mod tests {
         let req = ModelRequest::new(&msgs, &[], 10);
         match provider.complete(req).await {
             Err(err) => assert!(matches!(err, ModelError::ScriptExhausted)),
-            Ok(_) => panic!("attendu une erreur de script épuisé"),
+            Ok(_) => panic!("expected a script-exhausted error"),
         }
     }
 
@@ -346,7 +346,7 @@ mod tests {
         assert_eq!(ids2, vec!["call-mock-b2-1", "call-mock-b2-2"]);
         let all: Vec<&str> = ids1.iter().chain(&ids2).map(String::as_str).collect();
         let unique: std::collections::HashSet<&str> = all.iter().copied().collect();
-        assert_eq!(unique.len(), all.len(), "IDs attendus disjoints : {all:?}");
+        assert_eq!(unique.len(), all.len(), "expected disjoint IDs: {all:?}");
     }
 
     /// Same seed → same identifiers (determinism for replay/debug).

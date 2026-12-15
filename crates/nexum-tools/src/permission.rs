@@ -73,7 +73,7 @@ impl PermissionGate {
         let Ok(rules) = self.store.permission_rules(session_id).await else {
             tracing::warn!(
                 scope,
-                "gate : store indisponible — décision `ask` (fail-closed)"
+                "gate: store unavailable — `ask` decision (fail-closed)"
             );
             return PermissionAction::Ask;
         };
@@ -118,7 +118,7 @@ impl PermissionGate {
         if contains_secret(prefix) {
             tracing::warn!(
                 scope,
-                "gate : règle AllowAlways non persistée — secret détecté dans la cible"
+                "gate: AllowAlways rule not persisted — secret detected in target"
             );
             return Ok(());
         }
@@ -360,7 +360,7 @@ mod tests {
             .unwrap();
         assert!(
             g.store.permission_rules("s1").await.unwrap().is_empty(),
-            "aucune règle ne doit être persistée (secret dans la cible)"
+            "no rule must be persisted (secret in the target)"
         );
         // Without a persisted rule, the same target goes back through the
         // vote (Ask).
@@ -380,11 +380,11 @@ mod tests {
             .await
             .unwrap();
         let rules = g.store.permission_rules("s1").await.unwrap();
-        assert_eq!(rules.len(), 1, "la règle ordinaire est persistée");
+        assert_eq!(rules.len(), 1, "the ordinary rule is persisted");
         let expected = serde_json::json!({ "prefix": "git status" }).to_string();
         assert_eq!(
             rules[0].rule, expected,
-            "persistée verbatim : {:?}",
+            "persisted verbatim: {:?}",
             rules[0].rule
         );
         assert_eq!(
@@ -419,7 +419,7 @@ mod tests {
         assert_eq!(
             g.evaluate("s1", "shell", &target).await,
             PermissionAction::Ask,
-            "la deny redigée doit être inerte : Ask, pas Allow ni Deny"
+            "the redacted deny must be inert: Ask, not Allow or Deny"
         );
     }
 
@@ -507,7 +507,7 @@ mod tests {
             false
         ));
         assert!(!matches_rule(r#"{"prefix":"docs/"}"#, "src/main.rs", false));
-        assert!(!matches_rule("pas-du-json", "x", false));
+        assert!(!matches_rule("not-json", "x", false));
 
         // With boundary (shell): `git` does not match `gitk`.
         assert!(matches_rule(r#"{"prefix":"git"}"#, "git", true));
@@ -535,7 +535,7 @@ mod tests {
         // Whitespace-only prefix = all.
         assert!(matches_rule(r#"{"prefix":"   "}"#, "x", true));
         // Invalid JSON: fail-closed in both directions.
-        assert!(!matches_rule("pas-du-json", "x", true));
+        assert!(!matches_rule("not-json", "x", true));
     }
 
     /// P0-E: best-effort detection of compound commands (no parser,
@@ -551,10 +551,10 @@ mod tests {
             "echo `whoami`",
             "echo $(whoami)",
         ] {
-            assert!(is_compound_shell(cmd), "composée attendue : {cmd}");
+            assert!(is_compound_shell(cmd), "compound expected: {cmd}");
         }
         for cmd in ["echo hello", "git status", "echo \"a b\""] {
-            assert!(!is_compound_shell(cmd), "simple attendue : {cmd}");
+            assert!(!is_compound_shell(cmd), "simple expected: {cmd}");
         }
         // Documented false positive: an operator quoted in a string is
         // treated as a composition (fail-closed).
@@ -569,16 +569,16 @@ mod tests {
     #[test]
     fn shell_target_flattens_newlines_into_compound() {
         let t = shell_target("echo x\nrm -rf /");
-        assert_eq!(t, "echo x; rm -rf /", "cible : {t:?}");
-        assert!(t.contains(';'), "cible : {t:?}");
-        assert!(is_compound_shell(&t), "composée attendue : {t:?}");
+        assert_eq!(t, "echo x; rm -rf /", "target: {t:?}");
+        assert!(t.contains(';'), "target: {t:?}");
+        assert!(is_compound_shell(&t), "compound expected: {t:?}");
         // `\r\n` (CRLF) and `\r` alone: same treatment.
         let t2 = shell_target("echo a\r\nrm x");
-        assert!(t2.contains(';'), "cible : {t2:?}");
-        assert!(is_compound_shell(&t2), "composée attendue : {t2:?}");
+        assert!(t2.contains(';'), "target: {t2:?}");
+        assert!(is_compound_shell(&t2), "compound expected: {t2:?}");
         let t3 = shell_target("echo a\rb x");
-        assert!(t3.contains(';'), "cible : {t3:?}");
-        assert!(is_compound_shell(&t3), "composée attendue : {t3:?}");
+        assert!(t3.contains(';'), "target: {t3:?}");
+        assert!(is_compound_shell(&t3), "compound expected: {t3:?}");
     }
 
     /// H2: redirections (`>`, `<`) are detected operators — `echo x >

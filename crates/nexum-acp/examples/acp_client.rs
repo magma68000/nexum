@@ -56,7 +56,7 @@ impl Client {
     fn send(&self, msg: &Value) {
         self.incoming
             .unbounded_send(Ok(msg.to_string()))
-            .expect("l'agent lit encore le fil");
+            .expect("agent still reads the stream");
     }
 
     /// A message from the connection, as JSON.
@@ -64,8 +64,8 @@ impl Client {
         let line = timeout(TIMEOUT, self.outgoing.next())
             .await
             .expect("timeout client ACP")
-            .expect("l'agent a fermé le fil");
-        serde_json::from_str(&line).expect("l'agent n'écrit pas du JSON")
+            .expect("agent closed the stream");
+        serde_json::from_str(&line).expect("agent did not write JSON")
     }
 
     /// The response for the `id` request (interleaved notifications skipped).
@@ -89,7 +89,7 @@ async fn fresh_store() -> Store {
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
-    Store::open(&path).await.expect("ouvre le store temporaire")
+    Store::open(&path).await.expect("open temporary store")
 }
 
 /// Drives a full turn; returns `(final response, produced text)`.
@@ -103,7 +103,7 @@ async fn drive_turn() -> (Value, String) {
 
     let store = fresh_store().await;
     let provider = MockProvider::new(vec![ScriptStep::Text(
-        "Bonjour, tour ACP terminé.".to_owned(),
+        "Hello, ACP turn completed.".to_owned(),
     )]);
     let mut client = Client::spawn(store, provider);
 
@@ -117,7 +117,8 @@ async fn drive_turn() -> (Value, String) {
     let _init = client.recv_response(1).await;
 
     // 2. session/new
-    let new_params = serde_json::to_value(NewSessionRequest::new(&cwd)).expect("série session/new");
+    let new_params =
+        serde_json::to_value(NewSessionRequest::new(&cwd)).expect("serialize session/new");
     client
         .send(&json!({ "jsonrpc": "2.0", "id": 2, "method": "session/new", "params": new_params }));
     let sess = client.recv_response(2).await;
@@ -129,9 +130,9 @@ async fn drive_turn() -> (Value, String) {
     // 3. session/prompt
     let prompt = PromptRequest::new(
         SessionId::new(session_id.as_str()),
-        vec![ContentBlock::Text(TextContent::new("Salut"))],
+        vec![ContentBlock::Text(TextContent::new("Hi"))],
     );
-    let prompt_params = serde_json::to_value(prompt).expect("série session/prompt");
+    let prompt_params = serde_json::to_value(prompt).expect("serialize session/prompt");
     client.send(
         &json!({ "jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": prompt_params }),
     );
@@ -160,7 +161,7 @@ async fn main() {
         "stopReason : {}",
         resp["result"]["stopReason"].as_str().unwrap_or("?")
     );
-    println!("texte    : {text:?}");
+    println!("text     : {text:?}");
 }
 
 #[cfg(test)]
@@ -173,15 +174,15 @@ mod tests {
         let (resp, text) = drive_turn().await;
         assert!(
             resp.get("error").is_none(),
-            "erreur JSON-RPC inattendue : {resp}"
+            "unexpected JSON-RPC error: {resp}"
         );
         assert_eq!(
             resp["result"]["stopReason"], "end_turn",
-            "fin de tour attendue, reçu : {resp}"
+            "expected end of turn, got: {resp}"
         );
         assert!(
             text.contains("Bonjour"),
-            "texte du modèle absent de la réponse : {text:?}"
+            "model text missing from response: {text:?}"
         );
     }
 }

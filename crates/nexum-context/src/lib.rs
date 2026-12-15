@@ -40,19 +40,19 @@ pub async fn context_block(store: &Store, root: &Path) -> Option<String> {
     if let Ok(content) = std::fs::read_to_string(&agents)
         && !content.trim().is_empty()
     {
-        parts.push(format!("AGENTS.md (racine du workspace) :\n{content}"));
+        parts.push(format!("AGENTS.md (workspace root):\n{content}"));
     }
 
     // 3. Compact repo map (NX-041): gives an overview without LSP.
     let map = repo_map::build(root);
     if !map.symbols.is_empty() {
-        let mut block = format!("Repo map ({} fichiers) :\n", map.file_count);
+        let mut block = format!("Repo map ({} files):\n", map.file_count);
         for s in map.symbols.iter().take(REPO_MAP_CAP) {
             block.push_str(&format!("- {} {} ({})\n", s.kind, s.name, s.file));
         }
         if map.symbols.len() > REPO_MAP_CAP {
             block.push_str(&format!(
-                "… ({} symboles supplémentaires)\n",
+                "… ({} more symbols)\n",
                 map.symbols.len() - REPO_MAP_CAP
             ));
         }
@@ -76,21 +76,21 @@ mod tests {
         let base = std::env::temp_dir().join(format!("nexum-ctx-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(base.join("src")).unwrap();
-        std::fs::write(base.join("AGENTS.md"), "règle de racine").unwrap();
+        std::fs::write(base.join("AGENTS.md"), "root rule").unwrap();
         std::fs::write(base.join("src").join("lib.rs"), "pub fn hello() {}\n").unwrap();
 
         let db = base.join("store.db");
         let _ = std::fs::remove_file(&db);
         let store = Store::open(&db).await.unwrap();
         Memory::new(store.clone())
-            .remember("préférence", "répondre en français")
+            .remember("preference", "answer in English")
             .await
             .unwrap();
 
         let block = context_block(&store, &base).await.unwrap();
-        assert!(block.contains("répondre en français"), "mémoire : {block}");
-        assert!(block.contains("règle de racine"), "AGENTS.md : {block}");
-        assert!(block.contains("hello"), "repo map : {block}");
+        assert!(block.contains("answer in English"), "memory: {block}");
+        assert!(block.contains("root rule"), "AGENTS.md : {block}");
+        assert!(block.contains("hello"), "repo map: {block}");
         let _ = std::fs::remove_dir_all(&base);
     }
 

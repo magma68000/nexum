@@ -100,7 +100,7 @@ async fn compaction_keeps_session_in_bounds() {
     );
     let summary = Arc::new(
         MockProvider::new(vec![ScriptStep::Text(
-            "## Fichiers touchés\n- aucun\n## Décisions\n- résumer\n## Tâches ouvertes\n- n/a\n## État du swarm\n- n/a"
+            "## Touched files\n- none\n## Decisions\n- summarize\n## Open tasks\n- n/a\n## Swarm state\n- n/a"
                 .to_owned(),
         )])
         .with_info(mock_info("mock-sum")),
@@ -117,15 +117,15 @@ async fn compaction_keeps_session_in_bounds() {
     for i in 1..=4usize {
         let (reason, _) = run_turn(
             &engine,
-            &cfg(sid, &format!("t{i}"), &dir, &format!("tour {i}")),
+            &cfg(sid, &format!("t{i}"), &dir, &format!("turn {i}")),
         )
         .await;
-        assert_eq!(reason, StopReason::EndTurn, "tour {i}");
+        assert_eq!(reason, StopReason::EndTurn, "turn {i}");
     }
 
     // An auto compaction was applied.
     let comps = store.load_compactions(sid).await.unwrap();
-    assert_eq!(comps.len(), 1, "une compaction attendue : {comps:?}");
+    assert_eq!(comps.len(), 1, "expected one compaction: {comps:?}");
     assert_eq!(comps[0].trigger, "auto");
     assert!(comps[0].input_tokens > 0);
 
@@ -133,12 +133,12 @@ async fn compaction_keeps_session_in_bounds() {
     // their answer are kept, the prefix is removed.
     let msgs = store.load_messages(sid).await.unwrap();
     let roles: Vec<&str> = msgs.iter().map(|m| m.role.as_str()).collect();
-    assert!(roles.contains(&"compaction"), "résumé absent : {roles:?}");
+    assert!(roles.contains(&"compaction"), "summary missing: {roles:?}");
     assert!(
-        msgs.iter().any(|m| m.content == "tour 4"),
-        "le dernier utilisateur doit être conservé : {roles:?}"
+        msgs.iter().any(|m| m.content == "turn 4"),
+        "the last user must be preserved: {roles:?}"
     );
-    assert!(msgs.len() <= 3, "préfixe non retiré : {msgs:?}");
+    assert!(msgs.len() <= 3, "prefix not removed: {msgs:?}");
 
     // The successful compaction reset the breaker.
     assert_eq!(store.compaction_failures(sid).await.unwrap(), 0);
@@ -185,7 +185,7 @@ async fn breaker_opens_after_repeated_summary_failures() {
     for i in 1..=5usize {
         let (_, _) = run_turn(
             &engine,
-            &cfg(sid, &format!("t{i}"), &dir, &format!("tour {i}")),
+            &cfg(sid, &format!("t{i}"), &dir, &format!("turn {i}")),
         )
         .await;
     }
@@ -193,7 +193,7 @@ async fn breaker_opens_after_repeated_summary_failures() {
     let failures = store.compaction_failures(sid).await.unwrap();
     assert!(
         failures >= 3,
-        "le breaker doit compter ≥ 3 échecs, obtenu {failures}"
+        "the breaker must count ≥ 3 failures, got {failures}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -204,7 +204,7 @@ async fn breaker_opens_after_repeated_summary_failures() {
 /// **before** the model call, so that the context sent to the model stays
 /// under the window (200 K). The suffix (last user + answer) is kept.
 #[tokio::test]
-async fn session_200k_ne_débordé_pas_la_fenêtre() {
+async fn session_200k_does_not_overflow_window() {
     const WINDOW_200K: u32 = 200_000; // auto = 167 000, hard = 177 000 (pct 0.85)
     let dir = std::env::temp_dir().join(format!("nexum-200k-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -235,7 +235,7 @@ async fn session_200k_ne_débordé_pas_la_fenêtre() {
     );
     let summary = Arc::new(
         MockProvider::new(vec![ScriptStep::Text(
-            "## Fichiers touchés\n- n/a\n## Décisions\n- résumer\n## Tâches ouvertes\n- n/a\n## État du swarm\n- n/a"
+            "## Touched files\n- n/a\n## Decisions\n- summarize\n## Open tasks\n- n/a\n## Swarm state\n- n/a"
                 .to_owned(),
         )])
         .with_info(info_200k("mock-sum")),
@@ -252,23 +252,20 @@ async fn session_200k_ne_débordé_pas_la_fenêtre() {
     for i in 1..=3usize {
         // Token budget raised: the mock counts `output_tokens` in chars,
         // a 350 K char answer = 350 K tokens > the 160 K default.
-        let mut c = cfg(sid, &format!("t{i}"), &dir, &format!("tour {i}"));
+        let mut c = cfg(sid, &format!("t{i}"), &dir, &format!("turn {i}"));
         c.budgets.max_tokens = 500_000;
         let (reason, _) = run_turn(&engine, &c).await;
-        assert_eq!(reason, StopReason::EndTurn, "tour {i}");
+        assert_eq!(reason, StopReason::EndTurn, "turn {i}");
     }
 
     // The compaction was applied (auto, since 175 K ∈ [auto, hard)).
     let comps = store.load_compactions(sid).await.unwrap();
-    assert!(
-        !comps.is_empty(),
-        "la compaction doit être appliquée sous 200 K"
-    );
+    assert!(!comps.is_empty(), "compaction must be applied under 200 K");
     assert!(
         comps
             .iter()
             .any(|c| c.trigger == "auto" || c.trigger == "hard"),
-        "déclencheur attendu auto/hard : {:?}",
+        "expected trigger auto/hard: {:?}",
         comps.iter().map(|c| c.trigger.as_str()).collect::<Vec<_>>()
     );
 
@@ -282,11 +279,11 @@ async fn session_200k_ne_débordé_pas_la_fenêtre() {
         .collect();
     assert!(
         big.len() <= 1,
-        "au plus la dernière réponse brute est conservée, obtenu {big:?}"
+        "at most the last raw response is kept, got {big:?}"
     );
     assert!(
-        msgs.iter().any(|m| m.content == "tour 3"),
-        "le dernier utilisateur doit être conservé"
+        msgs.iter().any(|m| m.content == "turn 3"),
+        "the last user must be preserved"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

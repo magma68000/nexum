@@ -55,10 +55,10 @@ async fn secrets_redacted_at_store_boundaries() {
             json!({
                 "op": "write",
                 "path": "a.txt",
-                "content": format!("API_KEY=\"{QUOTED_MARKER}\" et {SK_MARKER}"),
+                "content": format!("API_KEY=\"{QUOTED_MARKER}\" and {SK_MARKER}"),
             }),
         )]),
-        ScriptStep::Text("fin du tour".to_owned()),
+        ScriptStep::Text("end of turn".to_owned()),
     ]));
     let registry = Arc::new(
         Registry::new()
@@ -76,12 +76,12 @@ async fn secrets_redacted_at_store_boundaries() {
     let cfg = TurnConfig {
         session_id: "s1".into(),
         turn_id: "t1".into(),
-        system_prompt: "tu es utile".into(),
+        system_prompt: "you are helpful".into(),
         model: "mock".into(),
         cwd: tmp.clone(),
         budgets: Budgets::default(),
         user_message: Some(format!(
-            "déploie avec {SK_MARKER} et API_KEY=\"{QUOTED_MARKER}\""
+            "deploy with {SK_MARKER} and API_KEY=\"{QUOTED_MARKER}\""
         )),
         compact_pct: 0.85,
         completion: None,
@@ -94,8 +94,8 @@ async fn secrets_redacted_at_store_boundaries() {
         engine.run_turn(&cfg, &cancel, tx),
     )
     .await
-    .expect("le tour doit se terminer")
-    .expect("le tour doit réussir");
+    .expect("the turn must finish")
+    .expect("the turn must succeed");
     assert_eq!(reason, StopReason::EndTurn);
     // The channel is drained to free the sender (turn end reached).
     while rx.recv().await.is_some() {}
@@ -106,13 +106,13 @@ async fn secrets_redacted_at_store_boundaries() {
     for m in &msgs {
         assert!(
             !m.content.contains(SK_MARKER),
-            "secret visible dans {} : {:?}",
+            "secret visible in {}: {:?}",
             m.role,
             m.content
         );
         assert!(
             !m.content.contains(QUOTED_MARKER),
-            "secret visible dans {} : {:?}",
+            "secret visible in {}: {:?}",
             m.role,
             m.content
         );
@@ -120,13 +120,13 @@ async fn secrets_redacted_at_store_boundaries() {
         // containing the escaped args): the document stays parseable.
         if m.role == "assistant" {
             let v: Value = serde_json::from_str(&m.content)
-                .expect("message assistant : JSON valide après redaction");
+                .expect("assistant message: valid JSON after redaction");
             assert!(v["calls"].is_array(), "codec intact : {v}");
         }
     }
     assert!(
         msgs.iter().any(|m| m.content.contains("[REDACTED]")),
-        "marqueur présent dans les messages"
+        "marker present in messages"
     );
 
     // 2. Tool calls: args without secret, JSON parseable, key preserved.
@@ -137,7 +137,7 @@ async fn secrets_redacted_at_store_boundaries() {
     assert!(!args.contains(SK_MARKER), "secret visible : {args:?}");
     assert!(!args.contains(QUOTED_MARKER), "secret visible : {args:?}");
     assert!(args.contains("[REDACTED]"), "args : {args:?}");
-    let v: Value = serde_json::from_str(args).expect("args parseables en JSON après redaction");
+    let v: Value = serde_json::from_str(args).expect("args parseable as JSON after redaction");
     assert_eq!(v["path"], "a.txt");
 
     // 3. Tool result: without secret and already redacted on the engine
@@ -153,12 +153,12 @@ async fn secrets_redacted_at_store_boundaries() {
     assert_eq!(
         nexum_store::redact(&result),
         result,
-        "la sortie d'outil persistée est stable par redaction"
+        "persisted tool output is redaction-stable"
     );
     assert_eq!(
         nexum_store::redact(&args),
         args,
-        "les arguments persistés sont stables par redaction"
+        "persisted arguments are redaction-stable"
     );
 
     let _ = std::fs::remove_dir_all(&tmp);

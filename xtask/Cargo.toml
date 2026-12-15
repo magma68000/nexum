@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Tâches de développement : bench, tck, eval, lint-prompt (NX-002)"
+description = "Development tasks: bench, tck, eval, lint-prompt (NX-002)"
 
 [lints]
 workspace = true

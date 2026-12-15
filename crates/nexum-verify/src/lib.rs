@@ -153,7 +153,7 @@ mod tests {
         assert_eq!(k.total_turns, 0);
         assert_eq!(k.success_rate, 0.0);
         assert!(k.verifier_pass_rate.is_none());
-        assert!(k.is_green(), "corps vide = vert (rien en cours)");
+        assert!(k.is_green(), "empty corpus = green (nothing in progress)");
     }
 
     /// Success rate and cost per turn.
@@ -167,10 +167,10 @@ mod tests {
             ..Default::default()
         };
         let k = compute_kpi(&raw);
-        assert!((k.success_rate - 1.0).abs() < 1e-9, "10/10 réussis");
+        assert!((k.success_rate - 1.0).abs() < 1e-9, "10/10 succeeded");
         assert!(
             (k.cost_per_turn - 100.0).abs() < 1e-9,
-            "1000 tokens / 10 tours"
+            "1000 tokens / 10 turns"
         );
     }
 
@@ -188,7 +188,7 @@ mod tests {
         // The budget is counted in the denominator (false completion).
         assert!(
             (k.success_rate - 0.6).abs() < 1e-9,
-            "seuls verified+end_turn sont succès"
+            "only verified+end_turn are successes"
         );
     }
 

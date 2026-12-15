@@ -138,8 +138,8 @@ mod tests {
     fn printable_keys_feed_the_input_but_control_combos_do_not() {
         let s = idle();
         assert_eq!(
-            map_key(&s, press(KeyCode::Char('é'), KeyModifiers::NONE)),
-            Some(Action::Char('é'))
+            map_key(&s, press(KeyCode::Char('q'), KeyModifiers::NONE)),
+            Some(Action::Char('q'))
         );
         assert_eq!(
             map_key(&s, press(KeyCode::Backspace, KeyModifiers::NONE)),

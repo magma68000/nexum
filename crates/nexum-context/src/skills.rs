@@ -108,15 +108,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("SKILL.md"),
-            "---\nname: rust-review\ndescription: revues Rust\n---\nCorps de la skill.",
+            "---\nname: rust-review\ndescription: Rust reviews\n---\nSkill body.",
         )
         .unwrap();
 
         let skills = list(&root);
         assert_eq!(skills.len(), 1);
         assert_eq!(skills[0].name, "rust-review");
-        assert_eq!(skills[0].description, "revues Rust");
-        assert!(skills[0].body.contains("Corps de la skill"));
+        assert_eq!(skills[0].description, "Rust reviews");
+        assert!(skills[0].body.contains("Skill body"));
 
         let one = load(&root, "rust-review").unwrap();
         assert_eq!(one.name, "rust-review");
@@ -129,7 +129,7 @@ mod tests {
         let root = setup("none");
         std::fs::create_dir_all(&root).unwrap();
         assert!(list(&root).is_empty());
-        assert!(load(&root, "n'importe").is_none());
+        assert!(load(&root, "anything").is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

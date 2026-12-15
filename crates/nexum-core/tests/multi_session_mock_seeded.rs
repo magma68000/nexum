@@ -126,20 +126,20 @@ async fn two_mock_processes_same_store_tool_call_ids_disjoint() {
         Arc::new(AllowAllAsk),
     );
 
-    let (r1, _) = run_turn(&engine1, &cfg(s1, "t1", &dir, "tour s1")).await;
+    let (r1, _) = run_turn(&engine1, &cfg(s1, "t1", &dir, "turn s1")).await;
     assert_eq!(r1, StopReason::EndTurn);
-    let (r2, _) = run_turn(&engine2, &cfg(s2, "t2", &dir, "tour s2")).await;
+    let (r2, _) = run_turn(&engine2, &cfg(s2, "t2", &dir, "turn s2")).await;
     assert_eq!(r2, StopReason::EndTurn);
 
     let tc1 = store.load_tool_calls(s1).await.unwrap();
-    assert_eq!(tc1.len(), 1, "appels de s1 : {tc1:?}");
+    assert_eq!(tc1.len(), 1, "calls of s1: {tc1:?}");
     assert_eq!(tc1[0].id, "call-mock-a1-1");
     assert_eq!(tc1[0].status, "completed");
     let tc2 = store.load_tool_calls(s2).await.unwrap();
-    assert_eq!(tc2.len(), 1, "appels de s2 : {tc2:?}");
+    assert_eq!(tc2.len(), 1, "calls of s2: {tc2:?}");
     assert_eq!(tc2[0].id, "call-mock-b2-1");
     assert_eq!(tc2[0].status, "completed");
-    assert_ne!(tc1[0].id, tc2[0].id, "IDs seedés attendus disjoints");
+    assert_ne!(tc1[0].id, tc2[0].id, "expected disjoint seeded IDs");
 
     // The messages are prefixed by their session.
     let m1 = store.load_messages(s1).await.unwrap();
@@ -147,7 +147,7 @@ async fn two_mock_processes_same_store_tool_call_ids_disjoint() {
     for m in &m1 {
         assert!(
             m.id.starts_with(&format!("{s1}-")),
-            "ID de message non préfixé par {s1} : {}",
+            "message ID not prefixed by {s1}: {}",
             m.id
         );
     }
@@ -156,7 +156,7 @@ async fn two_mock_processes_same_store_tool_call_ids_disjoint() {
     for m in &m2 {
         assert!(
             m.id.starts_with(&format!("{s2}-")),
-            "ID de message non préfixé par {s2} : {}",
+            "message ID not prefixed by {s2}: {}",
             m.id
         );
     }
@@ -214,11 +214,11 @@ async fn two_sessions_compaction_and_tool_no_collision() {
         ]
     };
     let summary1 = Arc::new(
-        MockProvider::new(vec![ScriptStep::Text("résumé structuré".to_owned())])
+        MockProvider::new(vec![ScriptStep::Text("structured summary".to_owned())])
             .with_info(mock_info("mock-sum")),
     );
     let summary2 = Arc::new(
-        MockProvider::new(vec![ScriptStep::Text("résumé structuré".to_owned())])
+        MockProvider::new(vec![ScriptStep::Text("structured summary".to_owned())])
             .with_info(mock_info("mock-sum")),
     );
     let engine1 = TurnEngine::new(
@@ -245,24 +245,24 @@ async fn two_sessions_compaction_and_tool_no_collision() {
     for (engine, sid) in [(&engine1, s1), (&engine2, s2)] {
         // `turn_id`s are globally unique (PK `turns.id`): prefix them with
         // the session.
-        let (r1, _) = run_turn(engine, &cfg(sid, &format!("{sid}-t1"), &dir, "tour 1")).await;
-        assert_eq!(r1, StopReason::EndTurn, "tour 1 de {sid}");
-        let (r2, _) = run_turn(engine, &cfg(sid, &format!("{sid}-t2"), &dir, "tour 2")).await;
-        assert_eq!(r2, StopReason::EndTurn, "tour 2 de {sid}");
+        let (r1, _) = run_turn(engine, &cfg(sid, &format!("{sid}-t1"), &dir, "turn 1")).await;
+        assert_eq!(r1, StopReason::EndTurn, "turn 1 of {sid}");
+        let (r2, _) = run_turn(engine, &cfg(sid, &format!("{sid}-t2"), &dir, "turn 2")).await;
+        assert_eq!(r2, StopReason::EndTurn, "turn 2 of {sid}");
     }
 
     let tc1 = store.load_tool_calls(s1).await.unwrap();
     let tc2 = store.load_tool_calls(s2).await.unwrap();
     for (sid, tcs) in [(s1, &tc1), (s2, &tc2)] {
-        assert_eq!(tcs.len(), 1, "appels de {sid} : {tcs:?}");
+        assert_eq!(tcs.len(), 1, "calls of {sid}: {tcs:?}");
         assert_eq!(tcs[0].status, "completed");
         // Compaction row: trigger `auto`, prefixed ID, tokens > 0.
         let comps = store.load_compactions(sid).await.unwrap();
-        assert_eq!(comps.len(), 1, "compactions de {sid} : {comps:?}");
+        assert_eq!(comps.len(), 1, "compactions for {sid}: {comps:?}");
         assert_eq!(comps[0].trigger, "auto");
         assert!(
             comps[0].id.starts_with(&format!("{sid}-c-")),
-            "ID de compaction non préfixé par {sid} : {}",
+            "compaction ID not prefixed by {sid}: {}",
             comps[0].id
         );
         assert!(comps[0].input_tokens > 0);
@@ -271,16 +271,16 @@ async fn two_sessions_compaction_and_tool_no_collision() {
         let roles: Vec<&str> = msgs.iter().map(|m| m.role.as_str()).collect();
         assert!(
             roles.contains(&"compaction"),
-            "résumé absent pour {sid} : {roles:?}"
+            "summary missing for {sid}: {roles:?}"
         );
         assert!(
-            msgs.iter().any(|m| m.content == "tour 2"),
-            "le dernier utilisateur doit être conservé pour {sid} : {roles:?}"
+            msgs.iter().any(|m| m.content == "turn 2"),
+            "the last user must be preserved for {sid}: {roles:?}"
         );
     }
     assert_ne!(
         tc1[0].id, tc2[0].id,
-        "IDs seedés attendus disjoints : {} / {}",
+        "expected disjoint seeded IDs: {} / {}",
         tc1[0].id, tc2[0].id
     );
     assert_eq!(tc1[0].id, "call-mock-a1-1");

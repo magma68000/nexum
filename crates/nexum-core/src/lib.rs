@@ -235,7 +235,7 @@ pub enum EngineError {
     Provider(#[from] ModelError),
     /// Lost session ownership (lease expired or taken over by another
     /// process) — the turn is dropped (NX-FU-01).
-    #[error("propriété de session perdue (lease expiré ou repris par un autre processus)")]
+    #[error("session ownership lost (lease expired or taken over by another process)")]
     LeaseLost,
     /// Other error.
     #[error("{0}")]
@@ -426,7 +426,7 @@ impl TurnEngine {
             // errors keep the existing behavior (warn + close as `error`).
             Err(EngineError::LeaseLost) => return Err(EngineError::LeaseLost),
             Err(e) => {
-                tracing::warn!(turn = %cfg.turn_id, "tour en erreur : {e}");
+                tracing::warn!(turn = %cfg.turn_id, "turn error: {e}");
                 StopReason::Error
             }
         };
@@ -505,7 +505,7 @@ impl TurnEngine {
                     Ok(f) => final_event = Some(f),
                     Err(ModelError::Aborted) => return Ok(StopReason::Cancelled),
                     Err(e) => {
-                        tracing::warn!(turn = %cfg.turn_id, "flux modèle : {e}");
+                        tracing::warn!(turn = %cfg.turn_id, "model stream: {e}");
                         return Ok(StopReason::Error);
                     }
                 }
@@ -522,7 +522,7 @@ impl TurnEngine {
                 finish_reason: nexum_model::FinishReason::default(),
             })
             else {
-                unreachable!("la boucle ne sort que sur Final ou retour direct");
+                unreachable!("the loop only exits on Final or direct return");
             };
 
             // Budget: spend counted and persisted (NX-007).
@@ -569,7 +569,7 @@ impl TurnEngine {
                 if verdict.pass {
                     // Walkthrough (NX-064): verification summary to the client.
                     let _ = events.send(EngineEvent::TextDelta(format!(
-                        "[vérification : pass — {}]",
+                        "[verification: pass — {}]",
                         criteria.outcome
                     )));
                     return Ok(StopReason::Verified);
@@ -757,8 +757,8 @@ impl TurnEngine {
                     messages.push(ChatMessage::text(
                         MessageRole::System,
                         format!(
-                            "Note (donnée de contexte) : le contexte est estimé à \
-                             {estimated} tokens (seuil warn : {} tokens).",
+                            "Note (context data): context is estimated at \
+                             {estimated} tokens (warn threshold: {} tokens).",
                             th.warn
                         ),
                     ));
@@ -777,7 +777,7 @@ impl TurnEngine {
                     {
                         tracing::info!(
                             session = %cfg.session_id,
-                            "compaction auto NOOP (breaker ouvert : {failures} échecs)"
+                            "auto compaction NOOP (breaker open: {failures} failures)"
                         );
                         return Ok(());
                     }
@@ -862,7 +862,7 @@ impl TurnEngine {
             Ok(s) => s,
             Err(ModelError::Aborted) => return Ok(false),
             Err(e) => {
-                tracing::warn!(turn = %cfg.turn_id, "call de résumé : {e}");
+                tracing::warn!(turn = %cfg.turn_id, "summary call: {e}");
                 self.record_compaction_failure(cfg).await?;
                 return Ok(false);
             }
@@ -874,7 +874,7 @@ impl TurnEngine {
                 Ok(_) => {}
                 Err(ModelError::Aborted) => return Ok(false),
                 Err(e) => {
-                    tracing::warn!(turn = %cfg.turn_id, "flux du résumé : {e}");
+                    tracing::warn!(turn = %cfg.turn_id, "summary stream: {e}");
                     self.record_compaction_failure(cfg).await?;
                     return Ok(false);
                 }
@@ -893,7 +893,7 @@ impl TurnEngine {
         if finish_reason == FinishReason::MaxTokens {
             tracing::info!(
                 turn = %cfg.turn_id,
-                "résumé tronqué (max_tokens) : compaction en NOOP"
+                "summary truncated (max_tokens): compaction NOOP"
             );
             self.record_compaction_failure(cfg).await?;
             return Ok(false);
@@ -948,7 +948,7 @@ impl TurnEngine {
             trigger,
             prefix_tokens,
             retained,
-            "compaction appliquée"
+            "compaction applied"
         );
         Ok(true)
     }
@@ -965,8 +965,8 @@ impl TurnEngine {
         if opened {
             tracing::warn!(
                 session = %cfg.session_id,
-                "breaker de compaction ouvert : l'auto passe en NOOP \
-                 ({new_failures} échecs consécutifs)"
+                "compaction breaker open: auto switches to NOOP \
+                 ({new_failures} consecutive failures)"
             );
         }
         Ok(())
@@ -1045,7 +1045,7 @@ impl TurnEngine {
                                 .copied()
                                 .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
                                 .unwrap_or("<payload opaque>");
-                            tracing::debug!(tool_call = %call.id, "panic de l'outil : {detail}");
+                            tracing::debug!(tool_call = %call.id, "tool panic: {detail}");
                             Err(ToolTaskFailure::Panic)
                         }
                     };
@@ -1148,7 +1148,7 @@ async fn join_one_read(
             results[i] = Some(failed_call_terminal(store, events, &calls[i].id, &failure).await);
         }
         Some(Err(je)) => {
-            tracing::error!(error = %je, "tâche de lecture : JoinError inattendue");
+            tracing::error!(error = %je, "read task: unexpected JoinError");
         }
         None => {}
     }
@@ -1184,8 +1184,8 @@ async fn finalize_lost_slots(
     store: &Store,
     events: &mpsc::UnboundedSender<EngineEvent>,
 ) {
-    const LOST_CLOSE: &str = "état terminal inconnu (tâche perdue)";
-    const LOST_OUTPUT: &str = "erreur interne : tâche perdue";
+    const LOST_CLOSE: &str = "unknown terminal state (task lost)";
+    const LOST_OUTPUT: &str = "internal error: task lost";
     for (i, slot) in results.iter_mut().enumerate() {
         if slot.is_some() {
             continue;
@@ -1206,8 +1206,8 @@ async fn finalize_lost_slots(
 
 /// Fixed outputs of the synthetic terminal states for internal failure —
 /// never the error detail nor a panic payload (rule 6).
-const ENGINE_CLOSE: &str = "erreur interne du harness ; état incertain";
-const ENGINE_OUTPUT: &str = "erreur interne : échec de l'exécution de l'outil";
+const ENGINE_CLOSE: &str = "internal harness error; uncertain state";
+const ENGINE_OUTPUT: &str = "internal error: tool execution failed";
 
 /// Best-effort terminal close of a tool call (NX-010): a call already
 /// closed by a takeover is silently ignored (`ToolCallAlreadyClosed`,
@@ -1250,8 +1250,8 @@ async fn failed_call_terminal(
     id: &str,
     failure: &ToolTaskFailure,
 ) -> ToolExecution {
-    const PANIC_CLOSE: &str = "panic de l'outil ; effet externe incertain";
-    const PANIC_OUTPUT: &str = "erreur interne : panic de l'outil";
+    const PANIC_CLOSE: &str = "tool panic; uncertain external effect";
+    const PANIC_OUTPUT: &str = "internal error: tool panic";
     let (close, output) = match failure {
         ToolTaskFailure::Engine(e) => {
             tracing::warn!(tool_call = %id, error = %e, "tool execution failed");
@@ -1348,17 +1348,17 @@ async fn execute_one(
             store,
             &call.id,
             ToolStatus::Denied.as_str(),
-            Some("refusé par politique"),
+            Some("refused by policy"),
         )
         .await?;
         let _ = events.send(EngineEvent::ToolCallFinished {
             id: call.id.clone(),
             status: ToolStatus::Denied,
-            output: "refusé par politique".to_owned(),
+            output: "refused by policy".to_owned(),
         });
         return Ok(ToolExecution {
             id: call.id.clone(),
-            output: "appel d'outil refusé par la politique de permissions".to_owned(),
+            output: "tool call refused by the permissions policy".to_owned(),
         });
     }
 
@@ -1385,10 +1385,10 @@ async fn execute_one(
         {
             tracing::info!(
                 tool_call = %call.id,
-                "AllowAlways non persisté (commande shell composée, cible vide ou secret détecté dans la cible) : downgrade AllowOnce"
+                "AllowAlways not persisted (compound shell command, empty target or secret detected in target): downgrade to AllowOnce"
             );
         } else if let Err(e) = gate.remember(Some(session), &scope, &target, true).await {
-            tracing::warn!(error = %e, "gate.remember : règle AllowAlways non persistée");
+            tracing::warn!(error = %e, "gate.remember: AllowAlways rule not persisted");
         }
     }
 
@@ -1398,7 +1398,7 @@ async fn execute_one(
     let (status, output) = if cancel.is_cancelled() && !matches!(status, ToolStatus::Completed) {
         (
             ToolStatus::Cancelled,
-            "opération annulée (annulation du tour)".to_owned(),
+            "operation cancelled (turn cancellation)".to_owned(),
         )
     } else {
         (status, output)
@@ -1475,9 +1475,9 @@ async fn run_tool(
         }
         Err(ToolError::Cancelled) => (
             ToolStatus::Cancelled,
-            "opération annulée (annulation du tour)".to_owned(),
+            "operation cancelled (turn cancellation)".to_owned(),
         ),
-        Err(e) => (ToolStatus::Failed, format!("erreur d'outil : {e}")),
+        Err(e) => (ToolStatus::Failed, format!("tool error: {e}")),
     }
 }
 
@@ -1579,7 +1579,7 @@ mod tests {
         ) -> TestBoxFuture<'_, Result<ToolResult, ToolError>> {
             Box::pin(async {
                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                Ok(ToolResult::text("lent mais ok"))
+                Ok(ToolResult::text("slow but ok"))
             })
         }
     }
@@ -1658,7 +1658,7 @@ mod tests {
         TurnConfig {
             session_id: "s1".into(),
             turn_id: "t1".into(),
-            system_prompt: "tu es utile".into(),
+            system_prompt: "you are helpful".into(),
             model: "mock".into(),
             cwd: tmp.to_path_buf(),
             budgets: Budgets::default(),
@@ -1686,14 +1686,14 @@ mod tests {
         let _ = std::fs::create_dir_all(&tmp);
         let eng = engine(
             &tmp,
-            vec![nexum_model::mock::ScriptStep::Text("c'est fait".into())],
+            vec![nexum_model::mock::ScriptStep::Text("it's done".into())],
         )
         .await;
         let (reason, events) = run(&eng, &cfg(&tmp)).await;
         assert_eq!(reason, StopReason::EndTurn);
         assert!(events.iter().any(|e| matches!(
             e,
-            EngineEvent::TextDelta(t) if t == "c'est fait"
+            EngineEvent::TextDelta(t) if t == "it's done"
         )));
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -1702,7 +1702,7 @@ mod tests {
     async fn tool_call_gets_final_status_and_result_is_injected() {
         let tmp = std::env::temp_dir().join(format!("nexum-core-tool-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&tmp);
-        std::fs::write(tmp.join("a.txt"), "contenu A").unwrap();
+        std::fs::write(tmp.join("a.txt"), "content A").unwrap();
         let eng = engine(
             &tmp,
             vec![
@@ -1710,7 +1710,7 @@ mod tests {
                     "fs".into(),
                     serde_json::json!({"op": "read", "path": "a.txt"}),
                 )]),
-                nexum_model::mock::ScriptStep::Text("j'ai lu le fichier".into()),
+                nexum_model::mock::ScriptStep::Text("I read the file".into()),
             ],
         )
         .await;
@@ -1730,7 +1730,7 @@ mod tests {
             .unwrap()
         {
             assert_eq!(*status, ToolStatus::Completed);
-            assert!(output.contains("contenu A"), "sortie : {output}");
+            assert!(output.contains("content A"), "output: {output}");
         }
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -1754,7 +1754,7 @@ mod tests {
                 "shell".into(),
                 serde_json::json!({ "command": "echo x && echo y" }),
             )]),
-            nexum_model::mock::ScriptStep::Text("fin".into()),
+            nexum_model::mock::ScriptStep::Text("done".into()),
         ]));
         let registry = Arc::new(
             Registry::new()
@@ -1778,11 +1778,11 @@ mod tests {
                     ..
                 }
             )),
-            "la commande composée s'exécute (comportement AllowOnce)"
+            "compound command executes (AllowOnce behavior)"
         );
         assert!(
             check.permission_rules("s1").await.unwrap().is_empty(),
-            "aucune règle ne doit être persistée pour une commande composée"
+            "no rule must be persisted for a compound command"
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -1806,7 +1806,7 @@ mod tests {
                 "shell".into(),
                 serde_json::json!({ "command": "echo hello" }),
             )]),
-            nexum_model::mock::ScriptStep::Text("fin".into()),
+            nexum_model::mock::ScriptStep::Text("done".into()),
         ]));
         let registry = Arc::new(
             Registry::new()
@@ -1823,12 +1823,12 @@ mod tests {
         let (reason, _) = run(&eng, &cfg(&tmp)).await;
         assert_eq!(reason, StopReason::EndTurn);
         let rules = check.permission_rules("s1").await.unwrap();
-        assert_eq!(rules.len(), 1, "la règle « toujours » est persistée");
+        assert_eq!(rules.len(), 1, "the \"always\" rule is persisted");
         assert_eq!(rules[0].scope, "shell");
         assert_eq!(rules[0].decision, "allow");
         assert!(
             rules[0].rule.contains("echo hello"),
-            "préfixe = commande complète : {:?}",
+            "prefix = full command: {:?}",
             rules[0].rule
         );
         let _ = std::fs::remove_dir_all(&tmp);
@@ -1855,9 +1855,9 @@ mod tests {
         let provider = Arc::new(MockProvider::new(vec![
             nexum_model::mock::ScriptStep::ToolCalls(vec![(
                 "shell".into(),
-                serde_json::json!({}), // pas de `command` → cible vide
+                serde_json::json!({}), // no `command` → empty target
             )]),
-            nexum_model::mock::ScriptStep::Text("fin".into()),
+            nexum_model::mock::ScriptStep::Text("done".into()),
         ]));
         let registry = Arc::new(
             Registry::new()
@@ -1883,11 +1883,11 @@ mod tests {
                     ..
                 }
             )),
-            "l'appel a suivi la voie AllowOnce (statut final écrit)"
+            "the call followed the AllowOnce path (terminal status written)"
         );
         assert!(
             check.permission_rules("s1").await.unwrap().is_empty(),
-            "aucune règle ne doit être persistée pour une cible vide (règle `{{}}` = tout le scope)"
+            "no rule must be persisted for an empty target (`{{}}` rule = whole scope)"
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -1926,7 +1926,7 @@ mod tests {
                         "shell".into(),
                         serde_json::json!({ "command": command }),
                     )]),
-                    nexum_model::mock::ScriptStep::Text("fin".into()),
+                    nexum_model::mock::ScriptStep::Text("done".into()),
                 ],
                 seed,
             ));
@@ -1954,7 +1954,7 @@ mod tests {
                         ..
                     }
                 )),
-                "la commande s'exécute (comportement AllowOnce)"
+                "the command executes (AllowOnce behavior)"
             );
         }
         // Two turns → two votes: the 2nd identical command goes through the
@@ -1963,11 +1963,11 @@ mod tests {
         assert_eq!(
             asker.asks.load(std::sync::atomic::Ordering::Relaxed),
             2,
-            "chaque tour doit solliciter le vote : aucune règle n'a été persistée"
+            "each turn must request a vote: no rule was persisted"
         );
         assert!(
             check.permission_rules("s1").await.unwrap().is_empty(),
-            "aucune règle ne doit être persistée (secret dans la cible)"
+            "no rule must be persisted (secret in target)"
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -1984,7 +1984,7 @@ mod tests {
             .await
             .unwrap();
         let provider = Arc::new(MockProvider::new(vec![
-            nexum_model::mock::ScriptStep::Text("début".into()),
+            nexum_model::mock::ScriptStep::Text("start".into()),
         ]));
         let registry = Arc::new(Registry::new());
         let gate = Arc::new(PermissionGate::new(store.clone()));
@@ -2013,7 +2013,7 @@ mod tests {
                     "fs".into(),
                     serde_json::json!({ "op": "read", "path": "a.txt" }),
                 )]),
-                nexum_model::mock::ScriptStep::Text("jamais atteint".into()),
+                nexum_model::mock::ScriptStep::Text("never reached".into()),
             ],
         )
         .await;
@@ -2026,7 +2026,7 @@ mod tests {
         let err = eng.run_turn(&c, &cancel, tx).await.unwrap_err();
         assert!(
             matches!(err, EngineError::LeaseLost),
-            "erreur inattendue : {err:?}"
+            "unexpected error: {err:?}"
         );
         // The turn stayed open: no silent `end_turn`.
         let check = Store::open(&tmp.join(format!("core-{}.db", std::process::id())))
@@ -2035,7 +2035,7 @@ mod tests {
         assert_eq!(
             check.turn_stop_reason("t1").await.unwrap(),
             None,
-            "le tour ne doit pas être clos en silence"
+            "the turn must not be silently closed"
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -2070,14 +2070,14 @@ mod tests {
         let _ = std::fs::create_dir_all(&tmp);
         let verdict_fail = serde_json::json!({
             "pass": true,
-            "evidence": [{ "criterion": "les tests passent", "tool_call_id": "call-mock-999" }],
+            "evidence": [{ "criterion": "tests pass", "tool_call_id": "call-mock-999" }],
             "missing": []
         })
         .to_string();
         let mut script = Vec::new();
         for i in 0..4usize {
             script.push(nexum_model::mock::ScriptStep::Text(if i == 0 {
-                "C'est fait, les tests passent.".to_owned()
+                "It's done, tests pass.".to_owned()
             } else {
                 "OK.".to_owned()
             }));
@@ -2089,7 +2089,7 @@ mod tests {
         cfg.completion = Some(
             CompletionCriteria::from_json(&serde_json::json!({
                 "outcome": "tests OK",
-                "done_when": ["les tests passent"]
+                "done_when": ["tests pass"]
             }))
             .unwrap(),
         );
@@ -2099,12 +2099,12 @@ mod tests {
         assert_eq!(
             reason,
             StopReason::Budget,
-            "fausse complétion : le tour ne doit pas finir `verified`"
+            "false completion: the turn must not end `verified`"
         );
         assert_eq!(
             provider.remaining_steps(),
             0,
-            "1 vérification par fin de tour (4 fins = 4 appels vérificateur)"
+            "1 verification per turn end (4 ends = 4 verifier calls)"
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -2126,13 +2126,13 @@ mod tests {
             .collect();
         let verdict_pass = serde_json::json!({
             "pass": true,
-            "evidence": [{ "criterion": "les tests passent", "tool_call_id": "call-mock-1" }],
+            "evidence": [{ "criterion": "tests pass", "tool_call_id": "call-mock-1" }],
             "missing": []
         })
         .to_string();
         let provider = Arc::new(MockProvider::new(vec![
             nexum_model::mock::ScriptStep::ToolCalls(reads),
-            nexum_model::mock::ScriptStep::Text("Terminé.".to_owned()),
+            nexum_model::mock::ScriptStep::Text("Done.".to_owned()),
             nexum_model::mock::ScriptStep::Text(verdict_pass),
         ]));
         let eng = engine_with_provider(&tmp, provider.clone()).await;
@@ -2140,14 +2140,14 @@ mod tests {
         cfg.completion = Some(
             CompletionCriteria::from_json(&serde_json::json!({
                 "outcome": "tests OK",
-                "done_when": ["les tests passent"]
+                "done_when": ["tests pass"]
             }))
             .unwrap(),
         );
         let cancel = CancellationToken::new();
         let (tx, _rx) = mpsc::unbounded_channel();
         let reason = eng.run_turn(&cfg, &cancel, tx).await.unwrap();
-        assert_eq!(reason, StopReason::Verified, "pass prouvé → `verified`");
+        assert_eq!(reason, StopReason::Verified, "proven pass -> `verified`");
         // 3 model calls in total (2 main + 1 verifier): no per-tool-call
         // verification (10 tools ≠ 10 verifications).
         assert_eq!(provider.remaining_steps(), 0);
@@ -2182,7 +2182,7 @@ mod tests {
         let _ = std::fs::create_dir_all(&tmp);
         std::fs::write(tmp.join("a.txt"), "contenu").unwrap();
         // 3 tool-call iterations (1 step each, usage 12+0) then 1 text
-        // iteration ("fin", usage 12+3): Σ = 3×12 + 15 = 51.
+        // iteration ("end", usage 12+3): Σ = 3×12 + 15 = 51.
         let mut script: Vec<nexum_model::mock::ScriptStep> = (0..3)
             .map(|_| {
                 nexum_model::mock::ScriptStep::ToolCalls(vec![(
@@ -2191,7 +2191,7 @@ mod tests {
                 )])
             })
             .collect();
-        script.push(nexum_model::mock::ScriptStep::Text("fin".into()));
+        script.push(nexum_model::mock::ScriptStep::Text("end".into()));
         let eng = engine(&tmp, script).await;
         let (reason, events) = run(&eng, &cfg(&tmp)).await;
         assert_eq!(reason, StopReason::EndTurn);
@@ -2204,7 +2204,7 @@ mod tests {
         let b = check.load_budget("s1").await.unwrap().unwrap();
         assert_eq!(
             b.spent_tokens, expected,
-            "spent_tokens == Σ deltas (bug P0-B avant fix : 123, cumuls re-additionnés)"
+            "spent_tokens == Σ deltas (P0-B bug before fix: 123, re-added totals)"
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -2223,7 +2223,7 @@ mod tests {
                     "fs".into(),
                     serde_json::json!({ "op": "read", "path": "a.txt" }),
                 )]),
-                nexum_model::mock::ScriptStep::Text("premier".into()),
+                nexum_model::mock::ScriptStep::Text("initial".into()),
                 nexum_model::mock::ScriptStep::Text("second".into()),
             ],
         )
@@ -2247,11 +2247,11 @@ mod tests {
             .await
             .unwrap();
         let b = check.load_budget("s1").await.unwrap().unwrap();
-        assert_eq!(b.spent_tokens, 49, "31 + 18 : cumul exact des deux tours");
+        assert_eq!(b.spent_tokens, 49, "31 + 18: exact total of both turns");
         assert_eq!(
             b.spent_tokens,
             d1 + d2,
-            "spent_tokens == Σ deltas des deux tours, sans reset ni double comptage"
+            "spent_tokens == sum of deltas for both turns, no reset or double counting"
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -2265,7 +2265,7 @@ mod tests {
         let _ = std::fs::create_dir_all(&tmp);
         let eng = engine(
             &tmp,
-            vec![nexum_model::mock::ScriptStep::Text("réponse".into())],
+            vec![nexum_model::mock::ScriptStep::Text("response".into())],
         )
         .await;
         let mut c = cfg(&tmp);
@@ -2286,7 +2286,7 @@ mod tests {
     async fn panicking_read_tool_fails_terminal_and_turn_continues() {
         let tmp = std::env::temp_dir().join(format!("nexum-core-panic-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&tmp);
-        std::fs::write(tmp.join("a.txt"), "contenu A").unwrap();
+        std::fs::write(tmp.join("a.txt"), "content A").unwrap();
         let store_path = tmp.join("panic.db");
         let _ = std::fs::remove_file(&store_path);
         let store = Store::open(&store_path).await.unwrap();
@@ -2302,11 +2302,11 @@ mod tests {
                     serde_json::json!({ "op": "read", "path": "a.txt" }),
                 ),
             ]),
-            nexum_model::mock::ScriptStep::Text("fin".into()),
+            nexum_model::mock::ScriptStep::Text("done".into()),
         ]));
         let registry = Arc::new(Registry::new().register(FsTool::tool()).register(Tool::new(
             "panic_tool",
-            "panique (test)",
+            "panic (test)",
             serde_json::json!({}),
             Arc::new(PanicTool),
         )));
@@ -2322,16 +2322,16 @@ mod tests {
         assert_eq!(
             reason,
             StopReason::EndTurn,
-            "le tour continue après le panic"
+            "the turn continues after the panic"
         );
 
         // Failed event emitted with the fixed output (panic payload absent).
         assert!(
             events.iter().any(|e| matches!(e,
                 EngineEvent::ToolCallFinished { status: ToolStatus::Failed, output, .. }
-                    if output == "erreur interne : panic de l'outil"
+                    if output == "internal error: tool panic"
             )),
-            "événement Failed attendu : {events:?}"
+            "expected Failed event: {events:?}"
         );
 
         // Persisted trace: the panicked one is `failed` with the terminal
@@ -2341,29 +2341,29 @@ mod tests {
         let panicked = calls
             .iter()
             .find(|c| c.status == "failed")
-            .expect("l'appel paniqué");
+            .expect("the panicked call");
         assert_eq!(
             panicked.result.as_deref(),
-            Some("panic de l'outil ; effet externe incertain")
+            Some("tool panic; uncertain external effect")
         );
         assert!(
             !panicked.result.as_deref().unwrap().contains("boom"),
-            "payload du panic absent du résultat"
+            "panic payload absent from result"
         );
         assert!(
             calls.iter().any(|c| c.status == "completed"),
-            "la sœur a livré son résultat : {calls:?}"
+            "the sister delivered its result: {calls:?}"
         );
 
         // Exactly one tool reply per call in the history.
         let msgs = store.load_messages("s1").await.unwrap();
         let tools: Vec<&StoredMessage> = msgs.iter().filter(|m| m.role == "tool").collect();
-        assert_eq!(tools.len(), 2, "une réponse tool par appel : {tools:?}");
+        assert_eq!(tools.len(), 2, "one tool response per call: {tools:?}");
         assert!(
             tools
                 .iter()
-                .any(|m| m.content.contains("erreur interne : panic de l'outil")),
-            "sortie fixe injectée dans l'historique : {tools:?}"
+                .any(|m| m.content.contains("internal error: tool panic")),
+            "fixed output injected into history: {tools:?}"
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -2377,7 +2377,7 @@ mod tests {
     async fn read_task_store_error_gets_terminal_state() {
         let tmp = std::env::temp_dir().join(format!("nexum-core-readfail-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&tmp);
-        std::fs::write(tmp.join("a.txt"), "contenu A").unwrap();
+        std::fs::write(tmp.join("a.txt"), "content A").unwrap();
         std::fs::write(tmp.join("b.txt"), "contenu B").unwrap();
         let store_path = tmp.join("readfail.db");
         let _ = std::fs::remove_file(&store_path);
@@ -2416,7 +2416,7 @@ mod tests {
                     serde_json::json!({ "op": "read", "path": "b.txt" }),
                 ),
             ]),
-            nexum_model::mock::ScriptStep::Text("fin".into()),
+            nexum_model::mock::ScriptStep::Text("done".into()),
         ]));
         let registry = Arc::new(
             Registry::new()
@@ -2435,16 +2435,16 @@ mod tests {
         assert_eq!(
             reason,
             StopReason::EndTurn,
-            "les sœurs livrent, le tour finit"
+            "the sisters deliver, the turn ends"
         );
 
         // Failed event with the fixed output (store error detail absent).
         assert!(
             events.iter().any(|e| matches!(e,
                 EngineEvent::ToolCallFinished { status: ToolStatus::Failed, output, .. }
-                    if output == "erreur interne : échec de l'exécution de l'outil"
+                    if output == "internal error: tool execution failed"
             )),
-            "événement Failed attendu : {events:?}"
+            "expected Failed event: {events:?}"
         );
 
         // The sister is complete; the pre-written row (already closed) is
@@ -2452,22 +2452,19 @@ mod tests {
         // final status.
         let calls = store.load_tool_calls("s1").await.unwrap();
         let s1 = calls.iter().find(|c| c.id == "call-mock-1").unwrap();
-        assert_eq!(s1.status, "completed", "sœur complète : {calls:?}");
+        assert_eq!(s1.status, "completed", "completed sister: {calls:?}");
         let s2 = calls.iter().find(|c| c.id == "call-mock-2").unwrap();
-        assert_eq!(
-            s2.status, "completed",
-            "row pré-close préservée : {calls:?}"
-        );
+        assert_eq!(s2.status, "completed", "pre-close row preserved: {calls:?}");
 
         // One tool reply per call, including for the failed call.
         let msgs = store.load_messages("s1").await.unwrap();
         let tools: Vec<&StoredMessage> = msgs.iter().filter(|m| m.role == "tool").collect();
-        assert_eq!(tools.len(), 2, "une réponse tool par appel : {tools:?}");
+        assert_eq!(tools.len(), 2, "one tool response per call: {tools:?}");
         assert!(
-            tools.iter().any(|m| m
-                .content
-                .contains("erreur interne : échec de l'exécution de l'outil")),
-            "sortie synthétique persistée : {tools:?}"
+            tools
+                .iter()
+                .any(|m| m.content.contains("internal error: tool execution failed")),
+            "synthetic output persisted: {tools:?}"
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -2511,7 +2508,7 @@ mod tests {
                 ("slow_tool".into(), serde_json::json!({})),
                 ("shell".into(), serde_json::json!({ "command": "echo x" })),
             ]),
-            nexum_model::mock::ScriptStep::Text("jamais atteint".into()),
+            nexum_model::mock::ScriptStep::Text("never reached".into()),
         ]));
         let registry = Arc::new(
             Registry::new()
@@ -2532,7 +2529,7 @@ mod tests {
             Arc::new(AllowAllAsk),
         );
         let (reason, _) = run(&eng, &cfg(&tmp)).await;
-        assert_eq!(reason, StopReason::Error, "l'erreur mutative se propage");
+        assert_eq!(reason, StopReason::Error, "the mutating error propagates");
 
         // Every row has a final status: the in-flight reads were drained
         // BEFORE propagation (without the drain, the JoinSet drop would
@@ -2542,7 +2539,7 @@ mod tests {
         assert_eq!(calls.len(), 3, "{calls:?}");
         for id in ["call-mock-1", "call-mock-2"] {
             let c = calls.iter().find(|c| c.id == id).expect(id);
-            assert_eq!(c.status, "completed", "lecture drainée : {calls:?}");
+            assert_eq!(c.status, "completed", "read drained: {calls:?}");
         }
 
         // Valid history despite the error: ONE tool reply per assistant
@@ -2560,13 +2557,13 @@ mod tests {
         assert_eq!(
             replies.len(),
             3,
-            "une réponse tool par appel (3 calls) : {replies:?}"
+            "one tool response per call (3 calls): {replies:?}"
         );
         for id in ["call-mock-1", "call-mock-2", "call-mock-3"] {
             assert_eq!(
                 replies.iter().filter(|r| **r == id).count(),
                 1,
-                "exactement 1 réponse pour {id} : {replies:?}"
+                "exactly 1 response for {id}: {replies:?}"
             );
         }
         // The failed mutative call carries the fixed synthetic output —
@@ -2574,11 +2571,11 @@ mod tests {
         let syn = msgs
             .iter()
             .find(|m| m.role == "tool" && m.content.contains("call-mock-3"))
-            .expect("réponse synthétique du mutatif");
+            .expect("synthetic response of the mutating call");
         assert!(
             syn.content
-                .contains("erreur interne : échec de l'exécution de l'outil"),
-            "sortie synthétique attendue : {syn:?}"
+                .contains("internal error: tool execution failed"),
+            "expected synthetic output: {syn:?}"
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -2605,7 +2602,7 @@ mod tests {
         // Post-crash state: assistant with 2 calls, only one tool reply
         // persisted, the second call left `in_progress`.
         let assistant = codec::encode_assistant(&ChatMessage::assistant_with_calls(
-            "je lis deux fichiers",
+            "I read two files",
             vec![
                 ModelToolCall {
                     id: "call-a".into(),
@@ -2640,7 +2637,7 @@ mod tests {
                 "t1",
                 seq,
                 "tool",
-                &codec::encode_tool("call-a", "contenu A"),
+                &codec::encode_tool("call-a", "content A"),
                 None,
             )
             .await
@@ -2650,7 +2647,7 @@ mod tests {
             .await
             .unwrap();
         store
-            .finish_tool_call("call-a", "completed", Some("contenu A"))
+            .finish_tool_call("call-a", "completed", Some("content A"))
             .await
             .unwrap();
         store
@@ -2683,14 +2680,14 @@ mod tests {
             assert_eq!(
                 replies.iter().filter(|id| **id == call.id).count(),
                 1,
-                "exactement 1 réponse tool pour {} : {replies:?}",
+                "exactly 1 tool response for {}: {replies:?}",
                 call.id
             );
         }
         assert_eq!(
             replies.len(),
             assistants[0].tool_calls.len(),
-            "pas de réponse superflue"
+            "no superfluous response"
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -2721,7 +2718,7 @@ mod tests {
         // the current turn.
         store.begin_turn("t1", "s1").await.unwrap();
         store
-            .apply_compaction("s1", "t1", 1, "auto", 100, "résumé initial", 0)
+            .apply_compaction("s1", "t1", 1, "auto", 100, "initial summary", 0)
             .await
             .unwrap();
         let seq = store.next_seq("s1").await.unwrap();
@@ -2732,7 +2729,7 @@ mod tests {
                 "t1",
                 seq,
                 "user",
-                "tour suivant",
+                "next turn",
                 None,
             )
             .await
@@ -2745,7 +2742,7 @@ mod tests {
                 "t1",
                 seq,
                 "assistant",
-                "réponse",
+                "response",
                 None,
             )
             .await
@@ -2754,7 +2751,7 @@ mod tests {
         // Summary provider with ONE step: intact after the call = no
         // provider call happened.
         let summary = Arc::new(MockProvider::new(vec![
-            nexum_model::mock::ScriptStep::Text("résumé jamais produit".into()),
+            nexum_model::mock::ScriptStep::Text("summary never produced".into()),
         ]));
         let main = Arc::new(MockProvider::new(Vec::new()));
         let registry = Arc::new(Registry::new());
@@ -2764,7 +2761,7 @@ mod tests {
 
         // In-memory context, rebuilt as the engine does.
         let stored = store.load_messages("s1").await.unwrap();
-        let mut messages = history_to_chat("tu es utile", &stored);
+        let mut messages = history_to_chat("you are helpful", &stored);
         let cancel = CancellationToken::new();
         let (tx, _rx) = mpsc::unbounded_channel();
         let applied = eng
@@ -2773,27 +2770,23 @@ mod tests {
             .unwrap();
         assert!(
             !applied,
-            "frontière déjà compactée (split == 1) : NOOP attendu"
+            "boundary already compacted (split == 1): NOOP expected"
         );
 
         assert_eq!(
             summary.remaining_steps(),
             1,
-            "aucun call provider de résumé ne doit être consommé"
+            "no summary provider call must be consumed"
         );
         assert_eq!(
             store.compaction_failures("s1").await.unwrap(),
             0,
-            "aucun burn de breaker attendu"
+            "no breaker burn expected"
         );
         let comps = store.load_compactions("s1").await.unwrap();
-        assert_eq!(comps.len(), 1, "trace initiale inchangée : {comps:?}");
+        assert_eq!(comps.len(), 1, "initial trace unchanged: {comps:?}");
         let msgs = store.load_messages("s1").await.unwrap();
-        assert_eq!(
-            msgs.len(),
-            3,
-            "historique intact (pas de DELETE) : {msgs:?}"
-        );
+        assert_eq!(msgs.len(), 3, "history intact (no DELETE): {msgs:?}");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -2819,7 +2812,7 @@ mod tests {
         let seq = store.next_seq("s1").await.unwrap();
         store
             .record_tool_call(
-                "call-perdu",
+                "call-lost",
                 "s1",
                 "t1",
                 seq,
@@ -2832,7 +2825,7 @@ mod tests {
             .unwrap();
 
         let calls = vec![ModelToolCall {
-            id: "call-perdu".into(),
+            id: "call-lost".into(),
             name: "fs".into(),
             arguments: serde_json::json!({}),
         }];
@@ -2840,26 +2833,26 @@ mod tests {
             None,
             Some(ToolExecution {
                 id: "call-ok".into(),
-                output: "sœur saine".into(),
+                output: "healthy sister".into(),
             }),
         ];
         let (tx, mut rx) = mpsc::unbounded_channel();
         finalize_lost_slots(&mut results, &calls, &store, &tx).await;
 
         // Lost slot filled with the fixed output; healthy slot unchanged.
-        assert_eq!(results[0].as_ref().unwrap().id, "call-perdu");
+        assert_eq!(results[0].as_ref().unwrap().id, "call-lost");
         assert_eq!(
             results[0].as_ref().unwrap().output,
-            "erreur interne : tâche perdue"
+            "internal error: task lost"
         );
-        assert_eq!(results[1].as_ref().unwrap().output, "sœur saine");
+        assert_eq!(results[1].as_ref().unwrap().output, "healthy sister");
         // Store trace: final status `failed` with the terminal text.
         let rows = store.load_tool_calls("s1").await.unwrap();
-        let c = rows.iter().find(|c| c.id == "call-perdu").unwrap();
+        let c = rows.iter().find(|c| c.id == "call-lost").unwrap();
         assert_eq!(c.status, "failed", "{rows:?}");
         assert_eq!(
             c.result.as_deref(),
-            Some("état terminal inconnu (tâche perdue)")
+            Some("unknown terminal state (task lost)")
         );
         // Terminal event emitted ("ToolCallFinished always emitted"
         // invariant, NX-010).

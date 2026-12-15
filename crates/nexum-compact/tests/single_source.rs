@@ -37,7 +37,7 @@ fn threshold_constants_are_defined_only_in_nexum_compact() {
     let workspace = compact
         .parent()
         .and_then(Path::parent)
-        .expect("racine du workspace au-dessus de crates/nexum-compact");
+        .expect("workspace root above crates/nexum-compact");
 
     let mut offenders: Vec<String> = Vec::new();
     let mut scan = |path: &Path| {
@@ -54,7 +54,7 @@ fn threshold_constants_are_defined_only_in_nexum_compact() {
         for name in CONSTANT_NAMES {
             // Redefinition: "const NAME" (not the "use/::NAME" usage).
             if text.contains(&format!("const {name}")) {
-                offenders.push(format!("{rel} : {name}"));
+                offenders.push(format!("{rel}: {name}"));
             }
         }
     };
@@ -64,7 +64,7 @@ fn threshold_constants_are_defined_only_in_nexum_compact() {
     }
     assert!(
         offenders.is_empty(),
-        "constantes de seuils redéfinies hors nexum-compact : {}",
+        "threshold constants redefined outside nexum-compact: {}",
         offenders.join(", ")
     );
 }

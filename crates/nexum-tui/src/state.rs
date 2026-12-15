@@ -398,8 +398,8 @@ pub fn reduce(state: &mut AppState, action: Action) -> Option<Command> {
             state.drop_empty_assistant();
             state.lease_lost = true;
             state.trans.push(TransItem::Note(
-                "session perdue : lease expiré ou repris par un autre processus — \
-                 /clear pour une nouvelle conversation"
+                "session lost: lease expired or taken over by another process — \
+                 /clear for a new conversation"
                     .to_owned(),
             ));
             state.scroll = 0;
@@ -456,7 +456,7 @@ pub fn reduce(state: &mut AppState, action: Action) -> Option<Command> {
             }
         }
         Action::CtrlCIdle => {
-            state.notice = Some("Ctrl+C une deuxième fois pour quitter".to_owned());
+            state.notice = Some("Ctrl+C a second time to quit".to_owned());
             None
         }
         Action::ToggleTool => {
@@ -506,7 +506,7 @@ fn submit(state: &mut AppState) -> Option<Command> {
         return None;
     }
     if state.turn == TurnPhase::Running {
-        state.notice = Some("tour en cours — Échap pour interrompre".to_owned());
+        state.notice = Some("turn in progress — Esc to interrupt".to_owned());
         return None;
     }
     let text = state.input.trim().to_owned();
@@ -522,9 +522,8 @@ fn submit(state: &mut AppState) -> Option<Command> {
     if state.lease_lost {
         // Lost session: any turn would fail the lease check (NX-FU-01).
         // Slash commands stay accessible, a prompt starts nothing.
-        state.notice = Some(
-            "tour impossible : session perdue — /clear pour une nouvelle conversation".to_owned(),
-        );
+        state.notice =
+            Some("turn impossible: session lost — /clear for a new conversation".to_owned());
         return None;
     }
     state.trans.push(TransItem::User(text.clone()));
@@ -542,7 +541,7 @@ fn slash_command(state: &mut AppState, cmd: &str) -> Option<Command> {
         "usage" => Some(Command::ShowUsage),
         "theme" => {
             state.theme = state.theme.next();
-            state.notice = Some(format!("thème : {}", state.theme.as_str()));
+            state.notice = Some(format!("theme: {}", state.theme.as_str()));
             None
         }
         "clear" => {
@@ -556,7 +555,7 @@ fn slash_command(state: &mut AppState, cmd: &str) -> Option<Command> {
         }
         "exit" | "quit" => Some(Command::ExitApp),
         other => {
-            state.notice = Some(format!("commande inconnue : /{other} — /help les liste"));
+            state.notice = Some(format!("unknown command: /{other} — /help lists them"));
             None
         }
     }
@@ -591,13 +590,13 @@ mod tests {
     #[test]
     fn submit_starts_a_turn_and_shows_the_user_message() {
         let mut s = state();
-        type_text(&mut s, "  bonjour  ");
+        type_text(&mut s, "  hello  ");
         assert_eq!(
             reduce(&mut s, Action::Submit),
-            Some(Command::StartTurn("bonjour".to_owned()))
+            Some(Command::StartTurn("hello".to_owned()))
         );
         assert!(s.input.is_empty());
-        assert_eq!(s.trans, [TransItem::User("bonjour".to_owned())]);
+        assert_eq!(s.trans, [TransItem::User("hello".to_owned())]);
     }
 
     #[test]
@@ -618,7 +617,7 @@ mod tests {
         assert!(
             s.notice
                 .as_deref()
-                .is_some_and(|n| n.contains("tour en cours"))
+                .is_some_and(|n| n.contains("turn in progress"))
         );
     }
 
@@ -659,7 +658,7 @@ mod tests {
     fn clear_empties_the_conversation_and_asks_for_a_new_session() {
         let mut s = state();
         reduce(&mut s, Action::TurnStarted);
-        reduce(&mut s, Action::TextDelta("salut".to_owned()));
+        reduce(&mut s, Action::TextDelta("hi".to_owned()));
         start_tool(&mut s, "c1");
         reduce(
             &mut s,
@@ -700,9 +699,9 @@ mod tests {
     fn text_deltas_accumulate_in_one_assistant_block() {
         let mut s = state();
         reduce(&mut s, Action::TurnStarted);
-        reduce(&mut s, Action::TextDelta("sa".to_owned()));
-        reduce(&mut s, Action::TextDelta("lut".to_owned()));
-        assert_eq!(s.trans, [TransItem::Assistant("salut".to_owned())]);
+        reduce(&mut s, Action::TextDelta("h".to_owned()));
+        reduce(&mut s, Action::TextDelta("i".to_owned()));
+        assert_eq!(s.trans, [TransItem::Assistant("hi".to_owned())]);
         assert_eq!(
             reduce(
                 &mut s,
@@ -713,7 +712,7 @@ mod tests {
             None
         );
         assert_eq!(s.turn, TurnPhase::Idle);
-        assert_eq!(s.trans, [TransItem::Assistant("salut".to_owned())]);
+        assert_eq!(s.trans, [TransItem::Assistant("hi".to_owned())]);
     }
 
     #[test]
@@ -739,7 +738,7 @@ mod tests {
         reduce(
             &mut s,
             Action::ToolFinished {
-                id: "inconnu".to_owned(),
+                id: "unknown".to_owned(),
                 status: ToolStatus::Completed,
                 output: String::new(),
             },
@@ -754,10 +753,10 @@ mod tests {
         reduce(
             &mut s,
             Action::TurnFinished {
-                detail: "[arrêt : budget]".to_owned(),
+                detail: "[stopped: budget]".to_owned(),
             },
         );
-        assert_eq!(s.trans, [TransItem::Note("[arrêt : budget]".to_owned())]);
+        assert_eq!(s.trans, [TransItem::Note("[stopped: budget]".to_owned())]);
     }
 
     #[test]
@@ -896,7 +895,7 @@ mod tests {
         assert_eq!(s.turn, TurnPhase::Idle);
         assert!(s.lease_lost);
         assert!(
-            matches!(s.trans.last(), Some(TransItem::Note(n)) if n.contains("session perdue")),
+            matches!(s.trans.last(), Some(TransItem::Note(n)) if n.contains("session lost")),
             "{:?}",
             s.trans
         );
@@ -908,7 +907,7 @@ mod tests {
 
         // A prompt is blocked: no user message, no StartTurn; an explicit
         // notice points to /clear.
-        type_text(&mut s, "encore");
+        type_text(&mut s, "again");
         assert_eq!(reduce(&mut s, Action::Submit), None);
         assert!(s.trans.iter().all(|t| !matches!(t, TransItem::User(_))));
         assert!(
@@ -924,10 +923,10 @@ mod tests {
 
         // Session re-created: a new turn resumes normally.
         reduce(&mut s, Action::ClearLeaseLost);
-        type_text(&mut s, "reprise");
+        type_text(&mut s, "resume");
         assert_eq!(
             reduce(&mut s, Action::Submit),
-            Some(Command::StartTurn("reprise".to_owned()))
+            Some(Command::StartTurn("resume".to_owned()))
         );
         assert_eq!(s.turn, TurnPhase::Idle);
     }
@@ -959,10 +958,10 @@ mod tests {
     #[test]
     fn a_backslash_at_the_end_of_the_input_becomes_a_newline() {
         let mut s = state();
-        type_text(&mut s, "ligne 1\\");
+        type_text(&mut s, "line 1\\");
         reduce(&mut s, Action::BackslashNewline);
-        type_text(&mut s, "ligne 2");
-        assert_eq!(s.input, "ligne 1\nligne 2");
+        type_text(&mut s, "line 2");
+        assert_eq!(s.input, "line 1\nline 2");
     }
 
     #[test]

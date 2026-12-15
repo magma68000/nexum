@@ -147,10 +147,10 @@ impl TerminalGuard {
     /// Puts the terminal in raw mode and on the alternate screen.
     fn enter() -> Result<Self, String> {
         enable_raw_mode()
-            .map_err(|e| format!("la TUI requiert un terminal interactif (mode brut : {e})"))?;
+            .map_err(|e| format!("the TUI requires an interactive terminal (raw mode: {e})"))?;
         if let Err(e) = execute!(stdout(), EnterAlternateScreen) {
             let _ = disable_raw_mode();
-            return Err(format!("terminal : écran alternatif impossible ({e})"));
+            return Err(format!("terminal: alternate screen unavailable ({e})"));
         }
         Ok(Self)
     }
@@ -248,14 +248,14 @@ impl Tui {
                     .store
                     .acquire_lease(&session, owner, ttl, now_ms())
                     .await
-                    .map_err(|e| format!("acquisition du lease : {e}"))?;
+                    .map_err(|e| format!("lease acquisition: {e}"))?;
                 match outcome {
                     LeaseAcquisition::Acquired => (
                         Arc::new(Mutex::new(session.clone())),
                         Some(owner.to_owned()),
                     ),
                     LeaseAcquisition::HeldByOther => {
-                        return Err("session détenue par un autre processus actif".to_owned());
+                        return Err("session held by another active process".to_owned());
                     }
                 }
             }
@@ -515,11 +515,11 @@ impl App {
                                     // Session re-created under lease: any
                                     // lost flag is purged (C26).
                                     reduce(&mut self.state, Action::ClearLeaseLost);
-                                    self.note("nouvelle conversation");
+                                    self.note("new conversation");
                                 }
-                                Ok(false) => {
-                                    self.note("session détenue par un autre processus : conversation conservée")
-                                }
+                                Ok(false) => self.note(
+                                    "session held by another process: conversation preserved",
+                                ),
                                 Err(e) => self.note(e),
                             }
                         }
@@ -528,7 +528,7 @@ impl App {
                             // Even without a lease, the session is re-created:
                             // the lost flag is purged (C26).
                             reduce(&mut self.state, Action::ClearLeaseLost);
-                            self.note("nouvelle conversation");
+                            self.note("new conversation");
                         }
                     },
                     Err(e) => self.note(e),
@@ -539,7 +539,7 @@ impl App {
             Command::ExitApp => return Flow::Break,
         }
         // Commands also post notices during their execution
-        // (e.g. `note("nouvelle conversation")` from session creation):
+        // (e.g. `note("new conversation")` from session creation):
         // they are armed the same way.
         self.arm_notice();
         Flow::Continue
@@ -638,7 +638,7 @@ impl App {
                 // engine case is translated by `outcome_to_action`.
                 Ok(inner) => outcome_to_action(inner),
                 Err(e) => Action::TurnFinished {
-                    detail: format!("[erreur interne : {e}]"),
+                    detail: format!("[internal error: {e}]"),
                 },
             };
             let _ = tx.send(action);
@@ -651,9 +651,8 @@ impl App {
         let mut lines: Vec<String> = Vec::new();
         match context_block(&self.store, &self.cwd).await {
             Some(block) => lines.extend(block.lines().map(str::to_owned)),
-            None => lines.push(
-                "aucun contexte injecté (ni AGENTS.md racine, ni mémoire, ni repo map)".to_owned(),
-            ),
+            None => lines
+                .push("no context injected (no root AGENTS.md, no memory, no repo map)".to_owned()),
         }
         lines.push(String::new());
         lines.push(self.budget_line().await);
@@ -663,14 +662,14 @@ impl App {
 
     /// `/usage` screen: model, budgets, consumption.
     async fn show_usage(&mut self) {
-        let mut lines = vec![format!("modèle : {}", self.model)];
+        let mut lines = vec![format!("model: {}", self.model)];
         lines.push(self.budget_line().await);
         lines.push(format!(
-            "dernier appel modèle : {} tokens en entrée, {} en sortie",
+            "last model call: {} input tokens, {} output tokens",
             self.state.tokens_in, self.state.tokens_out
         ));
         lines.push(format!(
-            "compaction automatique à {} % de la fenêtre",
+            "automatic compaction at {} % of the window",
             (DEFAULT_PCT * 100.0) as u64
         ));
         let overlay = Overlay::Usage(lines);
@@ -681,10 +680,10 @@ impl App {
     async fn budget_line(&self) -> String {
         match self.store.load_budget(&self.session).await {
             Ok(Some(budget)) => format!(
-                "budget : {} / {} tours · {} / {} tokens",
+                "budget: {} / {} turns · {} / {} tokens",
                 budget.spent_turns, budget.max_turns, budget.spent_tokens, budget.max_tokens
             ),
-            Ok(None) => "budget : aucun tour commencé".to_owned(),
+            Ok(None) => "budget: no turn started".to_owned(),
             Err(e) => format!("budget : {e}"),
         }
     }
@@ -695,7 +694,7 @@ async fn new_session(store: &Store, model: &str, cwd: &Path) -> Result<String, S
     store
         .create_session(&id, cwd.to_str().unwrap_or("."), model)
         .await
-        .map_err(|e| format!("création de session : {e}"))?;
+        .map_err(|e| format!("session creation: {e}"))?;
     Ok(id)
 }
 
@@ -722,8 +721,8 @@ async fn switch_session_lease(
             // never fails the switch.
             match store.release_lease(old, owner).await {
                 Ok(true) => {}
-                Ok(false) => eprintln!("lease : ancienne session déjà libérée ou reprise ({old})"),
-                Err(e) => eprintln!("lease : libération de l'ancienne session {old} : {e}"),
+                Ok(false) => eprintln!("lease: old session already released or retaken ({old})"),
+                Err(e) => eprintln!("lease: release of old session {old}: {e}"),
             }
             Ok(true)
         }
@@ -747,7 +746,7 @@ async fn switch_session_lease(
 fn unpoison<T>(
     poison: std::sync::PoisonError<std::sync::MutexGuard<'_, T>>,
 ) -> std::sync::MutexGuard<'_, T> {
-    tracing::warn!("verrou empoisonné, garde récupérée");
+    tracing::warn!("poisoned lock, guard recovered");
     poison.into_inner()
 }
 
@@ -766,7 +765,7 @@ fn lock_current(cur: &Mutex<String>) -> String {
 fn renew_target(cur: &Mutex<String>) -> Option<String> {
     let sid = lock_current(cur);
     if sid.is_empty() {
-        tracing::warn!("session courante vide : renouvellement/libération sautés");
+        tracing::warn!("empty current session: renew/release skipped");
         None
     } else {
         Some(sid)
@@ -819,7 +818,7 @@ fn to_action(event: EngineEvent) -> Action {
             retained,
             ..
         } => Action::Note(format!(
-            "[compaction {trigger} : {input_tokens} tokens résumés, {retained} messages conservés]"
+            "[compaction {trigger}: {input_tokens} tokens summarized, {retained} messages retained]"
         )),
     }
 }
@@ -836,11 +835,11 @@ fn outcome_to_action(outcome: Result<StopReason, EngineError>) -> Action {
             detail: String::new(),
         },
         Ok(reason) => Action::TurnFinished {
-            detail: format!("[arrêt : {}]", reason.as_str()),
+            detail: format!("[stopped: {}]", reason.as_str()),
         },
         Err(EngineError::LeaseLost) => Action::LeaseLost,
         Err(e) => Action::TurnFinished {
-            detail: format!("[erreur moteur : {e}]"),
+            detail: format!("[engine error: {e}]"),
         },
     }
 }
@@ -1001,12 +1000,12 @@ mod tests {
             to_action(EngineEvent::ToolCallFinished {
                 id: "c1".to_owned(),
                 status: nexum_core::ToolStatus::Denied,
-                output: "refusé".to_owned(),
+                output: "denied".to_owned(),
             }),
             Action::ToolFinished {
                 id: "c1".to_owned(),
                 status: nexum_core::ToolStatus::Denied,
-                output: "refusé".to_owned()
+                output: "denied".to_owned()
             }
         );
         assert!(matches!(
@@ -1033,7 +1032,7 @@ mod tests {
         assert_eq!(
             outcome_to_action(Err(EngineError::Other("boom".to_owned()))),
             Action::TurnFinished {
-                detail: "[erreur moteur : boom]".to_owned()
+                detail: "[engine error: boom]".to_owned()
             }
         );
         // A normal end carries no note.
@@ -1129,7 +1128,7 @@ mod tests {
         let raced = tokio::time::timeout(Duration::from_millis(20), &mut second).await;
         assert!(
             raced.is_err(),
-            "le second ask ne doit pas être résolu par le premier : {raced:?}"
+            "the second ask must not be resolved by the first: {raced:?}"
         );
         assert_eq!(second.await, PermissionDecision::Deny);
         let _ = denier.await;
@@ -1181,13 +1180,13 @@ mod tests {
             let shared = Arc::clone(&shared);
             std::thread::spawn(move || {
                 let _guard = shared.pending.lock().unwrap();
-                panic!("empoisonnement simulé");
+                panic!("simulated poisoning");
             })
         };
         let _ = h.join();
         assert!(
             shared.pending.lock().is_err(),
-            "le verrou des demandes doit être empoisonné"
+            "the pending requests lock must be poisoned"
         );
 
         let gate: Arc<dyn PermissionAsk> = shared.clone();
@@ -1197,9 +1196,9 @@ mod tests {
             arguments: serde_json::Value::Null,
             kind: nexum_core::ToolKind::Execute,
             mutates: true,
-            title: "tâche".to_owned(),
+            title: "task".to_owned(),
         };
-        let pending = gate.ask(&call, "shell", "cible");
+        let pending = gate.ask(&call, "shell", "target");
         assert!(matches!(
             rx.recv().await,
             Some(Action::PermAsked { seq: 0, .. })
@@ -1219,11 +1218,11 @@ mod tests {
             let m = Arc::clone(&m);
             std::thread::spawn(move || {
                 let _guard = m.lock().unwrap();
-                panic!("empoisonnement simulé");
+                panic!("simulated poisoning");
             })
         };
         let _ = h.join();
-        assert!(m.lock().is_err(), "le verrou doit être empoisonné");
+        assert!(m.lock().is_err(), "the lock must be poisoned");
         assert_eq!(lock_current(&m), "s-1");
     }
 
@@ -1248,7 +1247,7 @@ mod tests {
             let m = Arc::clone(&m);
             std::thread::spawn(move || {
                 let _guard = m.lock().unwrap();
-                panic!("empoisonnement simulé");
+                panic!("simulated poisoning");
             })
         };
         let _ = h.join();

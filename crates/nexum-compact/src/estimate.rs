@@ -56,10 +56,10 @@ mod tests {
              .iter()\n        .map(|n| n.layout(ctx))\n        .collect()\n    }\n}",
             65,
         ),
-        // 4. French prose (~125 chars ≈ 38 tokens).
+        // 4. English prose (~125 chars ≈ 38 tokens).
         (
-            "Le moteur de tour compresse l'historique avant que la fenêtre ne déborde, \
-             en conservant au minimum le dernier message utilisateur.",
+            "The turn engine compacts the history before the window overflows, while keeping \
+             at least the most recent user message intact.",
             38,
         ),
         // 5. Tool result (prose + code signature, ~100 chars ≈ 30).
@@ -76,8 +76,8 @@ mod tests {
         ),
         // 7. Markdown (~150 chars ≈ 40 tokens).
         (
-            "## Résumé\n- Fichiers touchés : `src/lib.rs`, `src/turn.rs`\n- Décision : \
-             garder le suffixe minimal\n- Tâches ouvertes : eval 200 K",
+            "## Summary\n- Touched files: `src/lib.rs`, `src/turn.rs`\n- Decision: \
+             keep the minimal suffix\n- Open tasks: eval 200 K",
             40,
         ),
         // 8. Code comments (~140 chars ≈ 35 tokens).
@@ -107,7 +107,7 @@ mod tests {
             let diff = est.abs_diff(*measured);
             assert!(
                 (diff as f64) <= 0.30 * (*measured as f64),
-                "estimation {est} hors ±30 % du mesuré {measured} sur {text:?}"
+                "estimate {est} outside ±30 % of measured {measured} for {text:?}"
             );
         }
     }

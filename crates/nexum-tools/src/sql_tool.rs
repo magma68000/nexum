@@ -29,7 +29,7 @@ impl ToolHandler for SqlHandler {
             Some(s) if !s.trim().is_empty() => s.to_owned(),
             _ => {
                 return Box::pin(async {
-                    Err(ToolError::InvalidArgs("argument 'sql' requis".to_owned()))
+                    Err(ToolError::InvalidArgs("argument 'sql' required".to_owned()))
                 });
             }
         };
@@ -37,7 +37,7 @@ impl ToolHandler for SqlHandler {
         Box::pin(async move {
             match store.query(&sql).await {
                 Ok(rows) => Ok(ToolResult::text(rows.to_string())),
-                Err(e) => Ok(ToolResult::error(format!("requête sql : {e}"))),
+                Err(e) => Ok(ToolResult::error(format!("sql query: {e}"))),
             }
         })
     }
@@ -78,8 +78,8 @@ impl SqlTool {
             "properties": {
                 "sql": {
                     "type": "string",
-                    "description": "Requête de lecture (SELECT / WITH) sur la base de session. \
-                                    Tables : sessions, turns, messages, tool_calls, members, \
+                    "description": "Read query (SELECT / WITH) on the session database. \
+                                    Tables: sessions, turns, messages, tool_calls, members, \
                                     board_posts, file_locks, worktrees, memories, compactions."
                 }
             },
@@ -87,9 +87,9 @@ impl SqlTool {
         });
         Tool::new(
             "sql",
-            "Requête de lecture (SELECT / WITH) sur la base de session : board, messages, \
-             membres, locks, worktrees, tours. Lecture seule — les écritures d'état \
-             passent par l'API interne. Pensez à filtrer par `session_id`.",
+            "Read query (SELECT / WITH) on the session database: board, messages, \
+             members, locks, worktrees, turns. Read-only — state writes \
+             go through the internal API. Remember to filter by `session_id`.",
             schema,
             Arc::new(SqlHandler { store }),
         )
@@ -113,11 +113,11 @@ mod tests {
         let sid = "root";
         store.create_session(sid, "/tmp", "mock").await.unwrap();
         store
-            .post_board(sid, "p1", "bob", "@alice", "brief", "fais A")
+            .post_board(sid, "p1", "bob", "@alice", "brief", "do A")
             .await
             .unwrap();
         store
-            .post_board(sid, "p2", "bob", "@all", "msg", "info générale")
+            .post_board(sid, "p2", "bob", "@all", "msg", "general info")
             .await
             .unwrap();
 
@@ -128,14 +128,14 @@ mod tests {
                             WHERE session_id = '{sid}' ORDER BY id")
         });
         let res = tool.run(&args, &ctx).await.unwrap();
-        assert!(!res.is_error, "erreur inattendue : {}", res.output);
+        assert!(!res.is_error, "unexpected error: {}", res.output);
 
         let v: Value = serde_json::from_str(&res.output).unwrap();
         let arr = v.as_array().unwrap();
         assert_eq!(arr.len(), 2);
         assert!(
             arr.iter()
-                .any(|r| r.get("body").and_then(Value::as_str) == Some("fais A"))
+                .any(|r| r.get("body").and_then(Value::as_str) == Some("do A"))
         );
         assert!(
             arr.iter()
@@ -154,7 +154,7 @@ mod tests {
         let args = json!({ "sql": "DELETE FROM board_posts" });
         let res = tool.run(&args, &ctx).await.unwrap();
         assert!(res.is_error);
-        assert!(res.output.contains("lecture"));
+        assert!(res.output.contains("read-only") || res.output.contains("SELECT"));
     }
 
     /// P0-D: a DML behind a CTE (`WITH`) is refused by the `sql` tool
@@ -173,27 +173,27 @@ mod tests {
             .query("SELECT COUNT(*) AS n FROM board_posts")
             .await
             .unwrap();
-        let avant: i64 = v.as_array().unwrap()[0]
+        let before: i64 = v.as_array().unwrap()[0]
             .get("n")
             .and_then(|n| n.as_i64())
             .unwrap();
-        assert_eq!(avant, 1);
+        assert_eq!(before, 1);
 
         let tool = SqlTool::tool(Arc::clone(&store));
         let ctx = ToolCtx::for_test(dir);
         let args = json!({ "sql": "WITH d AS (SELECT 1) DELETE FROM board_posts" });
         let res = tool.run(&args, &ctx).await.unwrap();
-        assert!(res.is_error, "erreur attendue : {}", res.output);
-        assert!(res.output.contains("lecture"));
+        assert!(res.is_error, "expected error: {}", res.output);
+        assert!(res.output.contains("read-only") || res.output.contains("SELECT"));
 
         let v = store
             .query("SELECT COUNT(*) AS n FROM board_posts")
             .await
             .unwrap();
-        let apres: i64 = v.as_array().unwrap()[0]
+        let after: i64 = v.as_array().unwrap()[0]
             .get("n")
             .and_then(|n| n.as_i64())
             .unwrap();
-        assert_eq!(apres, avant, "le DELETE derrière le CTE a exécuté");
+        assert_eq!(after, before, "the DELETE behind the CTE executed");
     }
 }

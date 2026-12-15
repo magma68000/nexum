@@ -75,7 +75,7 @@ impl ToolHandler for FsTool {
                 "write" => {
                     let Some(content) = content else {
                         return Err(ToolError::InvalidArgs(
-                            "write : champ `content` manquant".to_owned(),
+                            "write: missing `content` field".to_owned(),
                         ));
                     };
                     op_write(&target, &content)
@@ -83,13 +83,13 @@ impl ToolHandler for FsTool {
                 "edit" => {
                     let (Some(old), Some(new)) = (old, new) else {
                         return Err(ToolError::InvalidArgs(
-                            "edit : champs `old` et `new` requis".to_owned(),
+                            "edit: `old` and `new` fields required".to_owned(),
                         ));
                     };
                     op_edit(&target, &old, &new)
                 }
                 _ => Err(ToolError::InvalidArgs(format!(
-                    "op inconnue : {op} (read|write|edit|list)"
+                    "unknown op: {op} (read|write|edit|list)"
                 ))),
             }
         })
@@ -130,42 +130,42 @@ impl FsTool {
                 "op": {
                     "type": "string",
                     "enum": ["read", "write", "edit", "list"],
-                    "description": "Opération sur le système de fichiers."
+                    "description": "Operation on the file system."
                 },
                 "path": {
                     "type": "string",
-                    "description": "Chemin relatif au workspace (ou absolu, borné au root set)."
+                    "description": "Path relative to the workspace (or absolute, confined to the root set)."
                 },
                 "content": {
                     "type": "string",
-                    "description": "Contenu complet à écrire (op `write`)."
+                    "description": "Full content to write (op `write`)."
                 },
                 "old": {
                     "type": "string",
-                    "description": "Fragment exact à remplacer, occurrence unique (op `edit`)."
+                    "description": "Exact fragment to replace, unique occurrence (op `edit`)."
                 },
                 "new": {
                     "type": "string",
-                    "description": "Remplacement de `old` (op `edit`)."
+                    "description": "Replacement for `old` (op `edit`)."
                 },
                 "offset": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": "Ligne de départ (op `read`, 1-indexée)."
+                    "description": "Starting line (op `read`, 1-indexed)."
                 },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": "Nombre de lignes (op `read`, défaut 2000)."
+                    "description": "Number of lines (op `read`, default 2000)."
                 }
             },
             "required": ["op", "path"]
         });
         Tool::new(
             "fs",
-            "Système de fichiers du workspace : read (avec offset/limit), write (création/écrasement), \
-             edit (remplacement exact unique), list (contenu d'un dossier). \
-             Les chemins sont bornés au root set de la session.",
+            "Workspace file system: read (with offset/limit), write (create/overwrite), \
+             edit (single exact replacement), list (directory contents). \
+             Paths are confined to the session root set.",
             schema,
             Arc::new(FsTool),
         )
@@ -184,7 +184,7 @@ fn op_read(target: &Path, offset: u64, limit: Option<u64>) -> Result<ToolResult,
     let mut out = lines[start..end].join("\n");
     if end < lines.len() {
         out.push_str(&format!(
-            "\n… [lignes {}/{} non affichées]",
+            "\n… [lines {}/{} not shown]",
             end + 1,
             lines.len()
         ));
@@ -214,10 +214,10 @@ fn op_list(target: &Path) -> Result<ToolResult, ToolError> {
         out.push('\n');
     }
     if entries.len() > shown {
-        out.push_str(&format!("… [{} entrées masquées]", entries.len() - shown));
+        out.push_str(&format!("… [{} entries hidden]", entries.len() - shown));
     }
     if out.is_empty() {
-        out.push_str("(dossier vide)\n");
+        out.push_str("(empty directory)\n");
     }
     Ok(ToolResult::text(out))
 }
@@ -230,7 +230,7 @@ fn op_write(target: &Path, content: &str) -> Result<ToolResult, ToolError> {
     let size = content.len();
     let display = target.display().to_string();
     Ok(ToolResult::text(format!(
-        "écrit {size} octet(s) vers {display}"
+        "wrote {size} byte(s) to {display}"
     )))
 }
 
@@ -239,15 +239,15 @@ fn op_edit(target: &Path, old: &str, new: &str) -> Result<ToolResult, ToolError>
     let count = content.matches(old).count();
     match count {
         0 => Err(ToolError::InvalidArgs(
-            "edit : fragment `old` absent du fichier (contexte manquant)".to_owned(),
+            "edit: `old` fragment absent from file (missing context)".to_owned(),
         )),
         1 => {
             std::fs::write(target, content.replacen(old, new, 1))
                 .map_err(|e| ToolError::Io(e.to_string()))?;
-            Ok(ToolResult::text(format!("modifié {}", target.display())))
+            Ok(ToolResult::text(format!("modified {}", target.display())))
         }
         n => Err(ToolError::InvalidArgs(format!(
-            "edit : {n} occurrences de `old` — un fragment plus précis est requis"
+            "edit: {n} occurrences of `old` — a more specific fragment is required"
         ))),
     }
 }

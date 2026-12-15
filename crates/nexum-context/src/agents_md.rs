@@ -83,18 +83,18 @@ mod tests {
     #[test]
     fn subdirectory_rule_applies_and_nearest_wins() {
         let (base, root, sub) = setup("nested");
-        std::fs::write(root.join(FILE_NAME), "règle racine").unwrap();
-        std::fs::write(root.join("src").join(FILE_NAME), "règle src").unwrap();
-        std::fs::write(sub.join(FILE_NAME), "règle deep").unwrap();
+        std::fs::write(root.join(FILE_NAME), "root rule").unwrap();
+        std::fs::write(root.join("src").join(FILE_NAME), "src rule").unwrap();
+        std::fs::write(sub.join(FILE_NAME), "deep rule").unwrap();
         let file = sub.join("main.rs");
         std::fs::write(&file, "fn main() {}").unwrap();
 
         let rules = collect(&file, &root);
         let contents: Vec<&str> = rules.iter().map(|r| r.content.as_str()).collect();
         // From the nearest (deep) to the farthest (root).
-        assert_eq!(contents, vec!["règle deep", "règle src", "règle racine"]);
+        assert_eq!(contents, vec!["deep rule", "src rule", "root rule"]);
         assert!(nearest(&file, &root).is_some());
-        assert_eq!(nearest(&file, &root).unwrap().content, "règle deep");
+        assert_eq!(nearest(&file, &root).unwrap().content, "deep rule");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -102,8 +102,8 @@ mod tests {
     #[test]
     fn file_outside_workspace_has_no_rule() {
         let (base, root, _sub) = setup("outside");
-        std::fs::write(root.join(FILE_NAME), "règle racine").unwrap();
-        let dir_out = base.join("ailleurs");
+        std::fs::write(root.join(FILE_NAME), "root rule").unwrap();
+        let dir_out = base.join("elsewhere");
         std::fs::create_dir_all(&dir_out).unwrap();
         let outside = dir_out.join("f.rs");
         std::fs::write(&outside, "fn f() {}").unwrap();

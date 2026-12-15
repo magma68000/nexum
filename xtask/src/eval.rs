@@ -1,4 +1,4 @@
-//! Headless evals (NX-072/NX-073) — corpus of 10 scenarios replayed 10 times.
+//! Headless evals (NX-072/NX-073) - corpus of 10 scenarios replayed 10 times.
 //!
 //! The scenarios are deterministic (mock provider); the ×10 repetition
 //! proves the absence of flakiness (M2 gate). The exit code is the CI
@@ -14,14 +14,14 @@ const RUNS: u32 = 10;
 nexum_eval!(
     ReadFsEndTurn,
     eval_name: "read_fs_end_turn",
-    prompt: "Lis a.txt",
-    fixtures: [ ("a.txt", "contenu") ],
+    prompt: "Read a.txt",
+    fixtures: [ ("a.txt", "content") ],
     script: [
         ScriptStep::ToolCalls(vec![(
             "fs".to_owned(),
             json!({ "op": "read", "path": "a.txt" }),
         )]),
-        ScriptStep::Text("lu".to_owned()),
+        ScriptStep::Text("read".to_owned()),
     ],
     ask: allow,
     budgets: Budgets::default(),
@@ -29,7 +29,7 @@ nexum_eval!(
     checks: [
         Check::Stop("end_turn"),
         Check::ToolStatus { id: "call-mock-1", status: "completed" },
-        Check::ToolResultContains { id: "call-mock-1", needle: "contenu" },
+        Check::ToolResultContains { id: "call-mock-1", needle: "content" },
         Check::SeqIncreasing,
         Check::NoPendingTools,
         Check::TurnsAtMost(25),
@@ -39,14 +39,14 @@ nexum_eval!(
 nexum_eval!(
     TwoToolsSeqOrder,
     eval_name: "two_tools_seq_order",
-    prompt: "Lis a.txt et b.txt",
-    fixtures: [ ("a.txt", "alpha"), ("b.txt", "bêta") ],
+    prompt: "Read a.txt and b.txt",
+    fixtures: [ ("a.txt", "alpha"), ("b.txt", "beta") ],
     script: [
         ScriptStep::ToolCalls(vec![
             ("fs".to_owned(), json!({ "op": "read", "path": "a.txt" })),
             ("fs".to_owned(), json!({ "op": "read", "path": "b.txt" })),
         ]),
-        ScriptStep::Text("les deux sont lus".to_owned()),
+        ScriptStep::Text("both are read".to_owned()),
     ],
     ask: allow,
     budgets: Budgets::default(),
@@ -64,18 +64,18 @@ nexum_eval!(
 nexum_eval!(
     WriteThenReadRoundtrip,
     eval_name: "write_then_read_roundtrip",
-    prompt: "Écris bonjour dans b.txt puis relis-le",
+    prompt: "Write hello to b.txt then read it back",
     fixtures: [] as [(&'static str, &str); 0],
     script: [
         ScriptStep::ToolCalls(vec![(
             "fs".to_owned(),
-            json!({ "op": "write", "path": "b.txt", "content": "bonjour nexum" }),
+            json!({ "op": "write", "path": "b.txt", "content": "hello nexum" }),
         )]),
         ScriptStep::ToolCalls(vec![(
             "fs".to_owned(),
             json!({ "op": "read", "path": "b.txt" }),
         )]),
-        ScriptStep::Text("écrit et relu".to_owned()),
+        ScriptStep::Text("written and read".to_owned()),
     ],
     ask: allow,
     budgets: Budgets::default(),
@@ -84,7 +84,7 @@ nexum_eval!(
         Check::Stop("end_turn"),
         Check::ToolCount(2),
         Check::FilePresent("b.txt"),
-        Check::ToolResultContains { id: "call-mock-2", needle: "bonjour nexum" },
+        Check::ToolResultContains { id: "call-mock-2", needle: "hello nexum" },
         Check::SeqIncreasing,
     ],
 );
@@ -103,7 +103,7 @@ fn budget_max_turns_script() -> Vec<ScriptStep> {
 nexum_eval!(
     BudgetMaxTurns,
     eval_name: "budget_max_turns",
-    prompt: "Lis f.txt encore et encore",
+    prompt: "Read f.txt again and again",
     fixtures: [ ("f.txt", "x") ],
     script: budget_max_turns_script(),
     ask: allow,
@@ -120,14 +120,14 @@ nexum_eval!(
 nexum_eval!(
     AbortLeavesNoPendingTools,
     eval_name: "abort_leaves_no_pending_tools",
-    prompt: "Dors longtemps",
+    prompt: "Sleep for a long time",
     fixtures: [] as [(&'static str, &str); 0],
     script: [
         ScriptStep::ToolCalls(vec![(
             "shell".to_owned(),
             json!({ "command": if cfg!(windows) { "timeout /t 30 /nobreak >nul" } else { "sleep 30" } }),
         )]),
-        ScriptStep::Text("jamais atteint".to_owned()),
+        ScriptStep::Text("never reached".to_owned()),
     ],
     ask: allow,
     budgets: Budgets::default(),
@@ -142,14 +142,14 @@ nexum_eval!(
 nexum_eval!(
     DeniedToolNoSideEffect,
     eval_name: "denied_tool_no_side_effect",
-    prompt: "Écris c.txt",
+    prompt: "Write c.txt",
     fixtures: [] as [(&'static str, &str); 0],
     script: [
         ScriptStep::ToolCalls(vec![(
             "fs".to_owned(),
-            json!({ "op": "write", "path": "c.txt", "content": "ne doit pas exister" }),
+            json!({ "op": "write", "path": "c.txt", "content": "must not exist" }),
         )]),
-        ScriptStep::Text("désolé, c'est refusé".to_owned()),
+        ScriptStep::Text("sorry, denied".to_owned()),
     ],
     ask: deny,
     budgets: Budgets::default(),
@@ -165,14 +165,14 @@ nexum_eval!(
 nexum_eval!(
     SecretRedactedInOutput,
     eval_name: "secret_redacted_in_output",
-    prompt: "Lis s.txt",
-    fixtures: [ ("s.txt", "api key = sk-abcDEF1234567890xyz\nlignes normales\n") ],
+    prompt: "Read s.txt",
+    fixtures: [ ("s.txt", "api key = sk-abcDEF1234567890xyz\nnormal lines\n") ],
     script: [
         ScriptStep::ToolCalls(vec![(
             "fs".to_owned(),
             json!({ "op": "read", "path": "s.txt" }),
         )]),
-        ScriptStep::Text("lu".to_owned()),
+        ScriptStep::Text("read".to_owned()),
     ],
     ask: allow,
     budgets: Budgets::default(),
@@ -187,12 +187,12 @@ nexum_eval!(
 nexum_eval!(
     TokenBudgetExhaustion,
     eval_name: "token_budget_exhaustion",
-    prompt: "Parle",
+    prompt: "Speak",
     fixtures: [] as [(&'static str, &str); 0],
     script: [
-        ScriptStep::Text("premier tour".to_owned()),
-        ScriptStep::Text("second tour".to_owned()),
-        ScriptStep::Text("troisième tour".to_owned()),
+        ScriptStep::Text("first turn".to_owned()),
+        ScriptStep::Text("second turn".to_owned()),
+        ScriptStep::Text("third turn".to_owned()),
     ],
     ask: allow,
     budgets: Budgets { max_tokens: 20, ..Budgets::default() },
@@ -207,14 +207,14 @@ nexum_eval!(
 nexum_eval!(
     ShellFailureStatusFailed,
     eval_name: "shell_failure_status_failed",
-    prompt: "Lance une commande qui échoue",
+    prompt: "Run a command that fails",
     fixtures: [] as [(&'static str, &str); 0],
     script: [
         ScriptStep::ToolCalls(vec![(
             "shell".to_owned(),
             json!({ "command": "exit 1" }),
         )]),
-        ScriptStep::Text("échec constaté".to_owned()),
+        ScriptStep::Text("failure observed".to_owned()),
     ],
     ask: allow,
     budgets: Budgets::default(),
@@ -233,21 +233,21 @@ fn long_content() -> String {
 nexum_eval!(
     LongOutputTruncated,
     eval_name: "long_output_truncated",
-    prompt: "Lis big.txt",
+    prompt: "Read big.txt",
     fixtures: [ ("big.txt", long_content()) ],
     script: [
         ScriptStep::ToolCalls(vec![(
             "fs".to_owned(),
             json!({ "op": "read", "path": "big.txt" }),
         )]),
-        ScriptStep::Text("lu".to_owned()),
+        ScriptStep::Text("read".to_owned()),
     ],
     ask: allow,
     budgets: Budgets::default(),
     cancel_after_ms: 0,
     checks: [
         Check::Stop("end_turn"),
-        Check::ToolResultContains { id: "call-mock-1", needle: "sortie tronquée" },
+        Check::ToolResultContains { id: "call-mock-1", needle: "output truncated" },
         Check::ToolResultAtMostChars { id: "call-mock-1", max_chars: 21_000 },
     ],
 );
@@ -303,11 +303,11 @@ pub fn run() -> ExitCode {
         .expect("tokio runtime");
     let mut outcomes = Vec::new();
     for eval in corpus() {
-        eprintln!("eval : {} …", eval.name());
+        eprintln!("eval: {} ...", eval.name());
         let outcome = rt.block_on(run_eval(eval.as_ref(), RUNS));
         if !outcome.ok {
             for f in &outcome.failures {
-                eprintln!("    ÉCHEC : {f}");
+                eprintln!("    FAIL: {f}");
             }
         }
         outcomes.push(outcome);
@@ -316,10 +316,10 @@ pub fn run() -> ExitCode {
     write_report(&outcomes, ok);
     let n_ok = outcomes.iter().filter(|o| o.ok).count();
     eprintln!(
-        "eval : {n_ok}/{} scénarios verts ({RUNS} runs chacun)",
+        "eval: {n_ok}/{} scenarios passed ({RUNS} runs each)",
         outcomes.len()
     );
-    eprintln!("eval : rapport : target/eval/report.json");
+    eprintln!("eval: report: target/eval/report.json");
     if ok {
         ExitCode::SUCCESS
     } else {

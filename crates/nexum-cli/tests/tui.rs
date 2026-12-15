@@ -22,29 +22,25 @@ fn tui_streams_a_turn_and_exits_cleanly() {
     let (mut screen, dir) = spawn(
         "tui",
         "stream",
-        r#"[ { "text": "bonjour depuis le mock" } ]"#,
+        r#"[ { "text": "hello from mock" } ]"#,
         false,
     );
     // Initial screen: status bar (`mock` model).
     assert!(screen.wait_for("mode:default"), "{}", screen.report());
 
-    screen.send("salut\r");
-    assert!(
-        screen.wait_for("bonjour depuis le mock"),
-        "{}",
-        screen.report()
-    );
+    screen.send("hi\r");
+    assert!(screen.wait_for("hello from mock"), "{}", screen.report());
 
     // `/context`: the block injected into the model (here the root AGENTS.md).
-    std::fs::write(dir.join("AGENTS.md"), "# Regles\n\nPas de push force.\n").unwrap();
+    std::fs::write(dir.join("AGENTS.md"), "# Rules\n\nNo force push.\n").unwrap();
     screen.send("/context\r");
-    assert!(screen.wait_for("Pas de push force."), "{}", screen.report());
+    assert!(screen.wait_for("No force push."), "{}", screen.report());
     screen.escape();
 
     // `/usage`: budgets and consumption.
     screen.send("/usage\r");
     assert!(
-        screen.wait_for("compaction automatique"),
+        screen.wait_for("automatic compaction"),
         "{}",
         screen.report()
     );
@@ -52,11 +48,7 @@ fn tui_streams_a_turn_and_exits_cleanly() {
 
     // `/clear`: the conversation starts over from scratch, on a new session.
     screen.send("/clear\r");
-    assert!(
-        screen.wait_for("nouvelle conversation"),
-        "{}",
-        screen.report()
-    );
+    assert!(screen.wait_for("new conversation"), "{}", screen.report());
 
     // At rest, the exit is immediate (no turn left to finish).
     let quit = Instant::now();
@@ -76,19 +68,19 @@ fn tui_streams_a_turn_and_exits_cleanly() {
 fn tui_asks_before_a_write_and_honours_a_refusal() {
     let script = r#"[
         { "calls": [ { "name": "fs", "args": { "op": "write", "path": "out.txt", "content": "x" } } ] },
-        { "text": "termine" }
+        { "text": "done" }
     ]"#;
     let (mut screen, dir) = spawn("tui", "permission", script, false);
     assert!(screen.wait_for("mode:default"), "{}", screen.report());
 
-    screen.send("ecris\r");
-    assert!(screen.wait_for("[y] accepter"), "{}", screen.report());
+    screen.send("write\r");
+    assert!(screen.wait_for("[y] accept"), "{}", screen.report());
     // While the permission is pending, nothing is written.
     assert!(!dir.join("out.txt").exists());
 
     screen.send("n");
-    assert!(screen.wait_for("[refus"), "{}", screen.report());
-    assert!(screen.wait_for("termine"), "{}", screen.report());
+    assert!(screen.wait_for("[denied]"), "{}", screen.report());
+    assert!(screen.wait_for("done"), "{}", screen.report());
     assert!(
         !dir.join("out.txt").exists(),
         "a refusal must not write the file"
@@ -103,16 +95,16 @@ fn tui_asks_before_a_write_and_honours_a_refusal() {
 #[test]
 fn tui_accepting_a_permission_lets_the_write_through() {
     let script = r#"[
-        { "calls": [ { "name": "fs", "args": { "op": "write", "path": "out.txt", "content": "écrit" } } ] },
-        { "text": "termine" }
+        { "calls": [ { "name": "fs", "args": { "op": "write", "path": "out.txt", "content": "written" } } ] },
+        { "text": "done" }
     ]"#;
     let (mut screen, dir) = spawn("tui", "accept", script, false);
     assert!(screen.wait_for("mode:default"), "{}", screen.report());
 
-    screen.send("ecris\r");
-    assert!(screen.wait_for("[y] accepter"), "{}", screen.report());
+    screen.send("write\r");
+    assert!(screen.wait_for("[y] accept"), "{}", screen.report());
     screen.send("y");
-    assert!(screen.wait_for("termine"), "{}", screen.report());
+    assert!(screen.wait_for("done"), "{}", screen.report());
 
     let deadline = Instant::now() + SCREEN_TIMEOUT;
     while !dir.join("out.txt").exists() && Instant::now() < deadline {
@@ -120,7 +112,7 @@ fn tui_accepting_a_permission_lets_the_write_through() {
     }
     assert_eq!(
         std::fs::read_to_string(dir.join("out.txt")).unwrap(),
-        "écrit"
+        "written"
     );
 
     screen.send("/exit\r");
@@ -140,7 +132,7 @@ fn tui_escape_interrupts_a_running_turn() {
     let script = format!(
         r#"[
         {{ "calls": [ {{ "name": "shell", "args": {{ "command": "{sleep}" }} }} ] }},
-        {{ "text": "apres" }}
+        {{ "text": "after" }}
     ]"#
     );
     let (mut screen, dir) = spawn("tui", "interrupt", &script, true);
@@ -152,7 +144,7 @@ fn tui_escape_interrupts_a_running_turn() {
     screen.escape();
     assert!(screen.wait_for("cancelled"), "{}", screen.report());
     assert!(
-        !screen.text().contains("apres"),
+        !screen.text().contains("after"),
         "a cancelled turn does not reach the final answer: {}",
         screen.report()
     );
@@ -177,12 +169,12 @@ fn tui_queues_concurrent_permission_requests() {
             { "name": "fs", "args": { "op": "write", "path": "a.txt", "content": "A" } },
             { "name": "fs", "args": { "op": "write", "path": "b.txt", "content": "B" } }
         ] },
-        { "text": "fini" }
+        { "text": "done" }
     ]"#;
     let (mut screen, dir) = spawn("tui", "perm-queue", script, false);
     assert!(screen.wait_for("mode:default"), "{}", screen.report());
 
-    screen.send("ecris\r");
+    screen.send("write\r");
     // First panel: the request at the head of the queue (a.txt).
     assert!(screen.wait_for("a.txt"), "{}", screen.report());
     screen.send("y");
@@ -190,7 +182,7 @@ fn tui_queues_concurrent_permission_requests() {
     assert!(screen.wait_for("b.txt"), "{}", screen.report());
     screen.send("y");
     // Both permissions resolved, the turn completes.
-    assert!(screen.wait_for("fini"), "{}", screen.report());
+    assert!(screen.wait_for("done"), "{}", screen.report());
 
     // Both writes went through, in order.
     assert_eq!(
@@ -221,7 +213,7 @@ fn tui_queues_concurrent_permission_requests() {
 ///
 /// The mock's final answer is a unique marker (`retour-final-42`): the
 /// production code emits, on `/clear`, a stderr trace containing the word
-/// "reprise" ("ancienne session déjà libérée ou reprise"), which lands in
+/// "resume" ("old session already released or retaken"), which lands in
 /// the PTY buffer — a mock text reusing that word would be satisfied by
 /// this residue before any turn rendering (false green).
 #[tokio::test]
@@ -234,7 +226,7 @@ async fn tui_signals_lease_loss_and_recovers_after_clear() {
     let script = format!(
         r#"[
         {{ "calls": [ {{ "name": "shell", "args": {{ "command": "{sleep}" }} }} ] }},
-        {{ "text": "retour-final-42" }}
+        {{ "text": "final-return-42" }}
     ]"#
     );
     let (mut screen, dir) = spawn("tui", "lease-lost", &script, true);
@@ -267,30 +259,26 @@ async fn tui_signals_lease_loss_and_recovers_after_clear() {
         );
     }
 
-    // The engine abandons the turn: dedicated signal, "session perdue" note.
-    assert!(screen.wait_for("session perdue"), "{}", screen.report());
+    // The engine abandons the turn: dedicated signal, "session lost" note.
+    assert!(screen.wait_for("session lost"), "{}", screen.report());
 
     // A prompt starts nothing: the notice points to /clear.
-    screen.send("encore\r");
-    assert!(screen.wait_for("tour impossible"), "{}", screen.report());
+    screen.send("again\r");
+    assert!(screen.wait_for("turn impossible"), "{}", screen.report());
     assert!(
-        !screen.text().contains("retour-final-42"),
+        !screen.text().contains("final-return-42"),
         "no turn must start while the session is lost: {}",
         screen.report()
     );
 
     // /clear: new session (lease re-acquired), the flag is cleared.
     screen.send("/clear\r");
-    assert!(
-        screen.wait_for("nouvelle conversation"),
-        "{}",
-        screen.report()
-    );
+    assert!(screen.wait_for("new conversation"), "{}", screen.report());
 
     // A turn starts again and consumes the remaining script step (unique
     // marker, no collision with the `/clear` stderr trace).
-    screen.send("reprends\r");
-    assert!(screen.wait_for("retour-final-42"), "{}", screen.report());
+    screen.send("resume\r");
+    assert!(screen.wait_for("final-return-42"), "{}", screen.report());
 
     screen.send("/exit\r");
     assert_eq!(screen.exit_code(), Some(0), "{}", screen.report());
@@ -317,8 +305,8 @@ async fn tui_signals_lease_loss_and_recovers_after_clear() {
 /// (new lines or lines shifted by an addition to the journal) — never on a
 /// mere count: the VT buffer being cumulative, a line can be re-emitted
 /// several times during shifts. Real labels verified: tool status
-/// `[refusé]`, engine refusal-path output "refusé par politique", stop
-/// detail `[arrêt : cancelled]`.
+/// `[denied]`, engine refusal-path output "refused by policy", stop
+/// detail `[stopped: cancelled]`.
 #[test]
 fn tui_escape_on_a_permission_panel_denies_all_and_cancels_the_turn() {
     let script = r#"[
@@ -334,17 +322,17 @@ fn tui_escape_on_a_permission_panel_denies_all_and_cancels_the_turn() {
     std::fs::write(dir.join("a.txt"), "").unwrap();
     std::fs::write(dir.join("b.txt"), "").unwrap();
 
-    screen.send("ecris\r");
+    screen.send("write\r");
     // Panel on the head request (a.txt) — the request is published before
     // it is displayed (same lock on the permission lane).
-    assert!(screen.wait_for("[y] accepter"), "{}", screen.report());
+    assert!(screen.wait_for("[y] accept"), "{}", screen.report());
 
     // Escape: refuses the displayed request AND sets the cancellation
-    // token. The tool line switches to `[refusé]` and is re-emitted in full
+    // token. The tool line switches to `[denied]` and is re-emitted in full
     // by the shift caused by the start of the second write (always later).
     screen.escape();
     assert!(
-        screen.wait_for("write a.txt [refusé]"),
+        screen.wait_for("write a.txt [denied]"),
         "{}",
         screen.report()
     );
@@ -359,15 +347,11 @@ fn tui_escape_on_a_permission_panel_denies_all_and_cancels_the_turn() {
 
     // Refusal trace of the second request: Ctrl+O expands the last tool
     // call (b.txt); lines added to the journal are always emitted in full,
-    // and "refusé par politique" is the engine's refusal-path output — the
+    // and "refused by policy" is the engine's refusal-path output — the
     // on-screen proof that the second request was indeed refused (and not
     // merely interrupted with the turn).
     screen.send("\x0f");
-    assert!(
-        screen.wait_for("refusé par politique"),
-        "{}",
-        screen.report()
-    );
+    assert!(screen.wait_for("refused by policy"), "{}", screen.report());
 
     // No write went through: the files remain empty.
     assert_eq!(
@@ -413,9 +397,9 @@ async fn real_model_turn_completes_in_the_tui() {
     assert!(screen.text().contains(&model), "{}", screen.report());
 
     // A real turn: the model produces a token absent from the question.
-    screen.send("Réponds uniquement par le mot POMME suivi immédiatement du nombre 42, sans espace ni ponctuation.\r");
+    screen.send("Answer only with the word APPLE immediately followed by the number 42, with no space or punctuation.\r");
     assert!(
-        screen.wait_for_with("POMME42", deadline),
+        screen.wait_for_with("APPLE42", deadline),
         "{}",
         screen.report()
     );
@@ -447,7 +431,7 @@ async fn real_model_turn_completes_in_the_tui() {
         row["spent_tokens"]
     );
     assert!(
-        row["assistant"].as_str().unwrap_or("").contains("POMME42"),
+        row["assistant"].as_str().unwrap_or("").contains("APPLE42"),
         "assistant message persisted: {:?}",
         row["assistant"]
     );

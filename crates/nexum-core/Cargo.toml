@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "TurnEngine : boucle modèle→outils, budgets, sérialisation (M1)"
+description = "TurnEngine: model→tool loop, budgets, serialization (M1)"
 
 [lints]
 workspace = true

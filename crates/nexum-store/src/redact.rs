@@ -276,13 +276,13 @@ mod tests {
             let out = redact(f.sample);
             assert!(
                 !out.contains(f.secret),
-                "famille « {} » : secret visible dans {out:?} (sample {})",
+                "family \"{}\": secret visible in {out:?} (sample {})",
                 f.name,
                 f.sample
             );
             assert!(
                 out.contains(REDACTED),
-                "famille « {} » : marqueur absent dans {out:?}",
+                "family \"{}\": marker absent in {out:?}",
                 f.name
             );
         }
@@ -298,7 +298,7 @@ mod tests {
         let mut sorted = names.clone();
         sorted.sort_unstable();
         sorted.dedup();
-        assert_eq!(names.len(), sorted.len(), "noms de famille en double");
+        assert_eq!(names.len(), sorted.len(), "duplicate family names");
     }
 
     /// Key kept, value redacted (named family).
@@ -338,7 +338,7 @@ mod tests {
         assert!(out.contains("api_key"));
         assert!(out.contains(REDACTED));
         serde_json::from_str::<serde_json::Value>(&out)
-            .expect("le document redigé doit rester du JSON valide");
+            .expect("redacted document must remain valid JSON");
     }
 
     /// NON-closed quoted value (v3, fail-closed): `api_key="secret123` →
@@ -387,12 +387,15 @@ mod tests {
     fn keyed_json_escaped_value_stays_parseable() {
         let doc = r#"{"note":"api_key=\"secret123\""}"#;
         let out = redact(doc);
-        assert!(!out.contains("secret123"), "secret visible dans {out:?}");
+        assert!(!out.contains("secret123"), "secret visible in {out:?}");
         assert!(out.contains("api_key"));
         // Escaped decor re-emitted (prefix and suffix `\"`).
-        assert!(out.contains("api_key=\\\"[REDACTED]\\\""), "out : {out:?}");
+        assert!(
+            out.contains("api_key=\\\"[REDACTED]\\\""),
+            "output: {out:?}"
+        );
         serde_json::from_str::<serde_json::Value>(&out)
-            .expect("le document hôte redigé doit rester du JSON valide");
+            .expect("redacted host document must remain valid JSON");
     }
 
     /// Idempotence: `redact(redact(x)) == redact(x)` on a sample covering
@@ -421,7 +424,7 @@ mod tests {
         for s in samples {
             let once = redact(s);
             let twice = redact(&once);
-            assert_eq!(once, twice, "redact non idempotent sur {s:?}");
+            assert_eq!(once, twice, "redact not idempotent on {s:?}");
         }
     }
 
@@ -430,7 +433,7 @@ mod tests {
     fn leaves_normal_text_untouched() {
         assert_eq!(redact("hello world, 1234"), "hello world, 1234");
         assert_eq!(redact("token budget : 12"), "token budget : 12");
-        assert_eq!(redact("rien à rediger ici"), "rien à rediger ici");
+        assert_eq!(redact("nothing to redact here"), "nothing to redact here");
         // URLs WITHOUT userinfo (v4): untouched — a port or a bare host
         // is not enough to trigger the `url-credentials` family.
         assert_eq!(

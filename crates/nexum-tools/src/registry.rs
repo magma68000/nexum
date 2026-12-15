@@ -143,25 +143,25 @@ pub struct ToolSpec {
 #[derive(Debug, thiserror::Error)]
 pub enum ToolError {
     /// Tool unknown to the registry.
-    #[error("outil inconnu : {0}")]
+    #[error("unknown tool: {0}")]
     UnknownTool(String),
     /// Invalid arguments (missing or inconsistent schema).
-    #[error("arguments invalides : {0}")]
+    #[error("invalid arguments: {0}")]
     InvalidArgs(String),
     /// Path outside the root set.
-    #[error("chemin hors du root set : {path}")]
+    #[error("path outside root set: {path}")]
     OutsideRoot {
         /// Refused path.
         path: String,
     },
     /// I/O error.
-    #[error("erreur d'E/S : {0}")]
+    #[error("I/O error: {0}")]
     Io(String),
     /// The operation was cancelled (turn cancellation).
-    #[error("opération annulée")]
+    #[error("operation cancelled")]
     Cancelled,
     /// Timeout exceeded (`execute` tools).
-    #[error("délai dépassé après {0} s")]
+    #[error("timeout after {0} s")]
     Timeout(u64),
 }
 
@@ -341,7 +341,7 @@ mod tests {
             .register(crate::ShellTool::tool())
             .register(crate::SqlTool::tool(store));
         let side_effect = |name: &str, args: serde_json::Value| {
-            let (_, _, _, side) = reg.describe(name, &args).expect("outil enregistré");
+            let (_, _, _, side) = reg.describe(name, &args).expect("registered tool");
             side.as_str().to_owned()
         };
         // fs: read/list without effect, write/edit = file effect.

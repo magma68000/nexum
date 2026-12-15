@@ -137,7 +137,7 @@ impl ToolHandler for ClientFsHandler {
                         .map_err(|e| ToolError::Io(format!("client fs/write_text_file : {e}")))?;
                     let size = content.len();
                     Ok(ToolResult::text(format!(
-                        "écrit {size} octet(s) vers {display}"
+                        "wrote {size} byte(s) to {display}"
                     )))
                 }
                 _ => Ok(ToolResult::text("")),

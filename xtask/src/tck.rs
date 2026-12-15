@@ -56,8 +56,8 @@ impl Status {
         match self {
             Self::Pass => "pass",
             Self::Fail => "fail",
-            Self::Gap => "écart",
-            Self::NotRun => "non exécuté",
+            Self::Gap => "gap",
+            Self::NotRun => "not run",
         }
     }
 }
@@ -105,7 +105,7 @@ pub(crate) fn fresh_path(kind: &str) -> PathBuf {
 
 pub(crate) fn fresh_dir(kind: &str) -> PathBuf {
     let dir = fresh_path(kind);
-    std::fs::create_dir_all(&dir).expect("crée le répertoire de test");
+    std::fs::create_dir_all(&dir).expect("create test directory");
     dir
 }
 
@@ -135,21 +135,21 @@ async fn allow_fs_read(store: &Store, session_id: &str) {
     store
         .add_permission_rule("r-fs-read", Some(session_id), "fs:read", "{}", "allow")
         .await
-        .expect("règle fs:read");
+        .expect("fs:read rule");
 }
 
 async fn allow_fs_write(store: &Store, session_id: &str) {
     store
         .add_permission_rule("r-fs-write", Some(session_id), "fs:write", "{}", "allow")
         .await
-        .expect("règle fs:write");
+        .expect("fs:write rule");
 }
 
 async fn allow_shell(store: &Store, session_id: &str) {
     store
         .add_permission_rule("r-shell", Some(session_id), "shell", "{}", "allow")
         .await
-        .expect("règle shell");
+        .expect("shell rule");
 }
 
 struct Harness {
@@ -187,15 +187,15 @@ impl Harness {
     fn send(&self, message: &Value) {
         self.incoming
             .unbounded_send(Ok(message.to_string()))
-            .expect("l'agent lit encore le fil");
+            .expect("agent still reads stream");
     }
 
     async fn recv(&mut self) -> Result<Value, String> {
         let line = timeout(TIMEOUT, self.outgoing.next())
             .await
-            .map_err(|_| "l'agent n'a pas répondu en temps utile")?
-            .ok_or_else(|| "l'agent a fermé le fil".to_owned())?;
-        serde_json::from_str(&line).map_err(|e| format!("l'agent n'écrit pas du JSON : {e}"))
+            .map_err(|_| "agent did not respond in time")?
+            .ok_or_else(|| "agent closed the stream".to_owned())?;
+        serde_json::from_str(&line).map_err(|e| format!("agent did not write JSON: {e}"))
     }
 
     async fn recv_response(&mut self, id: i64) -> Result<Value, String> {
@@ -221,7 +221,7 @@ impl Harness {
                     {
                         k if k == kind => return Ok(u.clone()),
                         "usage_update" | "agent_message_chunk" => {}
-                        other => return Err(format!("update inattendue avant {kind} : {other}")),
+                        other => return Err(format!("unexpected update before {kind}: {other}")),
                     }
                 }
                 // JSON-RPC cancellation of an agent→client request (the SDK
@@ -230,13 +230,13 @@ impl Harness {
                 (Some("$/cancel_request"), None) => {}
                 (Some(m), Some(id)) => {
                     return Err(format!(
-                        "requête inattendue avant l'update {kind} : {m} (id {id})"
+                        "unexpected request before update {kind}: {m} (id {id})"
                     ));
                 }
-                _ => return Err(format!("message inattendu avant l'update {kind} : {msg}")),
+                _ => return Err(format!("unexpected message before update {kind}: {msg}")),
             }
         }
-        Err(format!("aucune update {kind} dans les {max} messages"))
+        Err(format!("no update {kind} in {max} messages"))
     }
 
     /// The agent→client request `method` (id kept as-is: UUID string).
@@ -251,13 +251,11 @@ impl Harness {
                 // JSON-RPC cancellation (same as `recv_update_of`).
                 (Some("$/cancel_request"), None) => {}
                 _ => {
-                    return Err(format!(
-                        "message inattendu avant la requête {method} : {msg}"
-                    ));
+                    return Err(format!("unexpected message before request {method}: {msg}"));
                 }
             }
         }
-        Err(format!("aucune requête {method} dans les {max} messages"))
+        Err(format!("no request {method} in {max} messages"))
     }
 
     async fn initialize(&mut self, protocol_version: Value) -> Result<Value, String> {
@@ -274,23 +272,23 @@ impl Harness {
         self.send(&request(1, "initialize", params));
         let resp = self.recv_response(1).await?;
         if let Some(e) = resp.get("error") {
-            return Err(format!("initialize en erreur : {e}"));
+            return Err(format!("initialize error: {e}"));
         }
         Ok(resp)
     }
 
     async fn new_session(&mut self, cwd: &Path) -> Result<String, String> {
         let params =
-            serde_json::to_value(v1::NewSessionRequest::new(cwd)).expect("sérialise session/new");
+            serde_json::to_value(v1::NewSessionRequest::new(cwd)).expect("serialize session/new");
         self.send(&request(2, "session/new", params));
         let resp = self.recv_response(2).await?;
         if let Some(e) = resp.get("error") {
-            return Err(format!("session/new en erreur : {e}"));
+            return Err(format!("session/new error: {e}"));
         }
         resp["result"]["sessionId"]
             .as_str()
             .map(str::to_owned)
-            .ok_or_else(|| format!("pas de sessionId dans la réponse : {resp}"))
+            .ok_or_else(|| format!("no sessionId in response: {resp}"))
     }
 
     fn prompt(&self, id: i64, session_id: &str, text: &str) {
@@ -298,7 +296,7 @@ impl Harness {
             v1::SessionId::new(session_id),
             vec![v1::ContentBlock::Text(v1::TextContent::new(text))],
         );
-        let params = serde_json::to_value(&req).expect("sérialise session/prompt");
+        let params = serde_json::to_value(&req).expect("serialize session/prompt");
         self.send(&request(id, "session/prompt", params));
     }
 
@@ -306,14 +304,14 @@ impl Harness {
         let resp = v1::RequestPermissionResponse::new(v1::RequestPermissionOutcome::Selected(
             v1::SelectedPermissionOutcome::new(option.to_owned()),
         ));
-        let result = serde_json::to_value(&resp).expect("sérialise le vote");
+        let result = serde_json::to_value(&resp).expect("serialize the vote");
         self.send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
     }
 
     /// `cancelled` vote (turn cancellation during the request, §7.5).
     fn vote_cancelled(&self, id: &Value) {
         let resp = v1::RequestPermissionResponse::new(v1::RequestPermissionOutcome::Cancelled);
-        let result = serde_json::to_value(&resp).expect("sérialise le vote");
+        let result = serde_json::to_value(&resp).expect("serialize the vote");
         self.send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
     }
 
@@ -325,7 +323,7 @@ impl Harness {
     fn cancel_notification(&self, session_id: &str) {
         let params =
             serde_json::to_value(v1::CancelNotification::new(v1::SessionId::new(session_id)))
-                .expect("sérialise session/cancel");
+                .expect("serialize session/cancel");
         self.send(&notification("session/cancel", params));
     }
 
@@ -346,7 +344,7 @@ fn init_last_supported_version() -> BoxFut {
         let resp = h.initialize(json!(1)).await?;
         let r = check(
             resp["result"]["protocolVersion"] == 1,
-            format!("protocolVersion attendu 1, reçu : {resp}"),
+            format!("expected protocolVersion 1, got: {resp}"),
         );
         h.finish().await;
         r
@@ -362,9 +360,7 @@ fn init_unknown_version_never_errors() -> BoxFut {
         let resp = h.initialize(json!(999)).await?;
         let r = check(
             resp["result"]["protocolVersion"] == 1,
-            format!(
-                "version non supportée : il faut répondre 1 (dernière supportée), reçu : {resp}"
-            ),
+            format!("unsupported version: must respond 1 (last supported), got: {resp}"),
         );
         h.finish().await;
         r
@@ -412,11 +408,11 @@ fn prompt_unknown_session_is_32002() -> BoxFut {
         let store = fresh_store("unknown").await;
         let mut h = Harness::spawn(store, MockProvider::new(Vec::new())).await;
         h.initialize(json!(1)).await?;
-        h.prompt(3, "s-inconnu", "salut");
+        h.prompt(3, "s-unknown", "hi");
         let resp = h.recv_response(3).await?;
         let r = check(
-            resp["error"]["code"] == -32002 && resp["error"]["data"]["sessionId"] == "s-inconnu",
-            format!("-32002 + data.sessionId attendus, reçu : {resp}"),
+            resp["error"]["code"] == -32002 && resp["error"]["data"]["sessionId"] == "s-unknown",
+            format!("-32002 + data.sessionId expected, got: {resp}"),
         );
         h.finish().await;
         r
@@ -432,7 +428,7 @@ fn unknown_method_is_32601() -> BoxFut {
         let resp = h.recv_response(9).await?;
         let r = check(
             resp["error"]["code"] == -32601,
-            format!("code attendu -32601, reçu : {resp}"),
+            format!("expected code -32601, got: {resp}"),
         );
         h.finish().await;
         r
@@ -442,7 +438,7 @@ fn unknown_method_is_32601() -> BoxFut {
 fn full_turn_streams_tool_calls_and_usage() -> BoxFut {
     Box::pin(async move {
         let dir = fresh_dir("fullturn");
-        std::fs::write(dir.join("hello.txt"), "salut le monde").expect("écrit le fichier");
+        std::fs::write(dir.join("hello.txt"), "hello world").expect("write the file");
         let store = fresh_store("fullturn").await;
         let check_store = store.clone();
         let steps = vec![
@@ -450,7 +446,7 @@ fn full_turn_streams_tool_calls_and_usage() -> BoxFut {
                 "fs".to_owned(),
                 json!({ "op": "read", "path": "hello.txt" }),
             )]),
-            ScriptStep::Text("Fichier lu, tout va bien.".to_owned()),
+            ScriptStep::Text("File read, all good.".to_owned()),
         ];
         let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
         h.initialize(json!(1)).await?;
@@ -475,12 +471,12 @@ fn full_turn_streams_tool_calls_and_usage() -> BoxFut {
                 "tool_call_update" => {
                     check(
                         u["status"] == "completed",
-                        format!("statut final attendu completed : {u}"),
+                        format!("expected final status completed: {u}"),
                     )?;
                 }
                 "agent_message_chunk" => {
                     let text = u["content"]["text"].as_str().unwrap_or("");
-                    saw_agent_text |= text.contains("Fichier lu");
+                    saw_agent_text |= text.contains("File read");
                 }
                 "usage_update" => {}
                 other => {
@@ -491,25 +487,25 @@ fn full_turn_streams_tool_calls_and_usage() -> BoxFut {
         };
         check(
             resp.get("error").is_none() && resp["result"]["stopReason"] == "end_turn",
-            format!("réponse du prompt : {resp}"),
+            format!("prompt response: {resp}"),
         )?;
         let i_call = kinds
             .iter()
             .position(|k| k == "tool_call")
-            .ok_or("tool_call absent du flux")?;
+            .ok_or("tool_call absent from stream")?;
         let i_update = kinds
             .iter()
             .position(|k| k == "tool_call_update")
-            .ok_or("tool_call_update absent du flux")?;
+            .ok_or("tool_call_update absent from stream")?;
         check(
             i_call < i_update,
-            format!("l'update finale doit suivre le tool_call : {kinds:?}"),
+            format!("final update must follow tool_call: {kinds:?}"),
         )?;
         check(
             kinds.iter().any(|k| k == "usage_update"),
-            format!("usage_update absent du flux : {kinds:?}"),
+            format!("usage_update absent from stream: {kinds:?}"),
         )?;
-        check(saw_agent_text, format!("texte agent absent : {kinds:?}"))?;
+        check(saw_agent_text, format!("agent text absent: {kinds:?}"))?;
         // Store trace: the tool call has a final status + result (NX-010).
         let calls = check_store
             .load_tool_calls(&sid)
@@ -540,7 +536,7 @@ fn cancel_mid_turn_is_clean() -> BoxFut {
                 "shell".to_owned(),
                 json!({ "command": sleep_cmd() }),
             )]),
-            ScriptStep::Text("jamais atteint".to_owned()),
+            ScriptStep::Text("never reached".to_owned()),
         ];
         let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
         h.initialize(json!(1)).await?;
@@ -554,11 +550,11 @@ fn cancel_mid_turn_is_clean() -> BoxFut {
         let resp = h.recv_response(3).await?;
         check(
             resp.get("error").is_none(),
-            format!("annulation en erreur : {resp}"),
+            format!("cancellation error: {resp}"),
         )?;
         let r = check(
             resp["result"]["stopReason"] == "cancelled",
-            format!("stopReason attendu cancelled : {resp}"),
+            format!("expected stopReason cancelled: {resp}"),
         );
         // Final status written in the store (NX-010).
         let calls = check_store
@@ -588,7 +584,7 @@ fn cancelled_tool_maps_to_failed_with_explicit_content() -> BoxFut {
         let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
         h.initialize(json!(1)).await?;
         let sid = h.new_session(&dir).await?;
-        h.prompt(3, &sid, "dors encore");
+        h.prompt(3, &sid, "sleep again");
         h.recv_update_of("tool_call", 20).await?;
         let (perm_id, _perm) = h.recv_request("session/request_permission", 20).await?;
         h.vote_permission(&perm_id, "allow_once");
@@ -599,20 +595,20 @@ fn cancelled_tool_maps_to_failed_with_explicit_content() -> BoxFut {
         let update = h.recv_update_of("tool_call_update", 20).await?;
         check(
             update["status"] == "failed",
-            format!("statut volée attendu failed : {update}"),
+            format!("expected stolen status failed: {update}"),
         )?;
         let content = update["content"][0]["content"]["text"]
             .as_str()
             .unwrap_or("")
             .to_owned();
         check(
-            content.contains("annul"),
-            format!("contenu explicite d'annulation attendu : {content:?}"),
+            content.contains("cancelled"),
+            format!("explicit cancellation content expected: {content:?}"),
         )?;
         let resp = h.recv_response(3).await?;
         let r = check(
             resp["result"]["stopReason"] == "cancelled",
-            format!("réponse : {resp}"),
+            format!("response: {resp}"),
         );
         h.finish().await;
         r
@@ -630,7 +626,7 @@ fn jsonrpc_cancel_pending_is_32800() -> BoxFut {
         let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
         h.initialize(json!(1)).await?;
         let sid = h.new_session(&dir).await?;
-        h.prompt(3, &sid, "dors une dernière fois");
+        h.prompt(3, &sid, "sleep one last time");
         h.recv_update_of("tool_call", 20).await?;
         let (perm_id, _perm) = h.recv_request("session/request_permission", 20).await?;
         h.vote_permission(&perm_id, "allow_once");
@@ -643,7 +639,7 @@ fn jsonrpc_cancel_pending_is_32800() -> BoxFut {
         let resp = h.recv_response(3).await?;
         let r = check(
             resp["error"]["code"] == -32800,
-            format!("code attendu -32800, reçu : {resp}"),
+            format!("expected code -32800, got: {resp}"),
         );
         h.finish().await;
         r
@@ -653,7 +649,7 @@ fn jsonrpc_cancel_pending_is_32800() -> BoxFut {
 fn budget_exhausted_is_32901() -> BoxFut {
     Box::pin(async move {
         let dir = fresh_dir("budget");
-        std::fs::write(dir.join("f.txt"), "x").expect("écrit le fichier");
+        std::fs::write(dir.join("f.txt"), "x").expect("write the file");
         let store = fresh_store("budget").await;
         let steps = (0..25)
             .map(|_| {
@@ -667,11 +663,11 @@ fn budget_exhausted_is_32901() -> BoxFut {
         h.initialize(json!(1)).await?;
         let sid = h.new_session(&dir).await?;
         allow_fs_read(&store, &sid).await;
-        h.prompt(3, &sid, "lis encore");
+        h.prompt(3, &sid, "read again");
         let resp = h.recv_response(3).await?;
         let r = check(
             resp["error"]["code"] == -32901,
-            format!("code attendu -32901, reçu : {resp}"),
+            format!("expected code -32901, got: {resp}"),
         );
         h.finish().await;
         r
@@ -687,17 +683,17 @@ fn permission_allow_once_runs_tool() -> BoxFut {
                 "shell".to_owned(),
                 json!({ "command": "echo nexum-tck" }),
             )]),
-            ScriptStep::Text("ok, c'est fait".to_owned()),
+            ScriptStep::Text("ok, it's done".to_owned()),
         ];
         let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
         h.initialize(json!(1)).await?;
         let sid = h.new_session(&dir).await?;
-        h.prompt(3, &sid, "dis bonjour à la shell");
+        h.prompt(3, &sid, "say hello to the shell");
         h.recv_update_of("tool_call", 20).await?;
         let (perm_id, perm) = h.recv_request("session/request_permission", 20).await?;
         check(
             perm["toolCall"]["toolCallId"] == "call-mock-1",
-            format!("toolCall manquant dans la requête : {perm}"),
+            format!("toolCall missing in request: {perm}"),
         )?;
         let options: Vec<String> = perm["options"]
             .as_array()
@@ -725,7 +721,7 @@ fn permission_allow_once_runs_tool() -> BoxFut {
         check(saw_done, "tool_call_update completed absent")?;
         check(
             resp["result"]["stopReason"] == "end_turn",
-            format!("réponse : {resp}"),
+            format!("response: {resp}"),
         )?;
         h.finish().await;
         Ok(())
@@ -739,29 +735,29 @@ fn permission_reject_fails_tool_with_explicit_content() -> BoxFut {
         let steps = vec![
             ScriptStep::ToolCalls(vec![(
                 "shell".to_owned(),
-                json!({ "command": "echo jamais-execute" }),
+                json!({ "command": "echo never-executed" }),
             )]),
-            ScriptStep::Text("très bien".to_owned()),
+            ScriptStep::Text("very good".to_owned()),
         ];
         let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
         h.initialize(json!(1)).await?;
         let sid = h.new_session(&dir).await?;
-        h.prompt(3, &sid, "essaie la shell");
+        h.prompt(3, &sid, "try the shell");
         h.recv_update_of("tool_call", 20).await?;
         let (perm_id, _perm) = h.recv_request("session/request_permission", 20).await?;
         h.vote_permission(&perm_id, "reject_once");
         let update = h.recv_update_of("tool_call_update", 20).await?;
         check(
             update["status"] == "failed",
-            format!("statut volée attendu failed : {update}"),
+            format!("expected stolen status failed: {update}"),
         )?;
         let content = update["content"][0]["content"]["text"]
             .as_str()
             .unwrap_or("")
             .to_owned();
         let r = check(
-            content.contains("refus"),
-            format!("contenu explicite de refus attendu : {content:?}"),
+            content.contains("refused"),
+            format!("explicit refusal content expected: {content:?}"),
         );
         h.finish().await;
         r
@@ -779,7 +775,7 @@ fn permission_timeout_denies_with_notice() -> BoxFut {
                 "fs".to_owned(),
                 json!({ "op": "read", "path": "f.txt" }),
             )]),
-            ScriptStep::Text("sans vote, on n'avance pas plus loin".to_owned()),
+            ScriptStep::Text("no vote, no progress".to_owned()),
         ];
         let mut h = Harness::spawn_perm(
             store,
@@ -789,27 +785,27 @@ fn permission_timeout_denies_with_notice() -> BoxFut {
         .await;
         h.initialize(json!(1)).await?;
         let sid = h.new_session(&dir).await?;
-        h.prompt(3, &sid, "lis sans vote");
+        h.prompt(3, &sid, "read without vote");
         h.recv_update_of("tool_call", 20).await?;
         let (_perm_id, _perm) = h.recv_request("session/request_permission", 20).await?;
         // No vote: the agent must resolve the request on its own (timeout → deny).
         let update = h.recv_update_of("tool_call_update", 20).await?;
         check(
             update["status"] == "failed",
-            format!("statut failed attendu après timeout : {update}"),
+            format!("expected failed status after timeout: {update}"),
         )?;
         let content = update["content"][0]["content"]["text"]
             .as_str()
             .unwrap_or("")
             .to_owned();
         check(
-            content.contains("refus"),
-            format!("contenu explicite de refus (notice) attendu : {content:?}"),
+            content.contains("refused"),
+            format!("explicit refusal content (notice) expected: {content:?}"),
         )?;
         let resp = h.recv_response(3).await?;
         let r = check(
             resp.get("error").is_none() && resp["result"]["stopReason"] == "end_turn",
-            format!("réponse du prompt après timeout : {resp}"),
+            format!("prompt response after timeout: {resp}"),
         );
         h.finish().await;
         r
@@ -827,24 +823,24 @@ fn permission_cancelled_outcome_no_error() -> BoxFut {
                 "fs".to_owned(),
                 json!({ "op": "read", "path": "f.txt" }),
             )]),
-            ScriptStep::Text("annulé".to_owned()),
+            ScriptStep::Text("cancelled".to_owned()),
         ];
         let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
         h.initialize(json!(1)).await?;
         let sid = h.new_session(&dir).await?;
-        h.prompt(3, &sid, "annule la demande");
+        h.prompt(3, &sid, "cancel the request");
         h.recv_update_of("tool_call", 20).await?;
         let (perm_id, _perm) = h.recv_request("session/request_permission", 20).await?;
         h.vote_cancelled(&perm_id);
         let update = h.recv_update_of("tool_call_update", 20).await?;
         check(
             update["status"] == "failed",
-            format!("statut failed attendu après vote cancelled : {update}"),
+            format!("expected failed status after cancelled vote: {update}"),
         )?;
         let resp = h.recv_response(3).await?;
         let r = check(
             resp.get("error").is_none() && resp["result"]["stopReason"] == "end_turn",
-            format!("aucune erreur attendue après vote cancelled : {resp}"),
+            format!("no error expected after cancelled vote: {resp}"),
         );
         h.finish().await;
         r
@@ -858,7 +854,7 @@ fn permission_double_vote_resolved_once() -> BoxFut {
         let dir = fresh_dir("perm-double");
         let store = fresh_store("perm-double").await;
         let check_store = store.clone();
-        std::fs::write(dir.join("f.txt"), "contenu").expect("écrit le fichier");
+        std::fs::write(dir.join("f.txt"), "content").expect("write the file");
         let steps = vec![
             ScriptStep::ToolCalls(vec![(
                 "fs".to_owned(),
@@ -879,7 +875,7 @@ fn permission_double_vote_resolved_once() -> BoxFut {
         let resp = h.recv_response(3).await?;
         check(
             resp.get("error").is_none() && resp["result"]["stopReason"] == "end_turn",
-            format!("réponse après double vote : {resp}"),
+            format!("response after double vote: {resp}"),
         )?;
         let calls = check_store
             .load_tool_calls(&sid)
@@ -887,7 +883,7 @@ fn permission_double_vote_resolved_once() -> BoxFut {
             .expect("tool_calls du store");
         let r = check(
             calls.len() == 1 && calls[0].status == "completed",
-            format!("l'outil a dû courir exactement une fois (completed) : {calls:?}"),
+            format!("tool must have run exactly once (completed): {calls:?}"),
         );
         h.finish().await;
         r
@@ -902,13 +898,13 @@ fn client_fs_read_delegated() -> BoxFut {
         let dir = fresh_dir("caps-read");
         let store = fresh_store("caps-read").await;
         let check_store = store.clone();
-        std::fs::write(dir.join("hello.txt"), "contenu local (décor)").expect("écrit le fichier");
+        std::fs::write(dir.join("hello.txt"), "local content (decoy)").expect("write the file");
         let steps = vec![
             ScriptStep::ToolCalls(vec![(
                 "fs".to_owned(),
                 json!({ "op": "read", "path": "hello.txt" }),
             )]),
-            ScriptStep::Text("lu côté client".to_owned()),
+            ScriptStep::Text("read on the client side".to_owned()),
         ];
         let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
         h.initialize_caps(json!(1), json!({ "fs": { "readTextFile": true } }))
@@ -920,19 +916,19 @@ fn client_fs_read_delegated() -> BoxFut {
         let (req_id, params) = h.recv_request("fs/read_text_file", 20).await?;
         check(
             params["sessionId"] == sid,
-            format!("sessionId manquant dans la requête client : {params}"),
+            format!("sessionId missing in client request: {params}"),
         )?;
         check(
             params["path"]
                 .as_str()
                 .is_some_and(|p| p.ends_with("hello.txt")),
-            format!("chemin absolu attendu : {params}"),
+            format!("absolute path expected: {params}"),
         )?;
-        h.respond_client(&req_id, json!({ "content": "contenu côté client" }));
+        h.respond_client(&req_id, json!({ "content": "client-side content" }));
         let update = h.recv_update_of("tool_call_update", 20).await?;
         check(
             update["status"] == "completed",
-            format!("statut completed attendu : {update}"),
+            format!("expected completed status: {update}"),
         )?;
         let calls = check_store
             .load_tool_calls(&sid)
@@ -944,17 +940,17 @@ fn client_fs_read_delegated() -> BoxFut {
                 && calls[0]
                     .result
                     .as_deref()
-                    .is_some_and(|r| r.contains("contenu côté client"))
+                    .is_some_and(|r| r.contains("client-side content"))
                 && !calls[0]
                     .result
                     .as_deref()
-                    .is_some_and(|r| r.contains("décor")),
-            format!("résultat client attendu dans la trace (pas le local) : {calls:?}"),
+                    .is_some_and(|r| r.contains("decoy")),
+            format!("client result expected in the trace (not local): {calls:?}"),
         )?;
         let resp = h.recv_response(3).await?;
         let r = check(
             resp.get("error").is_none() && resp["result"]["stopReason"] == "end_turn",
-            format!("réponse : {resp}"),
+            format!("response: {resp}"),
         );
         h.finish().await;
         r
@@ -971,9 +967,9 @@ fn client_fs_write_delegated() -> BoxFut {
         let steps = vec![
             ScriptStep::ToolCalls(vec![(
                 "fs".to_owned(),
-                json!({ "op": "write", "path": "note.txt", "content": "bonjour le client" }),
+                json!({ "op": "write", "path": "note.txt", "content": "hello client" }),
             )]),
-            ScriptStep::Text("écrit côté client".to_owned()),
+            ScriptStep::Text("written on the client side".to_owned()),
         ];
         let check_store = store.clone();
         let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
@@ -981,27 +977,27 @@ fn client_fs_write_delegated() -> BoxFut {
             .await?;
         let sid = h.new_session(&dir).await?;
         allow_fs_write(&check_store, &sid).await;
-        h.prompt(3, &sid, "écris note.txt");
+        h.prompt(3, &sid, "write note.txt");
         h.recv_update_of("tool_call", 20).await?;
         let (req_id, params) = h.recv_request("fs/write_text_file", 20).await?;
         check(
-            params["content"] == "bonjour le client",
-            format!("content manquant dans la requête client : {params}"),
+            params["content"] == "hello client",
+            format!("content missing in client request: {params}"),
         )?;
         h.respond_client(&req_id, json!({}));
         let update = h.recv_update_of("tool_call_update", 20).await?;
         check(
             update["status"] == "completed",
-            format!("statut completed attendu : {update}"),
+            format!("expected completed status: {update}"),
         )?;
         check(
             !dir.join("note.txt").exists(),
-            "le fichier ne doit pas être écrit en local (délégation)",
+            "file must not be written locally (delegation)",
         )?;
         let resp = h.recv_response(3).await?;
         let r = check(
             resp.get("error").is_none() && resp["result"]["stopReason"] == "end_turn",
-            format!("réponse : {resp}"),
+            format!("response: {resp}"),
         );
         h.finish().await;
         r
@@ -1020,7 +1016,7 @@ fn client_terminal_delegated() -> BoxFut {
                 "shell".to_owned(),
                 json!({ "command": "echo ping" }),
             )]),
-            ScriptStep::Text("ping reçu".to_owned()),
+            ScriptStep::Text("ping received".to_owned()),
         ];
         let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
         h.initialize_caps(json!(1), json!({ "terminal": true }))
@@ -1033,7 +1029,7 @@ fn client_terminal_delegated() -> BoxFut {
         let bin = if cfg!(windows) { "cmd" } else { "sh" };
         check(
             create["command"] == bin,
-            format!("binaire shell attendu : {create}"),
+            format!("expected shell binary: {create}"),
         )?;
         let flag = if cfg!(windows) { "/C" } else { "-c" };
         let args: Vec<String> = create["args"]
@@ -1051,7 +1047,7 @@ fn client_terminal_delegated() -> BoxFut {
         let (wait_id, wait) = h.recv_request("terminal/wait_for_exit", 20).await?;
         check(
             wait["terminalId"] == "term-1",
-            format!("terminalId attendu : {wait}"),
+            format!("expected terminalId: {wait}"),
         )?;
         h.respond_client(&wait_id, json!({ "exitCode": 0 }));
         let (out_id, _out) = h.recv_request("terminal/output", 20).await?;
@@ -1061,7 +1057,7 @@ fn client_terminal_delegated() -> BoxFut {
         let update = h.recv_update_of("tool_call_update", 20).await?;
         check(
             update["status"] == "completed",
-            format!("statut completed attendu : {update}"),
+            format!("expected completed status: {update}"),
         )?;
         let calls = check_store
             .load_tool_calls(&sid)
@@ -1074,12 +1070,12 @@ fn client_terminal_delegated() -> BoxFut {
                     .result
                     .as_deref()
                     .is_some_and(|r| r.contains("ping")),
-            format!("sortie du terminal client attendue dans la trace : {calls:?}"),
+            format!("client terminal output expected in trace: {calls:?}"),
         )?;
         let resp = h.recv_response(3).await?;
         let r = check(
             resp.get("error").is_none() && resp["result"]["stopReason"] == "end_turn",
-            format!("réponse : {resp}"),
+            format!("response: {resp}"),
         );
         h.finish().await;
         r
@@ -1094,7 +1090,7 @@ fn local_backend_without_caps() -> BoxFut {
         let dir = fresh_dir("caps-none");
         let store = fresh_store("caps-none").await;
         let check_store = store.clone();
-        std::fs::write(dir.join("hello.txt"), "contenu local").expect("écrit le fichier");
+        std::fs::write(dir.join("hello.txt"), "local content").expect("write the file");
         let steps = vec![
             ScriptStep::ToolCalls(vec![(
                 "fs".to_owned(),
@@ -1111,7 +1107,7 @@ fn local_backend_without_caps() -> BoxFut {
         let update = h.recv_update_of("tool_call_update", 20).await?;
         check(
             update["status"] == "completed",
-            format!("statut completed attendu : {update}"),
+            format!("expected completed status: {update}"),
         )?;
         let calls = check_store
             .load_tool_calls(&sid)
@@ -1122,13 +1118,13 @@ fn local_backend_without_caps() -> BoxFut {
                 && calls[0]
                     .result
                     .as_deref()
-                    .is_some_and(|r| r.contains("contenu local")),
-            format!("contenu local attendu dans la trace : {calls:?}"),
+                    .is_some_and(|r| r.contains("local content")),
+            format!("local content expected in trace: {calls:?}"),
         )?;
         let resp = h.recv_response(3).await?;
         let r = check(
             resp.get("error").is_none() && resp["result"]["stopReason"] == "end_turn",
-            format!("réponse : {resp}"),
+            format!("response: {resp}"),
         );
         h.finish().await;
         r
@@ -1164,7 +1160,7 @@ fn load_replays_history_in_seq_order() -> BoxFut {
         let mut h = Harness::spawn(store, MockProvider::new(Vec::new())).await;
         h.initialize(json!(1)).await?;
         let req = v1::LoadSessionRequest::new(v1::SessionId::new(sid), dir.clone());
-        let params = serde_json::to_value(&req).expect("sérialise session/load");
+        let params = serde_json::to_value(&req).expect("serialize session/load");
         h.send(&request(3, "session/load", params));
 
         let mut seen = Vec::new();
@@ -1191,7 +1187,7 @@ fn load_replays_history_in_seq_order() -> BoxFut {
         };
         check(
             resp.get("error").is_none(),
-            format!("session/load en erreur : {resp}"),
+            format!("session/load error: {resp}"),
         )?;
         check(
             seen.len() == 20,
@@ -1206,7 +1202,7 @@ fn load_replays_history_in_seq_order() -> BoxFut {
             )?;
             check(
                 *text == format!("{stored_role} message {i}"),
-                format!("contenu du rejeu ({i}) : {text:?}"),
+                format!("replay content ({i}): {text:?}"),
             )?;
         }
         h.finish().await;
@@ -1229,7 +1225,7 @@ fn custom_codes_outside_reserved_ranges() -> BoxFut {
         ] {
             check(
                 !(-32768i32..=-32000).contains(&code) && !(-32899i32..=-32800).contains(&code),
-                format!("code {code} dans une plage réservée"),
+                format!("code {code} in a reserved range"),
             )?;
         }
         Ok(())
@@ -1258,12 +1254,12 @@ fn runners() -> Vec<ScenRunner> {
     vec![
         runner(
             "init-last-supported-version",
-            "initialize répond la version demandée si supportée (§7.1)",
+            "initialize responds with the requested version if supported (§7.1)",
             init_last_supported_version,
         ),
         runner(
             "init-unknown-version-never-errors",
-            "version non supportée → dernière version supportée, jamais une erreur (§7.1)",
+            "unsupported version -> last supported version, never an error (§7.1)",
             init_unknown_version_never_errors,
         ),
         runner(
@@ -1273,97 +1269,97 @@ fn runners() -> Vec<ScenRunner> {
         ),
         runner(
             "session-new-returns-id",
-            "session/new crée une session et renvoie son identifiant",
+            "session/new creates a session and returns its identifier",
             session_new_returns_id,
         ),
         runner(
             "prompt-unknown-session-32002",
-            "session/prompt inconnue → -32002 avec data.sessionId (§7.5)",
+            "unknown session/prompt → -32002 with data.sessionId (§7.5)",
             prompt_unknown_session_is_32002,
         ),
         runner(
             "unknown-method-32601",
-            "méthode inconnue → -32601 (§7.5)",
+            "unknown method -> -32601 (§7.5)",
             unknown_method_is_32601,
         ),
         runner(
             "full-turn-streams-tool-calls-and-usage",
-            "un tour : tool_call → tool_call_update, chunks, usage, end_turn ; trace store (§7.1, NX-010)",
+            "one turn: tool_call → tool_call_update, chunks, usage, end_turn ; store trace (§7.1, NX-010)",
             full_turn_streams_tool_calls_and_usage,
         ),
         runner(
             "cancel-mid-turn-is-clean",
-            "session/cancel → stopReason cancelled, sans erreur, statuts finaux (§7.5)",
+            "session/cancel → stopReason cancelled, no error, final statuses (§7.5)",
             cancel_mid_turn_is_clean,
         ),
         runner(
             "cancelled-tool-failed-explicit-content",
-            "tool annulé → failed à la volée + contenu explicite, avant la réponse (§7.5)",
+            "cancelled tool -> failed inline + explicit content, before the response (§7.5)",
             cancelled_tool_maps_to_failed_with_explicit_content,
         ),
         runner(
             "jsonrpc-cancel-pending-32800",
-            "annulation JSON-RPC d'une demande en attente → -32800 (§7.5)",
+            "JSON-RPC cancellation of a pending request → -32800 (§7.5)",
             jsonrpc_cancel_pending_is_32800,
         ),
         runner(
             "budget-exhausted-32901",
-            "budget de tours épuisé → -32901 (§7.5)",
+            "turn budget exhausted -> -32901 (§7.5)",
             budget_exhausted_is_32901,
         ),
         runner(
             "permission-allow-once-runs-tool",
-            "request_permission : options, vote allow_once → l'outil court (NX-015/NX-032)",
+            "request_permission : options, allow_once vote → tool runs (NX-015/NX-032)",
             permission_allow_once_runs_tool,
         ),
         runner(
             "permission-reject-fails-tool-explicit",
-            "vote reject_once → tool failed + contenu explicite de refus (§7.5)",
+            "reject_once vote → tool failed + explicit refusal content (§7.5)",
             permission_reject_fails_tool_with_explicit_content,
         ),
         runner(
             "permission-timeout-denies-with-notice",
-            "request_permission sans vote avant le délai → deny + notice (NX-015)",
+            "request_permission without vote before the delay -> deny + notice (NX-015)",
             permission_timeout_denies_with_notice,
         ),
         runner(
             "permission-cancelled-outcome-no-error",
-            "vote cancelled → deny, sans erreur -32xxx (NX-015)",
+            "cancelled vote → deny, no -32xxx error (NX-015)",
             permission_cancelled_outcome_no_error,
         ),
         runner(
             "permission-double-vote-resolved-once",
-            "double vote → le premier vote gagne, l'outil court une fois (NX-015)",
+            "double vote → first vote wins, tool runs once (NX-015)",
             permission_double_vote_resolved_once,
         ),
         runner(
             "client-fs-read-delegated",
-            "capacité fs.readTextFile → fs/read_text_file au client (NX-016)",
+            "fs.readTextFile capability -> fs/read_text_file to the client (NX-016)",
             client_fs_read_delegated,
         ),
         runner(
             "client-fs-write-delegated",
-            "capacité fs.writeTextFile → fs/write_text_file au client, pas de disque local (NX-016)",
+            "fs.writeTextFile capability -> fs/write_text_file to the client, no local disk (NX-016)",
             client_fs_write_delegated,
         ),
         runner(
             "client-terminal-delegated",
-            "capacité terminal → terminal/create,wait_for_exit,output,release (NX-016)",
+            "terminal capability -> terminal/create,wait_for_exit,output,release (NX-016)",
             client_terminal_delegated,
         ),
         runner(
             "local-backend-without-caps",
-            "aucune capacité → backend local, aucune requête client (NX-016)",
+            "no capability -> local backend, no client request (NX-016)",
             local_backend_without_caps,
         ),
         runner(
             "load-replays-seq-order",
-            "session/load rejoue 20 messages dans l'ordre seq (NX-012)",
+            "session/load replays 20 messages in seq order (NX-012)",
             load_replays_history_in_seq_order,
         ),
         runner(
             "custom-codes-outside-reserved-ranges",
-            "codes custom -32901..-32905 hors des plages réservées (§7.5)",
+            "custom codes -32901..-32905 outside reserved ranges (§7.5)",
             custom_codes_outside_reserved_ranges,
         ),
     ]
@@ -1372,7 +1368,7 @@ fn runners() -> Vec<ScenRunner> {
 fn known_gaps() -> Vec<Scenario> {
     vec![gap(
         "plan-updates",
-        "chaque changement d'état d'un artifact plan/request émet une mise à jour plan (le producteur d'artifacts plan/request arrive avec NX-071, M5)",
+        "each state change of a plan/request artifact emits a plan update (the plan/request artifact producer arrives with NX-071, M5)",
         "NX-017",
     )]
 }
@@ -1448,31 +1444,31 @@ fn write_reports(sections: &[Section]) -> Result<PathBuf, String> {
         })).collect::<Vec<_>>(),
     });
     let dir = report_dir(workspace);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("crée {} : {e}", dir.display()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     let json_path = dir.join("report.json");
     std::fs::write(
         &json_path,
-        serde_json::to_string_pretty(&report).expect("sérialise le rapport"),
+        serde_json::to_string_pretty(&report).expect("serialize the report"),
     )
-    .map_err(|e| format!("écrit {} : {e}", json_path.display()))?;
+    .map_err(|e| format!("write {}: {e}", json_path.display()))?;
 
     // MD report (under target/tck by default — no more dependency on docs/spec/).
     let mut md = String::new();
-    md.push_str("# Rapport TCK — Nexum ACP (NX-018)\n\n");
+    md.push_str("# TCK Report — Nexum ACP (NX-018)\n\n");
     md.push_str(
-        "> Généré automatiquement par `cargo run -p xtask -- tck` — ne pas éditer à la main.\n",
+        "> Automatically generated by `cargo run -p xtask -- tck` — do not edit by hand.\n",
     );
     md.push_str(&format!(
-        "> Version : {generated} · ACP v1 (`agent-client-protocol` 5.8.0) · nexum 0.1.0 · rapport : `{}` (surcharge : `NEXUM_TCK_REPORT_DIR`)\n\n",
+        "> Version: {generated} · ACP v1 (`agent-client-protocol` 5.8.0) · nexum 0.1.0 · report: `{}` (override: `NEXUM_TCK_REPORT_DIR`)\n\n",
         dir.display()
     ));
-    let verdict = if gate { "VERT" } else { "ROUGE" };
+    let verdict = if gate { "GREEN" } else { "RED" };
     md.push_str(&format!(
-        "**Gate** : {n_pass} pass / {n_fail} fail / {n_gap} écarts connus / {n_notrun} non exécutés → **{verdict}**\n\n"
+        "**Gate**: {n_pass} pass / {n_fail} fail / {n_gap} known gaps / {n_notrun} not run -> **{verdict}**\n\n"
     ));
     for s in sections {
         md.push_str(&format!("## {}\n\n", s.name));
-        md.push_str("| Scénario | Propriété | Statut | Détail |\n");
+        md.push_str("| Scenario | Property | Status | Detail |\n");
         md.push_str("|---|---|---|---|\n");
         for r in &s.results {
             let detail = r.detail.clone().unwrap_or_else(|| "-".to_owned());
@@ -1492,7 +1488,7 @@ fn write_reports(sections: &[Section]) -> Result<PathBuf, String> {
         }
         md.push('\n');
     }
-    md.push_str("## Écarts connus (TCK expérimental)\n\n");
+    md.push_str("## Known gaps (experimental TCK)\n\n");
     for g in known_gaps() {
         md.push_str(&format!(
             "- `{}` : {} ({})\n",
@@ -1502,7 +1498,7 @@ fn write_reports(sections: &[Section]) -> Result<PathBuf, String> {
         ));
     }
     let md_path = dir.join("tck-report.md");
-    std::fs::write(&md_path, md).map_err(|e| format!("écrit {} : {e}", md_path.display()))?;
+    std::fs::write(&md_path, md).map_err(|e| format!("write {}: {e}", md_path.display()))?;
     Ok(md_path)
 }
 
@@ -1525,7 +1521,7 @@ pub fn run() -> std::process::ExitCode {
                 detail: None,
             }),
             Err(detail) => {
-                eprintln!("    ÉCHEC : {detail}");
+                eprintln!("    FAIL: {detail}");
                 memoire.push(ScenarioResult {
                     id: r.id,
                     description: r.description,
@@ -1549,11 +1545,11 @@ pub fn run() -> std::process::ExitCode {
     let (transport, action_requise) = crate::tck_stdio::run_transport_scenarios();
     let sections = vec![
         Section {
-            name: "mémoire (agent in-process)",
+            name: "memory (in-process agent)",
             results: memoire,
         },
         Section {
-            name: "transport stdio (binaire réel `nexum --acp`)",
+            name: "stdio transport (real `nexum --acp` binary)",
             results: transport,
         },
     ];
@@ -1561,16 +1557,14 @@ pub fn run() -> std::process::ExitCode {
     let n_fail = count_status(&sections, Status::Fail);
     let n_gap = count_status(&sections, Status::Gap);
     let n_notrun = count_status(&sections, Status::NotRun);
-    eprintln!(
-        "tck : {n_pass} pass / {n_fail} fail / {n_gap} écarts connus / {n_notrun} non exécutés"
-    );
+    eprintln!("tck: {n_pass} pass / {n_fail} fail / {n_gap} known gaps / {n_notrun} not run");
 
     // The scenarios' verdict is printed BEFORE any report write:
     // a write failure never masks the verdict (console summary + JSON).
     let report = write_reports(&sections);
     match &report {
         Ok(path) => eprintln!("tck : rapport : {}", path.display()),
-        Err(e) => eprintln!("tck : écriture du rapport impossible : {e}"),
+        Err(e) => eprintln!("tck: cannot write report: {e}"),
     }
     if let Some(msg) = action_requise {
         eprintln!("tck : ACTION REQUISE : {msg}");
