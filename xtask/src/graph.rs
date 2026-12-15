@@ -49,6 +49,11 @@ mod tests {
                 "nexum-tui",
             ],
         ),
+        // nexum-store : les scénarios de bench mesurent les round-trips
+        // store directement (store_ops, next_seq, préremplissage
+        // d'historique) et la redaction (`nexum_store::redact`) — mission
+        // Performance V1. nexum-swarm : scénario `swarm_board` (couche
+        // données du board multi-agents).
         (
             "xtask",
             &[
@@ -57,6 +62,8 @@ mod tests {
                 "nexum-model",
                 "nexum-verify",
                 "nexum-eval",
+                "nexum-store",
+                "nexum-swarm",
             ],
         ),
     ];

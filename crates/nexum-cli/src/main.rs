@@ -25,7 +25,7 @@
 mod repl;
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -570,10 +570,28 @@ async fn audit_main(args: &[String]) -> ExitCode {
     }
 }
 
-/// Lance `cargo run -p xtask -- <sub>` et renvoie le succès (best-effort).
+/// Exécute `xtask <sub>` et renvoie le succès (best-effort).
+///
+/// Binaire release préconstruit en priorité : le gate de bench se mesure en
+/// release (comparer un bench debug contre la baseline release serait
+/// incomparable), et un `cargo run` imbriqué risque le lock cargo. Repli sur
+/// `cargo run --release` si le binaire n'existe pas encore.
 fn run_xtask(sub: &str) -> Option<bool> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent);
+    if let Some(root) = root {
+        let bin = root
+            .join("target")
+            .join("release")
+            .join(format!("xtask{}", std::env::consts::EXE_SUFFIX));
+        if bin.exists() {
+            let out = std::process::Command::new(&bin).arg(sub).output().ok()?;
+            return Some(out.status.success());
+        }
+    }
     let out = std::process::Command::new("cargo")
-        .args(["run", "-p", "xtask", "--", sub])
+        .args(["run", "--release", "-p", "xtask", "--", sub])
         .output()
         .ok()?;
     Some(out.status.success())
