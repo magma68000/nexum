@@ -190,7 +190,7 @@ mod tests {
 
         let m1 = build(&root);
         let m2 = build(&root);
-        assert_eq!(m1, m2, "la repo map doit être stable entre runs");
+        assert_eq!(m1, m2, "the repo map must be stable between runs");
         assert_eq!(m1.file_count, 1);
 
         let names: Vec<(String, String)> = m1
@@ -211,13 +211,13 @@ mod tests {
                 names
                     .iter()
                     .any(|(k, n)| (k.as_str(), n.as_str()) == expected),
-                "symbole manquant : {expected:?} dans {names:?}"
+                "missing symbol: {expected:?} in {names:?}"
             );
         }
         // Nested items (indented) are not listed.
         assert!(
             !names.iter().any(|(_, n)| n == "draw"),
-            "les méthodes de corps ne doivent pas apparaître"
+            "body methods must not appear"
         );
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -258,14 +258,11 @@ mod tests {
         let elapsed = started.elapsed();
         assert!(
             (4_000..=6_000).contains(&m.symbols.len()),
-            "attendu ~5 000 symboles, obtenu {}",
+            "expected ~5,000 symbols, got {}",
             m.symbols.len()
         );
-        assert!(elapsed.as_millis() < 500, "repo map > 500 ms : {elapsed:?}");
-        eprintln!(
-            "bench repo map : {} symboles en {elapsed:?}",
-            m.symbols.len()
-        );
+        assert!(elapsed.as_millis() < 500, "repo map > 500 ms: {elapsed:?}");
+        eprintln!("bench repo map: {} symbols in {elapsed:?}", m.symbols.len());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -38,27 +38,25 @@ impl CompletionCriteria {
     /// Validates and builds from JSON (schema NX-102): non-empty `outcome`
     /// and `done_when` required.
     pub fn from_json(v: &Value) -> Result<Self, String> {
-        let obj = v
-            .as_object()
-            .ok_or("critères : un objet JSON est attendu")?;
+        let obj = v.as_object().ok_or("criteria: a JSON object is expected")?;
         let outcome = obj
             .get("outcome")
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
-            .ok_or("critères : 'outcome' requis")?;
+            .ok_or("criteria: 'outcome' required")?;
         let done_when = obj
             .get("done_when")
             .and_then(Value::as_array)
-            .ok_or("critères : 'done_when' requis (tableau)")?
+            .ok_or("criteria: 'done_when' required (array)")?
             .iter()
             .map(|x| {
                 x.as_str()
                     .map(str::to_owned)
-                    .ok_or("done_when : chaîne attendue")
+                    .ok_or("done_when: string expected")
             })
             .collect::<Result<Vec<_>, _>>()?;
         if done_when.is_empty() {
-            return Err("critères : 'done_when' non vide requis".to_owned());
+            return Err("criteria: non-empty 'done_when' required".to_owned());
         }
         let must_not = obj
             .get("must_not")
@@ -132,10 +130,10 @@ impl Verdict {
 /// "missing": [str] }`.
 pub fn parse_verdict(text: &str) -> Result<Verdict, String> {
     // The verifier may wrap the JSON in text: isolate the first JSON object.
-    let start = text.find('{').ok_or("verdict : aucun objet JSON trouvé")?;
-    let end = text.rfind('}').ok_or("verdict : objet JSON non fermé")?;
+    let start = text.find('{').ok_or("verdict: no JSON object found")?;
+    let end = text.rfind('}').ok_or("verdict: unclosed JSON object")?;
     if end < start {
-        return Err("verdict : objet JSON mal formé".to_owned());
+        return Err("verdict: malformed JSON object".to_owned());
     }
     let v: Value =
         serde_json::from_str(&text[start..=end]).map_err(|e| format!("verdict JSON : {e}"))?;
@@ -231,21 +229,21 @@ pub fn build_verifier_prompt(criteria: &CompletionCriteria, trace: &str) -> Stri
             .map(|c| format!("- {c}"))
             .collect::<Vec<_>>()
             .join("\n");
-        format!("\nInterdictions (doivent rester absentes) :\n{items}\n")
+        format!("\nForbidden (keep absent):\n{items}\n")
     };
     let outcome = criteria.outcome.as_str();
     format!(
-        "Tu vérifies la complétion d'une tâche à partir de la trace ci-dessous.\n\n\
-         Résultat attendu : {outcome}\n\n\
-         Conditions de fin (à prouver chacune par un appel d'outil de la trace) :\n{done}\n\
+        "You verify task completion from the trace below.\n\n\
+         Expected result: {outcome}\n\n\
+         End conditions (each to be proved by a tool call in the trace):\n{done}\n\
          {mut_not}\
-         Réponds UNIQUEMENT avec un objet JSON :\n\
-         {{ \"pass\": bool, \"evidence\": [{{\"criterion\": <condition prouvée>, \
-         \"tool_call_id\": <id de l'appel d'outil décisif>}}], \
-         \"missing\": [<conditions non prouvées>] }}\n\n\
-         Règle : une condition sans appel d'outil décisif dans la trace n'est \
-         pas prouvée (à lister dans \"missing\").\n\n\
-         Trace (du plus récent au plus ancien) :\n{trace}"
+         Respond ONLY with a JSON object:\n\
+         {{ \"pass\": bool, \"evidence\": [{{\"criterion\": <proved condition>, \
+         \"tool_call_id\": <decisive tool call id>}}], \
+         \"missing\": [<unproved conditions>] }}\n\n\
+         Rule: a condition without a decisive tool call in the trace is \
+         not proved (list it in \"missing\").\n\n\
+         Trace (most recent first):\n{trace}"
     )
 }
 
@@ -272,14 +270,14 @@ pub fn bound_trace(chronological: &[String]) -> String {
 #[must_use]
 pub fn build_objective_reminder(verdict: &Verdict, retry: u32, elapsed_ms: u128) -> String {
     let missing = if verdict.missing.is_empty() {
-        "(aucune condition listée — preuves insuffisantes)".to_owned()
+        "(no condition listed — insufficient evidence)".to_owned()
     } else {
         verdict.missing.join(", ")
     };
     format!(
-        "La vérification n'est pas passée. Conditions non prouvées : {missing}. \
-         Temps écoulé : {elapsed_ms} ms. Reprise {retry}/{MAX_OBJECTIVE_RETRIES}. \
-         Apporte l'évidence manquante (exécute l'outil décisif) ou signale le blocage."
+        "Verification did not pass. Unproved conditions: {missing}. \
+         Elapsed time: {elapsed_ms} ms. Retry {retry}/{MAX_OBJECTIVE_RETRIES}. \
+         Provide the missing evidence (run the decisive tool) or report the blocker."
     )
 }
 
@@ -290,9 +288,9 @@ mod tests {
 
     fn criteria() -> CompletionCriteria {
         CompletionCriteria::from_json(&json!({
-            "outcome": "Les tests passent",
-            "done_when": ["les tests compilent", "les tests passent"],
-            "must_not": ["commit non demandé"]
+            "outcome": "Tests pass",
+            "done_when": ["tests compile", "tests pass"],
+            "must_not": ["unrequested commit"]
         }))
         .unwrap()
     }
@@ -311,7 +309,7 @@ mod tests {
     fn parse_verdict_valid() {
         let v = parse_verdict(
             "Voici mon verdict : {\"pass\": true, \"evidence\": \
-             [{\"criterion\": \"les tests passent\", \"tool_call_id\": \"tc1\"}], \
+             [{\"criterion\": \"tests pass\", \"tool_call_id\": \"tc1\"}], \
              \"missing\": []}",
         )
         .unwrap();
@@ -323,7 +321,7 @@ mod tests {
     /// Unreadable JSON → error (no panic).
     #[test]
     fn parse_verdict_invalid() {
-        assert!(parse_verdict("aucun json ici").is_err());
+        assert!(parse_verdict("no json here").is_err());
         assert!(parse_verdict("{\"pass\": true").is_err());
     }
 
@@ -339,19 +337,19 @@ mod tests {
             pass: true,
             evidence: vec![
                 Evidence {
-                    criterion: "les tests compilent".to_owned(),
+                    criterion: "tests compile".to_owned(),
                     tool_call_id: "tc1".to_owned(),
                 },
                 Evidence {
-                    criterion: "les tests passent".to_owned(),
+                    criterion: "tests pass".to_owned(),
                     tool_call_id: "tc-inexistant".to_owned(),
                 },
             ],
             missing: Vec::new(),
         };
         let checked = check_evidence(&verdict, &c, &calls);
-        assert!(!checked.pass, "sans evidence valide, ce n'est pas fini");
-        assert_eq!(checked.missing, vec!["les tests passent".to_owned()]);
+        assert!(!checked.pass, "without valid evidence, it is not done");
+        assert_eq!(checked.missing, vec!["tests pass".to_owned()]);
         // The invalid evidence is discarded.
         assert_eq!(checked.evidence.len(), 1);
     }
@@ -365,11 +363,11 @@ mod tests {
             pass: true,
             evidence: vec![
                 Evidence {
-                    criterion: "les tests compilent".to_owned(),
+                    criterion: "tests compile".to_owned(),
                     tool_call_id: "tc1".to_owned(),
                 },
                 Evidence {
-                    criterion: "les tests passent".to_owned(),
+                    criterion: "tests pass".to_owned(),
                     tool_call_id: "tc2".to_owned(),
                 },
             ],
@@ -382,12 +380,12 @@ mod tests {
     #[test]
     fn trace_bounded_and_antichronological() {
         let big = "x".repeat(MAX_TRACE_BYTES);
-        let entries = vec!["ancien".to_owned(), big.clone(), "recent".to_owned()];
+        let entries = vec!["old".to_owned(), big.clone(), "new".to_owned()];
         let t = bound_trace(&entries);
         assert!(t.len() <= MAX_TRACE_BYTES);
         // Antichronological window: the most recent fits, the giant breaks
         // the window (the oldest are no longer reached).
-        assert_eq!(t, "recent");
+        assert_eq!(t, "new");
     }
 
     /// Bounding: if the trace fits, everything is included (antichronological
@@ -411,7 +409,7 @@ mod tests {
     fn verifier_prompt_neutral() {
         let c = criteria();
         let p = build_verifier_prompt(&c, "TRACE");
-        assert!(p.contains("les tests passent"));
+        assert!(p.contains("tests pass"));
         assert!(p.contains("TRACE"));
         assert!(p.contains("tool_call_id"));
         // Rule 4: no booster.

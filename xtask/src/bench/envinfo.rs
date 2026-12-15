@@ -1,0 +1,79 @@
+//! Measurement environment metadata (baseline comparability).
+//!
+//! A baseline is only comparable to an identical environment:
+//! the `{os}-{arch}-{profile}` key is the minimal comparability
+//! condition (debug/release profiles = incomparable worlds, OS =
+//! different system call cost).
+
+use std::process::Command;
+
+use sysinfo::System;
+
+#[derive(Debug, Clone)]
+pub struct EnvInfo {
+    pub os: String,
+    pub arch: String,
+    pub cpu: String,
+    pub logical_cpus: usize,
+    pub rustc: String,
+    pub profile: &'static str,
+}
+
+impl EnvInfo {
+    /// Detects the current environment (OS, arch, CPU, rustc, profile).
+    #[must_use]
+    pub fn detect() -> Self {
+        let sys = System::new_all();
+        let cpu = sys
+            .cpus()
+            .iter()
+            .next()
+            .map(|c| c.brand().trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "unknown".to_owned());
+        let logical_cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
+        Self {
+            os: std::env::consts::OS.to_owned(),
+            arch: std::env::consts::ARCH.to_owned(),
+            cpu,
+            logical_cpus,
+            rustc: rustc_version(),
+            profile: if cfg!(debug_assertions) {
+                "debug"
+            } else {
+                "release"
+            },
+        }
+    }
+
+    /// Comparability key: `{os}-{arch}-{profile}`.
+    #[must_use]
+    pub fn key(&self) -> String {
+        format!("{}-{}-{}", self.os, self.arch, self.profile)
+    }
+
+    #[must_use]
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "os": self.os,
+            "arch": self.arch,
+            "cpu": self.cpu,
+            "logical_cpus": self.logical_cpus,
+            "rustc": self.rustc,
+            "profile": self.profile,
+        })
+    }
+}
+
+/// Rustc version (`1.xx.y`) via `rustc --version`, `"unknown"` if unavailable.
+fn rustc_version() -> String {
+    Command::new("rustc")
+        .arg("--version")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|s| s.split_whitespace().nth(1).map(str::to_owned))
+        .unwrap_or_else(|| "unknown".to_owned())
+}

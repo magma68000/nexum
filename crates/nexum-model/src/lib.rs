@@ -207,7 +207,7 @@ pub type ModelStream = Pin<Box<dyn Stream<Item = Result<ModelEvent, ModelError>>
 #[derive(Debug, thiserror::Error)]
 pub enum ModelError {
     /// Provider HTTP failure (status; the response body is never echoed).
-    #[error("provider HTTP : statut {status} sur {path}")]
+    #[error("provider HTTP: status {status} on {path}")]
     Http {
         /// Returned HTTP status.
         status: u16,
@@ -215,16 +215,16 @@ pub enum ModelError {
         path: String,
     },
     /// Failure to connect to the provider.
-    #[error("provider : connexion impossible ({0})")]
+    #[error("provider: connection failed ({0})")]
     Connect(String),
     /// Provider response unreadable.
-    #[error("provider : réponse illisible ({0})")]
+    #[error("provider: unreadable response ({0})")]
     Decode(String),
     /// The completion was cancelled (turn cancellation).
-    #[error("complétion annulée")]
+    #[error("completion cancelled")]
     Aborted,
     /// The mock script is exhausted.
-    #[error("mock : script épuisé (plus d'étapes de script)")]
+    #[error("mock: script exhausted (no more script steps)")]
     ScriptExhausted,
 }
 

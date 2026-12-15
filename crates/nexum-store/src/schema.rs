@@ -130,8 +130,8 @@ CREATE TABLE worktrees (
 );
 
 -- Compteur de `seq` par session (NX-009) : l'allocation est un upsert
--- atomique (lecture MAX + incrémentation dans la même opération),
--- donc sûre même si plusieurs outils s'exécutent en parallèle.
+-- atomic (MAX read + increment in the same operation),
+-- therefore safe even if several tools run in parallel.
 CREATE TABLE seq_counters (
   session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
   next_seq INTEGER NOT NULL
@@ -187,8 +187,8 @@ CREATE TABLE leases (
 /// order consistent with the `migrations` table — the version is recorded
 /// there before the pass.
 pub const MIGRATION_V4: &str = r#"
--- C7 : no-op de schéma — la redaction rétroactive des règles de permission
--- est exécutée en Rust (redact_permission_rules) après ce batch.
+-- C7: schema no-op — retroactive redaction of permission rules
+-- is executed in Rust (redact_permission_rules) after this batch.
 SELECT 1;
 "#;
 

@@ -48,6 +48,10 @@ mod tests {
                 "nexum-tui",
             ],
         ),
+        // nexum-store: bench scenarios measure store round-trips directly
+        // (store_ops, next_seq, history prefill) and redaction
+        // (`nexum_store::redact`) — Performance V1 mission. nexum-swarm:
+        // `swarm_board` scenario (data layer of the multi-agent board).
         (
             "xtask",
             &[
@@ -56,6 +60,8 @@ mod tests {
                 "nexum-model",
                 "nexum-verify",
                 "nexum-eval",
+                "nexum-store",
+                "nexum-swarm",
             ],
         ),
     ];
@@ -94,7 +100,7 @@ mod tests {
     fn check_edges(name: &str, internal_deps: &[String]) -> Result<(), String> {
         if LEAVES.contains(&name) && !internal_deps.is_empty() {
             return Err(format!(
-                "la feuille {name} a des dépendances internes : {internal_deps:?} (spec §5.2)"
+                "leaf {name} has internal dependencies: {internal_deps:?} (spec §5.2)"
             ));
         }
         let allowed = ALLOWED_EDGES
@@ -105,7 +111,7 @@ mod tests {
         for dep in internal_deps {
             if !allowed.contains(&dep.as_str()) {
                 return Err(format!(
-                    "arête interne interdite : {name} -> {dep} (spec §5.2)"
+                    "forbidden internal edge: {name} -> {dep} (spec §5.2)"
                 ));
             }
         }
@@ -128,11 +134,11 @@ mod tests {
             .arg(&manifest)
             .output()
             .expect("cargo metadata");
-        assert!(out.status.success(), "cargo metadata a échoué");
+        assert!(out.status.success(), "cargo metadata failed");
         let meta: serde_json::Value =
-            serde_json::from_slice(&out.stdout).expect("json cargo metadata valide");
+            serde_json::from_slice(&out.stdout).expect("valid cargo metadata json");
         let Some(packages) = meta.get("packages").and_then(serde_json::Value::as_array) else {
-            panic!("packages absent du cargo metadata");
+            panic!("packages missing from cargo metadata");
         };
 
         for pkg in packages {
@@ -151,12 +157,12 @@ mod tests {
                 assert_eq!(
                     internal_deps.len(),
                     allowed.len(),
-                    "{name} : la gate détecte {internal_deps:?} mais la liste autorise {allowed:?}"
+                    "{name}: gate detects {internal_deps:?} but the list allows {allowed:?}"
                 );
                 for dep in &internal_deps {
                     assert!(
                         allowed.contains(&dep.as_str()),
-                        "{name} : arête détectée hors liste autorisée : {dep} (spec §5.2)"
+                        "{name}: detected edge outside the allowed list: {dep} (spec §5.2)"
                     );
                 }
             }
@@ -214,9 +220,9 @@ mod tests {
             ]
         });
         let deps = internal_deps_of(&pkg);
-        let err = check_edges("nexum-acp", &deps).expect_err("l'arête interdite doit échouer");
-        assert!(err.contains("arête interne interdite"), "message : {err}");
-        assert!(err.contains("nexum-acp -> nexum-tui"), "message : {err}");
+        let err = check_edges("nexum-acp", &deps).expect_err("the forbidden edge must fail");
+        assert!(err.contains("forbidden internal edge"), "message: {err}");
+        assert!(err.contains("nexum-acp -> nexum-tui"), "message: {err}");
     }
 
     /// Meta-test (no cargo): a leaf with an internal dep fails.
@@ -227,7 +233,7 @@ mod tests {
             "dependencies": [{ "name": "nexum-model" }]
         });
         let deps = internal_deps_of(&pkg);
-        let err = check_edges("nexum-store", &deps).expect_err("la feuille doit échouer");
-        assert!(err.contains("la feuille nexum-store"), "message : {err}");
+        let err = check_edges("nexum-store", &deps).expect_err("the leaf must fail");
+        assert!(err.contains("leaf nexum-store"), "message: {err}");
     }
 }

@@ -39,22 +39,22 @@ impl ShellTool {
             "properties": {
                 "command": {
                     "type": "string",
-                    "description": "Commande à exécuter dans le shell du workspace."
+                    "description": "Command to execute in the workspace shell."
                 },
                 "timeout_secs": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 600,
-                    "description": "Délai maximal en secondes (défaut 120)."
+                    "description": "Maximum timeout in seconds (default 120)."
                 }
             },
             "required": ["command"]
         });
         Tool::new(
             "shell",
-            "Exécute une commande dans un PTY (shell : `sh` sur Unix, `cmd` sur Windows). \
-             La sortie est bornée ; les commandes longues sont tuées au timeout ou à \
-             l'annulation du tour. Le code de sortie est renvoyé.",
+            "Runs a command in a PTY (shell: `sh` on Unix, `cmd` on Windows). \
+             Output is bounded; long-running commands are killed on timeout or \
+             turn cancellation. The exit code is returned.",
             schema,
             Arc::new(ShellTool),
         )
@@ -68,7 +68,7 @@ impl ToolHandler for ShellTool {
         ctx: &ToolCtx,
     ) -> Pin<Box<dyn Future<Output = Result<ToolResult, ToolError>> + Send + '_>> {
         let Some(command) = args.get("command").and_then(Value::as_str) else {
-            return Box::pin(async { Err(ToolError::InvalidArgs("command manquant".to_owned())) });
+            return Box::pin(async { Err(ToolError::InvalidArgs("missing command".to_owned())) });
         };
         let timeout_secs = args
             .get("timeout_secs")
@@ -87,7 +87,7 @@ impl ToolHandler for ShellTool {
                     pixel_width: 0,
                     pixel_height: 0,
                 })
-                .map_err(|e| ToolError::Io(format!("ouverture du PTY : {e}")))?;
+                .map_err(|e| ToolError::Io(format!("PTY open: {e}")))?;
 
             let mut cmd = CommandBuilder::new(shell_binary());
             #[cfg(unix)]
@@ -110,7 +110,7 @@ impl ToolHandler for ShellTool {
             let reader = pair
                 .master
                 .try_clone_reader()
-                .map_err(|e| ToolError::Io(format!("lecteur PTY : {e}")))?;
+                .map_err(|e| ToolError::Io(format!("PTY reader: {e}")))?;
 
             let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
             std::thread::spawn(move || {
@@ -208,12 +208,12 @@ impl ToolHandler for ShellTool {
             };
             if timed_out {
                 text.push_str(&format!(
-                    "\n… [timeout après {timeout_secs} s — processus tué]"
+                    "\n… [timeout after {timeout_secs} s — process killed]"
                 ));
                 result.is_error = true;
             }
             if overflow {
-                text.push_str("\n… [sortie tronquée à 1 Mo — processus tué]");
+                text.push_str("\n… [output truncated at 1 MB — process killed]");
                 result.truncated = true;
             }
             result.output = text;
@@ -278,7 +278,7 @@ pub async fn run_in_pty(command: &str, rows: u16, cols: u16) -> Result<PtyOutcom
             pixel_width: 0,
             pixel_height: 0,
         })
-        .map_err(|e| ToolError::Io(format!("ouverture du PTY : {e}")))?;
+        .map_err(|e| ToolError::Io(format!("PTY open: {e}")))?;
     let mut cmd = CommandBuilder::new(shell_binary());
     #[cfg(unix)]
     {
@@ -297,7 +297,7 @@ pub async fn run_in_pty(command: &str, rows: u16, cols: u16) -> Result<PtyOutcom
     let reader = pair
         .master
         .try_clone_reader()
-        .map_err(|e| ToolError::Io(format!("lecteur PTY : {e}")))?;
+        .map_err(|e| ToolError::Io(format!("PTY reader: {e}")))?;
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
     std::thread::spawn(move || {
@@ -395,7 +395,7 @@ mod tests {
         .unwrap();
         assert!(
             result.output.contains("bonjour"),
-            "sortie : {}",
+            "output: {}",
             result.output
         );
         assert_eq!(result.exit_code, Some(3));
@@ -439,7 +439,7 @@ mod tests {
         assert!(result.is_error);
         assert!(
             result.output.contains("timeout"),
-            "sortie : {}",
+            "output: {}",
             result.output
         );
     }
@@ -477,7 +477,7 @@ mod tests {
             #[cfg(windows)]
             assert!(
                 out.output.trim().contains("99"),
-                "largeur attendue 99, sortie : {}",
+                "expected width 99, output: {}",
                 out.output
             );
         });
@@ -526,13 +526,10 @@ mod tests {
                     }),
                 )
                 .await
-                .expect("délai de vérification de l'orphelin")
+                .expect("orphan check delay")
                 .unwrap()
                 .unwrap();
-                assert!(
-                    !pid_str,
-                    "l'enfant du groupe a survécu au kill (PID encore vivant)"
-                );
+                assert!(!pid_str, "group child survived the kill (PID still alive)");
                 let _ = std::fs::remove_file(cleanup_file);
             }
             #[cfg(windows)]

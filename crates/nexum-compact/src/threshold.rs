@@ -83,7 +83,7 @@ mod tests {
             assert_eq!(
                 (t.effective, t.warn, t.auto, t.hard),
                 (effective, warn, auto, hard),
-                "table §7.3 violée pour window = {window}"
+                "§7.3 table violated for window = {window}"
             );
         }
     }
@@ -101,7 +101,7 @@ mod tests {
                 let t = compute_thresholds(window, pct);
                 assert!(
                     t.warn <= t.auto && t.auto <= t.hard && t.hard <= window,
-                    "invariant warn ≤ auto ≤ hard ≤ window violé (window={window}, pct={pct}) : {t:?}"
+                    "invariant warn ≤ auto ≤ hard ≤ window violated (window={window}, pct={pct}): {t:?}"
                 );
                 if t.auto.saturating_add(HARD_BUF) <= window {
                     assert!(

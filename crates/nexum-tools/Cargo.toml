@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Outils généraux : shell (PTY), fs, permissions, tronquage (M1)"
+description = "General-purpose tools: shell (PTY), fs, permissions, truncation (M1)"
 
 [lints]
 workspace = true

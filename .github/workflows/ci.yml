@@ -21,13 +21,23 @@ jobs:
         run: cargo fmt --all --check
       - name: Test
         run: cargo test --workspace
-      - name: Bench baseline
-        run: cargo run -p xtask -- bench
-      - name: TCK (mémoire + transport stdio réel, rapport target/tck/)
+      # The bench is measured in release: the committed baseline is a
+      # release profile (comparing debug against release would be
+      # incomparable — the gate requires it explicitly). The release `nexum`
+      # binary is required by the `process` scenarios (cli_cold/cli_warm) —
+      # xtask does not depend on nexum-cli. No Linux baseline is committed:
+      # the job measures in observation mode (NO DECISION, exit 0).
+      # NEXUM_BENCH_REQUIRE_BASELINE=1 is not enabled here. See
+      # docs/performance/PERFORMANCE_GATES.md.
+      - name: Build nexum release (bench process scenarios)
+        run: cargo build --release -p nexum-cli
+      - name: Bench (measurement + gate if baseline for the environment, release)
+        run: cargo run --release -p xtask -- bench
+      - name: TCK (in-memory + real stdio transport, report target/tck/)
         run: cargo run -p xtask -- tck
-      - name: Evals (macro + trace, provider mock)
+      - name: Evals (macro + trace, mock provider)
         run: cargo run -p xtask -- eval
-      - name: Lint des prompts (anti-patterns, 0 exigé)
+      - name: Prompt lint (anti-patterns, 0 required)
         run: cargo run -p xtask -- lint-prompt
 
   windows:
@@ -38,14 +48,18 @@ jobs:
       - name: Build
         run: cargo build --workspace
       # Windows job responsibilities: NTFS/PTY-specific behaviors.
-      # The clippy/fmt/bench gates remain adjudicated by the ubuntu job alone.
-      - name: Test nexum-tools (confinement NTFS, shell PTY)
+      # Clippy/fmt remain adjudicated by the ubuntu job. The Windows release
+      # bench (baseline `windows-x86_64-release`) is validated locally on the
+      # reference machine: a GitHub windows-latest runner has a different CPU
+      # and must not be compared against this baseline.
+      # See docs/performance/PERFORMANCE_GATES.md.
+      - name: Test nexum-tools (NTFS confinement, shell PTY)
         run: cargo test -p nexum-tools
-      - name: Test confinement nexum-core (junctions fail-hard)
+      - name: Test nexum-core confinement (junctions fail-hard)
         run: cargo test -p nexum-core --test confinement
       - name: Test TUI (portable-pty direct)
         run: cargo test -p nexum-cli --test tui
-      - name: Test e2e (harnais PTY partagé)
+      - name: Test e2e (shared PTY harness)
         run: cargo test -p nexum-cli --test e2e
-      - name: TCK (transport stdio réel sous Windows)
+      - name: TCK (real stdio transport on Windows)
         run: cargo run -p xtask -- tck

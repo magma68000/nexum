@@ -23,10 +23,10 @@ rustc-ice-*.txt
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 
-# Bases de données SQLite locales (les bench restent sous bench/, commités)
+# Local SQLite databases (benchmarks stay under bench/, committed)
 *.db
 *.db-wal
 *.db-shm
 
-# Répertoire de données du workspace (store, archive A/B régénérable via `xtask ab`)
+# Workspace data directory (store, regenerable A/B archive via `xtask ab`)
 .nexum/

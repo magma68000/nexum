@@ -18,7 +18,7 @@ use crate::state::{AppState, Overlay, TransItem, TurnPhase};
 use crate::theme::Palette;
 
 /// Height of the permission panel (borders included): target, scope, the
-/// "décision ponctuelle" mention, choices.
+/// "one-off decision" mention, choices.
 const PERM_H: u16 = 6;
 /// Maximum width of an overlay screen.
 const OVERLAY_W: u16 = 80;
@@ -27,23 +27,23 @@ const OVERLAY_W: u16 = 80;
 #[must_use]
 pub fn help_lines() -> Vec<String> {
     [
-        "Commandes",
-        "  /help      cette aide",
-        "  /context   contexte injecté au modèle, puis budget",
-        "  /usage     budgets et consommation",
-        "  /theme     changer de thème",
-        "  /clear     nouvelle conversation",
-        "  /exit      quitter",
+        "Commands",
+        "  /help      this help",
+        "  /context   context injected into the model, then budget",
+        "  /usage     budgets and consumption",
+        "  /theme     change theme",
+        "  /clear     new conversation",
+        "  /exit      quit",
         "",
-        "Touches",
-        "  Entrée          envoyer",
-        "  Maj+Entrée      saut de ligne (aussi Ctrl+J, ou \\ en fin de ligne)",
-        "  Échap           interrompre le tour, fermer un panneau,",
-        "                  ou effacer la saisie",
-        "  Ctrl+O          déplier ou replier le dernier appel d'outil",
-        "  Ctrl+C          interrompre le tour ; deux fois au repos : quitter",
-        "  Ctrl+D          quitter",
-        "  PgUp, PgDn      défiler la conversation",
+        "Keys",
+        "  Enter           send",
+        "  Shift+Enter     newline (also Ctrl+J, or \\ at end of line)",
+        "  Esc             interrupt the turn, close a panel,",
+        "                  or clear the input",
+        "  Ctrl+O          expand or collapse the last tool call",
+        "  Ctrl+C          interrupt the turn; twice when idle: quit",
+        "  Ctrl+D          quit",
+        "  PgUp, PgDn      scroll the conversation",
     ]
     .iter()
     .map(|line| (*line).to_owned())
@@ -159,11 +159,11 @@ fn wrap_words(text: &str, first_width: usize, width: usize) -> Vec<String> {
 /// Label and color of a tool line according to its status.
 fn tool_status(status: Option<ToolStatus>, palette: Palette) -> (&'static str, Color) {
     match status {
-        None => ("en cours", palette.accent),
-        Some(ToolStatus::Completed) => ("terminé", palette.ok),
-        Some(ToolStatus::Failed) => ("échec", palette.err),
-        Some(ToolStatus::Denied) => ("refusé", palette.warn),
-        Some(ToolStatus::Cancelled) => ("annulé", palette.dim),
+        None => ("running", palette.accent),
+        Some(ToolStatus::Completed) => ("completed", palette.ok),
+        Some(ToolStatus::Failed) => ("failed", palette.err),
+        Some(ToolStatus::Denied) => ("denied", palette.warn),
+        Some(ToolStatus::Cancelled) => ("cancelled", palette.dim),
     }
 }
 
@@ -203,7 +203,7 @@ fn transcript_lines(state: &AppState, palette: Palette) -> Vec<(Style, String)> 
                     let title = format!("▸ {} {} [{label}]", entry.name, entry.title);
                     lines.push((Style::default().fg(color), title));
                     if entry.expanded {
-                        lines.push((dim, format!("  args : {}", entry.raw_input)));
+                        lines.push((dim, format!("  args: {}", entry.raw_input)));
                         for part in entry.output.split('\n') {
                             lines.push((dim, format!("  {part}")));
                         }
@@ -265,7 +265,7 @@ fn render_input(frame: &mut Frame<'_>, state: &AppState, palette: Palette, area:
 fn render_status(frame: &mut Frame<'_>, state: &AppState, palette: Palette, area: Rect) {
     let running = state.turn == TurnPhase::Running;
     let left = if running {
-        Cow::Owned(format!("{} · en cours", state.model))
+        Cow::Owned(format!("{} · running", state.model))
     } else {
         Cow::Borrowed(state.model.as_str())
     };
@@ -274,7 +274,7 @@ fn render_status(frame: &mut Frame<'_>, state: &AppState, palette: Palette, area
     let mut left_spans = vec![Span::styled(left, Style::default().fg(palette.fg))];
     if state.lease_lost {
         left_spans.push(Span::styled(
-            " · lease perdu",
+            " · lease lost",
             Style::default().fg(palette.err),
         ));
     }
@@ -327,10 +327,10 @@ fn render_permission(frame: &mut Frame<'_>, state: &AppState, palette: Palette, 
         // The TUI only offers a one-off decision: no rule is persisted
         // (P0-E — only ACP offers the "always" vote).
         Line::from(Span::styled(
-            "décision ponctuelle — aucune règle persistée",
+            "one-off decision — no rule persisted",
             Style::default().fg(palette.dim),
         )),
-        Line::from(Span::styled("[y] accepter    [n] refuser", choice)),
+        Line::from(Span::styled("[y] accept    [n] deny", choice)),
     ];
     frame.render_widget(block, area);
     frame.render_widget(Paragraph::new(text), inner);
@@ -338,9 +338,9 @@ fn render_permission(frame: &mut Frame<'_>, state: &AppState, palette: Palette, 
 
 fn render_overlay(frame: &mut Frame<'_>, overlay: &Overlay, palette: Palette, area: Rect) {
     let (title, lines): (&str, Vec<String>) = match overlay {
-        Overlay::Help => (" aide — Échap pour fermer ", help_lines()),
-        Overlay::Context(lines) => (" contexte — Échap pour fermer ", lines.clone()),
-        Overlay::Usage(lines) => (" usage — Échap pour fermer ", lines.clone()),
+        Overlay::Help => (" help — Esc to close ", help_lines()),
+        Overlay::Context(lines) => (" context — Esc to close ", lines.clone()),
+        Overlay::Usage(lines) => (" usage — Esc to close ", lines.clone()),
     };
     let wanted = u16::try_from(lines.len()).unwrap_or(u16::MAX);
     let height = area.height.min(wanted.saturating_add(2));
@@ -397,8 +397,8 @@ mod tests {
     fn conversation() -> AppState {
         let mut s = idle();
         s.trans = vec![
-            TransItem::User("bonjour".to_owned()),
-            TransItem::Assistant("salut, voici le fichier".to_owned()),
+            TransItem::User("hello".to_owned()),
+            TransItem::Assistant("hi, here is the file".to_owned()),
             TransItem::Tool(0),
         ];
         s.tools.push(ToolEntry {
@@ -407,7 +407,7 @@ mod tests {
             title: "read a.txt".to_owned(),
             raw_input: r#"{"op":"read"}"#.to_owned(),
             status: Some(ToolStatus::Completed),
-            output: "contenu".to_owned(),
+            output: "content".to_owned(),
             expanded: false,
         });
         reduce(
@@ -442,18 +442,18 @@ mod tests {
         assert!(rows[8].starts_with("▸ fs"), "{rows:?}");
         assert!(rows[10].starts_with("› "), "{rows:?}");
         // One more message: the whole thing shifts up by one line.
-        reduce(&mut s, Action::Note("encore".to_owned()));
+        reduce(&mut s, Action::Note("again".to_owned()));
         let rows = screen(&s, 12);
-        assert!(rows[8].trim_end() == "encore", "{rows:?}");
+        assert!(rows[8].trim_end() == "again", "{rows:?}");
         assert!(rows[6].starts_with("▸ fs"), "{rows:?}");
     }
 
     #[test]
     fn a_conversation_shows_messages_tool_calls_and_the_status_bar() {
         let rows = screen(&conversation(), 12);
-        assert!(shows(&rows, "› bonjour"), "{rows:?}");
-        assert!(shows(&rows, "salut, voici le fichier"), "{rows:?}");
-        assert!(shows(&rows, "▸ fs read a.txt [terminé]"), "{rows:?}");
+        assert!(shows(&rows, "› hello"), "{rows:?}");
+        assert!(shows(&rows, "hi, here is the file"), "{rows:?}");
+        assert!(shows(&rows, "▸ fs read a.txt [completed]"), "{rows:?}");
         // Last line: status bar; just above it: the input.
         assert!(rows[11].contains("mock"), "{rows:?}");
         assert!(rows[11].contains("mode:default · ↑120 ↓34 tok"), "{rows:?}");
@@ -465,10 +465,10 @@ mod tests {
         let mut s = conversation();
         reduce(&mut s, Action::ToggleTool);
         let rows = screen(&s, 12);
-        assert!(shows(&rows, r#"args : {"op":"read"}"#), "{rows:?}");
-        assert!(shows(&rows, "  contenu"), "{rows:?}");
+        assert!(shows(&rows, r#"args: {"op":"read"}"#), "{rows:?}");
+        assert!(shows(&rows, "  content"), "{rows:?}");
         reduce(&mut s, Action::ToggleTool);
-        assert!(!shows(&screen(&s, 12), "args :"));
+        assert!(!shows(&screen(&s, 12), "args:"));
     }
 
     #[test]
@@ -477,7 +477,7 @@ mod tests {
         reduce(&mut s, Action::TurnStarted);
         let rows = screen(&s, 6);
         assert!(shows(&rows, "…"), "{rows:?}");
-        assert!(rows[5].contains("mock · en cours"), "{rows:?}");
+        assert!(rows[5].contains("mock · running"), "{rows:?}");
     }
 
     #[test]
@@ -498,10 +498,10 @@ mod tests {
         // P0-E: the prompt explicitly announces the one-off nature of the
         // decision (the TUI persists no rule).
         assert!(
-            shows(&rows, "décision ponctuelle — aucune règle persistée"),
+            shows(&rows, "one-off decision — no rule persisted"),
             "{rows:?}"
         );
-        assert!(shows(&rows, "[y] accepter    [n] refuser"), "{rows:?}");
+        assert!(shows(&rows, "[y] accept    [n] deny"), "{rows:?}");
         // The panel abuts the input, which stays above the status bar.
         assert!(rows[4].contains("permission"), "{rows:?}");
         assert!(rows[10].starts_with("› "), "{rows:?}");
@@ -534,10 +534,7 @@ mod tests {
         let rows = screen(&s, 12);
         assert!(shows(&rows, "permission (1/2)"), "{rows:?}");
         assert!(shows(&rows, "fs — read a.txt"), "{rows:?}");
-        assert!(
-            !shows(&rows, "b.txt"),
-            "seul le front est affiché : {rows:?}"
-        );
+        assert!(!shows(&rows, "b.txt"), "only the front is shown: {rows:?}");
     }
 
     #[test]
@@ -556,20 +553,20 @@ mod tests {
     fn the_conversation_sticks_to_the_bottom_until_scrolled() {
         let mut s = idle();
         for rank in 0..40 {
-            reduce(&mut s, Action::Note(format!("ligne {rank}")));
+            reduce(&mut s, Action::Note(format!("line {rank}")));
         }
         let rows = screen(&s, 12);
-        assert!(shows(&rows, "ligne 39"), "{rows:?}");
-        assert!(!shows(&rows, "ligne 0"), "{rows:?}");
+        assert!(shows(&rows, "line 39"), "{rows:?}");
+        assert!(!shows(&rows, "line 0"), "{rows:?}");
 
         reduce(&mut s, Action::ScrollUp);
         reduce(&mut s, Action::ScrollUp);
         let rows = screen(&s, 12);
-        assert!(!shows(&rows, "ligne 39"), "{rows:?}");
-        assert!(shows(&rows, "ligne 35"), "{rows:?}");
+        assert!(!shows(&rows, "line 39"), "{rows:?}");
+        assert!(shows(&rows, "line 35"), "{rows:?}");
 
         reduce(&mut s, Action::ScrollBottom);
-        assert!(shows(&screen(&s, 12), "ligne 39"));
+        assert!(shows(&screen(&s, 12), "line 39"));
     }
 
     #[test]
@@ -600,7 +597,7 @@ mod tests {
         let rows = screen(&s, 24);
         assert!(shows(&rows, "/context"), "{rows:?}");
         assert!(shows(&rows, "Ctrl+O"), "{rows:?}");
-        assert!(!shows(&rows, "› bonjour"), "{rows:?}");
+        assert!(!shows(&rows, "› hello"), "{rows:?}");
     }
 
     #[test]
@@ -610,8 +607,8 @@ mod tests {
         let rows = screen(&s, 6);
         // C26: dedicated segment, next to the model, until the session is
         // re-created.
-        assert!(shows(&rows, "lease perdu"), "{rows:?}");
-        assert!(shows(&rows, "session perdue"), "{rows:?}");
+        assert!(shows(&rows, "lease lost"), "{rows:?}");
+        assert!(shows(&rows, "session lost"), "{rows:?}");
         // The right column stays in place.
         assert!(rows.last().is_some_and(|row| row.contains("mode:default")));
     }
@@ -619,9 +616,9 @@ mod tests {
     #[test]
     fn a_notice_occupies_its_own_line() {
         let mut s = idle();
-        reduce(&mut s, Action::Notice("coucou".to_owned()));
+        reduce(&mut s, Action::Notice("ping".to_owned()));
         let rows = screen(&s, 4);
-        assert!(rows[1].contains("coucou"), "{rows:?}");
+        assert!(rows[1].contains("ping"), "{rows:?}");
         assert!(rows[2].starts_with("› "));
         assert!(rows[3].contains("mock"));
     }

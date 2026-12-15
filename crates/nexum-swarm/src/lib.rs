@@ -169,10 +169,10 @@ pub fn seq_problems(seqs: &[i64]) -> Vec<String> {
     let mut seen = std::collections::BTreeSet::new();
     for s in seqs {
         if *s <= 0 {
-            problems.push(format!("seq non positif : {s}"));
+            problems.push(format!("non-positive seq: {s}"));
         }
         if !seen.insert(*s) {
-            problems.push(format!("seq dupliqué : {s}"));
+            problems.push(format!("duplicate seq: {s}"));
         }
     }
     problems
@@ -229,7 +229,7 @@ impl Swarm {
             .set_member_status(session_id, member_id, status)
             .await?;
         if let Some(prev) = &old {
-            tracing::info!(member = member_id, de = %prev, vers = %status, "transition d'état de membre");
+            tracing::info!(member = member_id, from = %prev, to = %status, "member state transition");
         }
         Ok(old)
     }
@@ -255,11 +255,15 @@ impl Swarm {
                 "system",
                 "@all",
                 kind::NOTICE,
-                &format!("membre {name} tué"),
+                &format!("member {name} killed"),
             )
             .await?;
         }
-        tracing::info!(member = member_id, locks_libérés = released, "membre tué");
+        tracing::info!(
+            member = member_id,
+            locks_released = released,
+            "member killed"
+        );
         Ok(released)
     }
 
@@ -430,10 +434,10 @@ impl Swarm {
         if turns_closed > 0 || locks_released > 0 || tool_calls_failed > 0 {
             tracing::info!(
                 sessions = report.sessions,
-                tours_fermés = turns_closed,
-                locks_libérés = locks_released,
-                tool_calls_clos = tool_calls_failed,
-                "reprise au démarrage"
+                closed_turns = turns_closed,
+                released_locks = locks_released,
+                failed_tool_calls = tool_calls_failed,
+                "startup recovery"
             );
         }
         Ok(RecoveryReport {
@@ -543,25 +547,25 @@ mod tests {
 
         // bob posts to @alice after t0.
         swarm
-            .post(sid, "bob", "@alice", kind::BRIEF, "fais le travail A")
+            .post(sid, "bob", "@alice", kind::BRIEF, "do work A")
             .await
             .unwrap();
         swarm
-            .post(sid, "bob", "@all", kind::MSG, "info générale")
+            .post(sid, "bob", "@all", kind::MSG, "general info")
             .await
             .unwrap();
 
         // alice reads what is addressed to her (target @alice) + @all.
         let for_alice = swarm.posts_for(sid, "@alice", 0).await.unwrap();
         let bodies: Vec<&str> = for_alice.iter().map(|p| p.body.as_str()).collect();
-        assert!(bodies.contains(&"fais le travail A"));
-        assert!(bodies.contains(&"info générale"));
+        assert!(bodies.contains(&"do work A"));
+        assert!(bodies.contains(&"general info"));
 
         // bob does NOT receive alice's brief (no implicit coordination).
         let for_bob = swarm.posts_for(sid, "@bob", 0).await.unwrap();
         let bob_bodies: Vec<&str> = for_bob.iter().map(|p| p.body.as_str()).collect();
-        assert!(!bob_bodies.contains(&"fais le travail A"));
-        assert!(bob_bodies.contains(&"info générale"));
+        assert!(!bob_bodies.contains(&"do work A"));
+        assert!(bob_bodies.contains(&"general info"));
     }
 
     /// A killed member releases its locks (NX-051 / §9).
@@ -678,7 +682,7 @@ mod tests {
             Some("cancelled")
         );
         let calls = store.open_tool_calls(sid).await.unwrap();
-        assert!(calls.is_empty(), "0 tool-call pending après reprise");
+        assert!(calls.is_empty(), "0 pending tool-calls after recovery");
     }
 
     /// Recovery: a session whose valid lease is held by another owner is

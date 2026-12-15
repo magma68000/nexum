@@ -56,13 +56,13 @@ impl TruncationPolicy {
         let mut artifact_note = String::new();
         if let Some(path) = artifact_path {
             match write_artifact(path, &output) {
-                Ok(()) => artifact_note = format!(" — version complète : {}", path.display()),
-                Err(e) => artifact_note = format!(" (artefact non écrit : {e})"),
+                Ok(()) => artifact_note = format!(" — full version: {}", path.display()),
+                Err(e) => artifact_note = format!(" (artifact not written: {e})"),
             }
         }
 
         let marker = format!(
-            "\n\n… [sortie tronquée : {total} caractères, seuil {}{artifact_note}] …\n\n",
+            "\n\n… [output truncated: {total} characters, threshold {}{artifact_note}] …\n\n",
             self.max_chars
         );
         let truncated = format!("{head}{marker}{tail}");
@@ -92,8 +92,8 @@ mod tests {
     #[test]
     fn short_output_is_untouched() {
         let p = TruncationPolicy::default();
-        let (out, truncated) = p.truncate("petite sortie".to_owned(), None);
-        assert_eq!(out, "petite sortie");
+        let (out, truncated) = p.truncate("small output".to_owned(), None);
+        assert_eq!(out, "small output");
         assert!(!truncated);
     }
 
@@ -106,7 +106,7 @@ mod tests {
         let (out, truncated) = p.truncate(long.clone(), Some(&artifact));
 
         assert!(truncated);
-        assert!(out.contains("tronquée"));
+        assert!(out.contains("truncated"));
         assert!(out.starts_with("l000"));
         assert!(out.trim_end().ends_with("l499"));
         assert!(out.len() < long.len());
@@ -120,11 +120,11 @@ mod tests {
     fn artifact_failure_does_not_fail_truncation() {
         let p = TruncationPolicy { max_chars: 20 };
         let long = "a".repeat(100);
-        let impossible = std::path::Path::new("/non/existant/xyz/full.txt")
+        let impossible = std::path::Path::new("/nonexistent/xyz/full.txt")
             .join("..")
             .join("x");
         let (out, truncated) = p.truncate(long, Some(&impossible));
         assert!(truncated);
-        assert!(out.contains("artefact non écrit") || out.contains("version complète"));
+        assert!(out.contains("artifact not written") || out.contains("full version"));
     }
 }

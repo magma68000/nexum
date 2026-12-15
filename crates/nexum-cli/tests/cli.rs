@@ -242,7 +242,7 @@ fn run_repl_crash_recovery_smoke() {
     }
     let started = (0..150).any(|_| {
         let text = String::from_utf8_lossy(&a_out.lock().unwrap()).into_owned();
-        if text.contains("[outil] shell") {
+        if text.contains("[tool] shell") {
             true
         } else {
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -285,7 +285,7 @@ fn run_repl_crash_recovery_smoke() {
     std::thread::sleep(std::time::Duration::from_secs(4));
 
     // C: the startup resume closes A's orphaned turn — reported on
-    // stderr (contains "reprise" and the number of closed turns).
+    // stderr (contains "resume" and the number of closed turns).
     let out_c = std::process::Command::new(exe())
         .args([
             "run",
@@ -307,7 +307,7 @@ fn run_repl_crash_recovery_smoke() {
     assert_eq!(v_c["stopReason"], "end_turn");
     let stderr_c = std::str::from_utf8(&out_c.stderr).unwrap_or("");
     assert!(
-        stderr_c.contains("reprise") && stderr_c.contains("1 tour(s) fermé(s)"),
+        stderr_c.contains("resume") && stderr_c.contains("1 turn(s) closed"),
         "resume expected on stderr: {stderr_c:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);

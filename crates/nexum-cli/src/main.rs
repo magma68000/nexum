@@ -25,7 +25,7 @@
 mod repl;
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -47,14 +47,14 @@ const DEFAULT_MODEL: &str = "gpt-4o-mini";
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage : nexum [options]              (TUI, par défaut)\n\
+        "usage: nexum [options]              (TUI, default)\n\
          nexum repl [options]\n\
          nexum --acp [options]\n\
           nexum run <prompt> [options]\n\
           nexum doctor --session <id> [options]\n\
           nexum audit [options] [--fast]\n\n\
-         options : --model <nom> --mock <fichier> --allow --cwd <chemin> --store <chemin> \
-         --session <id> --theme <nom>"
+         options: --model <name> --mock <file> --allow --cwd <path> --store <path> \
+         --session <id> --theme <name>"
     );
     ExitCode::FAILURE
 }
@@ -75,7 +75,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         model: std::env::var("NEXUM_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_owned()),
         mock: None,
         allow: false,
-        cwd: std::env::current_dir().map_err(|e| format!("répertoire courant : {e}"))?,
+        cwd: std::env::current_dir().map_err(|e| format!("current directory: {e}"))?,
         store: None,
         session: None,
         theme: None,
@@ -88,13 +88,13 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
                 o.model = args
                     .get(i)
                     .cloned()
-                    .ok_or_else(|| "--model : valeur manquante".to_owned())?;
+                    .ok_or_else(|| "--model: missing value".to_owned())?;
             }
             "--mock" => {
                 i += 1;
                 o.mock = Some(PathBuf::from(
                     args.get(i)
-                        .ok_or_else(|| "--mock : valeur manquante".to_owned())?
+                        .ok_or_else(|| "--mock: missing value".to_owned())?
                         .clone(),
                 ));
             }
@@ -103,7 +103,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
                 i += 1;
                 o.cwd = PathBuf::from(
                     args.get(i)
-                        .ok_or_else(|| "--cwd : valeur manquante".to_owned())?
+                        .ok_or_else(|| "--cwd: missing value".to_owned())?
                         .clone(),
                 );
             }
@@ -111,7 +111,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
                 i += 1;
                 o.store = Some(PathBuf::from(
                     args.get(i)
-                        .ok_or_else(|| "--store : valeur manquante".to_owned())?
+                        .ok_or_else(|| "--store: missing value".to_owned())?
                         .clone(),
                 ));
             }
@@ -119,7 +119,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
                 i += 1;
                 o.session = Some(
                     args.get(i)
-                        .ok_or_else(|| "--session : valeur manquante".to_owned())?
+                        .ok_or_else(|| "--session: missing value".to_owned())?
                         .clone(),
                 );
             }
@@ -127,11 +127,11 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
                 i += 1;
                 o.theme = Some(
                     args.get(i)
-                        .ok_or_else(|| "--theme : valeur manquante".to_owned())?
+                        .ok_or_else(|| "--theme: missing value".to_owned())?
                         .clone(),
                 );
             }
-            other => return Err(format!("option inconnue : {other}")),
+            other => return Err(format!("unknown option: {other}")),
         }
         i += 1;
     }
@@ -142,7 +142,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
 /// (mixed).
 fn parse_steps(v: &Value) -> Result<Vec<ScriptStep>, String> {
     let Some(arr) = v.as_array() else {
-        return Err("mock : un tableau JSON d'étapes est attendu".to_owned());
+        return Err("mock: expected a JSON array of steps".to_owned());
     };
     arr.iter()
         .enumerate()
@@ -151,7 +151,7 @@ fn parse_steps(v: &Value) -> Result<Vec<ScriptStep>, String> {
                 None => None,
                 Some(t) => Some(
                     t.as_str()
-                        .ok_or_else(|| format!("étape {n} : 'text' doit être une chaîne"))?
+                        .ok_or_else(|| format!("step {n}: 'text' must be a string"))?
                         .to_owned(),
                 ),
             };
@@ -159,13 +159,13 @@ fn parse_steps(v: &Value) -> Result<Vec<ScriptStep>, String> {
                 None => None,
                 Some(c) => Some(
                     c.as_array()
-                        .ok_or_else(|| format!("étape {n} : 'calls' doit être un tableau"))?
+                        .ok_or_else(|| format!("step {n}: 'calls' must be an array"))?
                         .iter()
                         .map(|c| {
                             let name = c
                                 .get("name")
                                 .and_then(Value::as_str)
-                                .ok_or_else(|| format!("étape {n} : 'name' manquant"))?
+                                .ok_or_else(|| format!("step {n}: 'name' missing"))?
                                 .to_owned();
                             Ok((name, c.get("args").cloned().unwrap_or(Value::Null)))
                         })
@@ -176,7 +176,7 @@ fn parse_steps(v: &Value) -> Result<Vec<ScriptStep>, String> {
                 (Some(t), None) => Ok(ScriptStep::Text(t)),
                 (None, Some(cs)) => Ok(ScriptStep::ToolCalls(cs)),
                 (Some(t), Some(cs)) => Ok(ScriptStep::Mixed { text: t, calls: cs }),
-                (None, None) => Err(format!("étape {n} : 'text' et/ou 'calls' requis")),
+                (None, None) => Err(format!("step {n}: 'text' and/or 'calls' required")),
             }
         })
         .collect()
@@ -186,9 +186,9 @@ fn provider(opts: &Opts) -> Result<(Arc<dyn ModelProvider>, String), String> {
     match &opts.mock {
         Some(path) => {
             let raw = std::fs::read_to_string(path)
-                .map_err(|e| format!("mock : lecture de {} : {e}", path.display()))?;
+                .map_err(|e| format!("mock: reading {}: {e}", path.display()))?;
             let v: Value =
-                serde_json::from_str(&raw).map_err(|e| format!("mock : JSON invalide : {e}"))?;
+                serde_json::from_str(&raw).map_err(|e| format!("mock: invalid JSON: {e}"))?;
             // P0-A: call identifiers are seeded per instance; otherwise two
             // processes sharing the same store collide on the primary key
             // `call-mock-{n}` (the second turn fails with an error).
@@ -241,14 +241,14 @@ async fn tui_main(args: &[String]) -> ExitCode {
         Some(name) => match Theme::parse(name) {
             Some(theme) => theme,
             None => {
-                eprintln!("thème inconnu : {name}");
+                eprintln!("unknown theme: {name}");
                 return ExitCode::from(1);
             }
         },
     };
     let path = store_path(&opts);
     let Ok(store) = Store::open(&path).await else {
-        eprintln!("ouverture de la base store impossible");
+        eprintln!("cannot open the store database");
         return ExitCode::from(1);
     };
     // NX-FU-01: startup resume (before the TUI, terminal not yet in raw
@@ -257,13 +257,13 @@ async fn tui_main(args: &[String]) -> ExitCode {
     let report = match store.recover_orphans(&owner, now_ms()).await {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("reprise : {e}");
+            eprintln!("resume: {e}");
             OrphanRecovery::default()
         }
     };
     if report != OrphanRecovery::default() {
         eprintln!(
-            "reprise : {} tour(s) fermé(s), {} tool call(s) marqué(s)",
+            "resume: {} turn(s) closed, {} tool call(s) marked",
             report.turns_closed, report.tool_calls_failed
         );
     }
@@ -306,7 +306,7 @@ async fn acp_main(args: &[String]) -> ExitCode {
     };
     let path = store_path(&opts);
     let Ok(store) = Store::open(&path).await else {
-        eprintln!("ouverture de la base store impossible");
+        eprintln!("cannot open the store database");
         return ExitCode::from(1);
     };
     let (provider, model) = match provider(&opts) {
@@ -318,7 +318,7 @@ async fn acp_main(args: &[String]) -> ExitCode {
     };
     let agent = NexumAgent::new(store, provider, &model);
     if let Err(e) = agent.run_stdio().await {
-        eprintln!("serveur ACP arrêté : {e}");
+        eprintln!("ACP server stopped: {e}");
         return ExitCode::from(1);
     }
     ExitCode::SUCCESS
@@ -327,7 +327,7 @@ async fn acp_main(args: &[String]) -> ExitCode {
 /// Headless mode (NX-080): one turn, JSON output, exit code = reason.
 async fn run_main(args: &[String]) -> ExitCode {
     let Some(prompt) = args.first() else {
-        eprintln!("usage : nexum run <prompt> [options]");
+        eprintln!("usage: nexum run <prompt> [options]");
         return ExitCode::FAILURE;
     };
     let opts = match parse_opts(&args[1..]) {
@@ -336,7 +336,7 @@ async fn run_main(args: &[String]) -> ExitCode {
     };
     let path = store_path(&opts);
     let Ok(store) = Store::open(&path).await else {
-        return fail("ouverture de la base store impossible".to_owned());
+        return fail("cannot open the store database".to_owned());
     };
     // NX-FU-01: startup resume (stdout is reserved for headless JSON —
     // the resume report goes to stderr).
@@ -344,13 +344,13 @@ async fn run_main(args: &[String]) -> ExitCode {
     let report = match store.recover_orphans(&owner, now_ms()).await {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("reprise : {e}");
+            eprintln!("resume: {e}");
             OrphanRecovery::default()
         }
     };
     if report != OrphanRecovery::default() {
         eprintln!(
-            "reprise : {} tour(s) fermé(s), {} tool call(s) marqué(s)",
+            "resume: {} turn(s) closed, {} tool call(s) marked",
             report.turns_closed, report.tool_calls_failed
         );
     }
@@ -364,7 +364,7 @@ async fn run_main(args: &[String]) -> ExitCode {
         .create_session(&sid, opts.cwd.to_str().unwrap_or("."), &model)
         .await
     {
-        return fail(format!("création de session : {e}"));
+        return fail(format!("session creation: {e}"));
     }
     // NX-FU-01: the session is held under a lease; the heartbeat is spawned
     // before the turn, and the lease is released on ALL post-acquisition
@@ -388,9 +388,9 @@ async fn run_main(args: &[String]) -> ExitCode {
             )
         }
         Ok(LeaseAcquisition::HeldByOther) => {
-            return fail("session : conflit de lease inattendu".to_owned());
+            return fail("session: unexpected lease conflict".to_owned());
         }
-        Err(e) => return fail(format!("acquisition du lease : {e}")),
+        Err(e) => return fail(format!("lease acquisition: {e}")),
     };
     let store_release = store.clone();
 
@@ -435,7 +435,7 @@ async fn run_main(args: &[String]) -> ExitCode {
     let _ = store_release.release_lease(&sid, &owner).await;
     let reason = match result {
         Ok(r) => r,
-        Err(e) => return fail(format!("moteur : {e}")),
+        Err(e) => return fail(format!("engine: {e}")),
     };
     // Event drain: the agent text and the last usage.
     let mut text = String::new();
@@ -477,12 +477,12 @@ async fn doctor_main(args: &[String]) -> ExitCode {
         Err(e) => return fail(e),
     };
     let Some(session) = &opts.session else {
-        eprintln!("usage : nexum doctor --session <id> [options]");
+        eprintln!("usage: nexum doctor --session <id> [options]");
         return ExitCode::FAILURE;
     };
     let path = store_path(&opts);
     let Ok(store) = Store::open(&path).await else {
-        return fail("ouverture de la base store impossible".to_owned());
+        return fail("cannot open the store database".to_owned());
     };
     let swarm = nexum_swarm::Swarm::new(Arc::new(store));
     let report = match swarm.doctor(session).await {
@@ -517,7 +517,7 @@ async fn audit_main(args: &[String]) -> ExitCode {
     };
     let path = store_path(&opts);
     let Ok(store) = Store::open(&path).await else {
-        return fail("ouverture de la base store impossible".to_owned());
+        return fail("cannot open the store database".to_owned());
     };
     let counts = match store.kpi_counts().await {
         Ok(c) => c,
@@ -569,10 +569,28 @@ async fn audit_main(args: &[String]) -> ExitCode {
     }
 }
 
-/// Runs `cargo run -p xtask -- <sub>` and returns the success status (best-effort).
+/// Runs `xtask <sub>` and returns the success status (best-effort).
+///
+/// Uses the prebuilt release binary first: the bench gate runs in release
+/// mode (comparing a debug bench against the release baseline would be
+/// incomparable), and a nested `cargo run` risks locking cargo. Falls back to
+/// `cargo run --release` if the binary does not exist yet.
 fn run_xtask(sub: &str) -> Option<bool> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent);
+    if let Some(root) = root {
+        let bin = root
+            .join("target")
+            .join("release")
+            .join(format!("xtask{}", std::env::consts::EXE_SUFFIX));
+        if bin.exists() {
+            let out = std::process::Command::new(&bin).arg(sub).output().ok()?;
+            return Some(out.status.success());
+        }
+    }
     let out = std::process::Command::new("cargo")
-        .args(["run", "-p", "xtask", "--", sub])
+        .args(["run", "--release", "-p", "xtask", "--", sub])
         .output()
         .ok()?;
     Some(out.status.success())

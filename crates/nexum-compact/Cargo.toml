@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Échelle de seuils warn/auto/hard, estimation, rétention — source unique (M3)"
+description = "Warn/auto/hard threshold scale, estimation, retention — single source (M3)"
 
 [lints]
 workspace = true

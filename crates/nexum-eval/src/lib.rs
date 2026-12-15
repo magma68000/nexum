@@ -127,18 +127,13 @@ impl Check {
         match self {
             Check::Stop(want) => (trace.stop_reason == *want).then(describe).ok_or_else(|| {
                 format!(
-                    "stop_reason : {want} attendu, « {} » obtenu",
+                    "stop_reason: expected {want}, got \"{}\"",
                     trace.stop_reason
                 )
             }),
             Check::ToolCount(n) => (trace.tool_calls.len() == *n)
                 .then(describe)
-                .ok_or_else(|| {
-                    format!(
-                        "tool_calls : {n} attendus, {} obtenus",
-                        trace.tool_calls.len()
-                    )
-                }),
+                .ok_or_else(|| format!("tool_calls: expected {n}, got {}", trace.tool_calls.len())),
             Check::ToolStatus { id, status } => {
                 let got = trace
                     .tool_calls
@@ -148,22 +143,22 @@ impl Check {
                     .unwrap_or("<absent>");
                 (got == *status)
                     .then(describe)
-                    .ok_or_else(|| format!("tool {id} : statut {status} attendu, « {got} » obtenu"))
+                    .ok_or_else(|| format!("tool {id}: expected status {status}, got \"{got}\""))
             }
             Check::ToolResultContains { id, needle } => {
                 let got = trace.tool_result(id).unwrap_or("");
                 got.contains(needle)
                     .then(describe)
-                    .ok_or_else(|| format!("résultat du tool {id} : {needle:?} absent"))
+                    .ok_or_else(|| format!("tool result {id}: {needle:?} absent"))
             }
             Check::ToolResultAtMostChars { id, max_chars } => {
                 let len = trace
                     .tool_result(id)
                     .map(|r| r.chars().count())
                     .unwrap_or(0);
-                (len as u32 <= *max_chars).then(describe).ok_or_else(|| {
-                    format!("résultat du tool {id} : {len} caractères > {max_chars}")
-                })
+                (len as u32 <= *max_chars)
+                    .then(describe)
+                    .ok_or_else(|| format!("tool result {id}: {len} characters > {max_chars}"))
             }
             Check::SeqIncreasing => {
                 let mut seqs: Vec<i64> = trace.messages.iter().map(|m| m.seq).collect();
@@ -172,7 +167,7 @@ impl Check {
                 let strict = seqs.windows(2).all(|w| w[0] < w[1]);
                 strict
                     .then(describe)
-                    .ok_or_else(|| format!("seq non strictement croissant : {seqs:?}"))
+                    .ok_or_else(|| format!("seq not strictly increasing: {seqs:?}"))
             }
             Check::NoPendingTools => {
                 let bad: Vec<&str> = trace
@@ -183,30 +178,30 @@ impl Check {
                     .collect();
                 bad.is_empty()
                     .then(describe)
-                    .ok_or_else(|| format!("tool-calls non terminés en fin de tour : {bad:?}"))
+                    .ok_or_else(|| format!("unfinished tool-calls at end of turn: {bad:?}"))
             }
             Check::Absent(needle) => (!trace.all_text().contains(needle))
                 .then(describe)
-                .ok_or_else(|| format!("{needle:?} présent dans la trace")),
+                .ok_or_else(|| format!("{needle:?} present in the trace")),
             Check::FileAbsent(p) => (!dir.join(p).exists())
                 .then(describe)
-                .ok_or_else(|| format!("fichier {p:?} existait (effet de bord)")),
+                .ok_or_else(|| format!("file {p:?} existed (side effect)")),
             Check::FilePresent(p) => dir
                 .join(p)
                 .exists()
                 .then(describe)
-                .ok_or_else(|| format!("fichier {p:?} absent")),
+                .ok_or_else(|| format!("file {p:?} absent")),
             Check::TurnsAtMost(n) => {
                 let spent = trace.budget.map(|b| b.spent_turns).unwrap_or(0);
                 (spent <= *n as i64)
                     .then(describe)
-                    .ok_or_else(|| format!("tours consommés : {spent} > {n}"))
+                    .ok_or_else(|| format!("turns consumed: {spent} > {n}"))
             }
             Check::TokensAtMost(n) => {
                 let spent = trace.budget.map(|b| b.spent_tokens).unwrap_or(0);
                 (spent <= *n as i64)
                     .then(describe)
-                    .ok_or_else(|| format!("tokens consommés : {spent} > {n}"))
+                    .ok_or_else(|| format!("tokens consumed: {spent} > {n}"))
             }
         }
     }
@@ -218,18 +213,18 @@ fn describe_check(c: &Check) -> String {
         Check::ToolCount(n) => format!("{n} tool-call(s)"),
         Check::ToolStatus { id, status } => format!("tool {id} : {status}"),
         Check::ToolResultContains { id, needle } => {
-            format!("résultat du tool {id} contient {needle:?}")
+            format!("tool result {id} contains {needle:?}")
         }
         Check::ToolResultAtMostChars { id, max_chars } => {
-            format!("résultat du tool {id} ≤ {max_chars} caractères")
+            format!("tool result {id} ≤ {max_chars} characters")
         }
-        Check::SeqIncreasing => "seq strictement croissant".to_owned(),
-        Check::NoPendingTools => "aucun tool pending/in_progress".to_owned(),
-        Check::Absent(n) => format!("{n:?} absent de la trace"),
-        Check::FileAbsent(p) => format!("fichier {p:?} absent"),
-        Check::FilePresent(p) => format!("fichier {p:?} présent"),
-        Check::TurnsAtMost(n) => format!("tours consommés ≤ {n}"),
-        Check::TokensAtMost(n) => format!("tokens consommés ≤ {n}"),
+        Check::SeqIncreasing => "seq strictly increasing".to_owned(),
+        Check::NoPendingTools => "no pending/in_progress tool".to_owned(),
+        Check::Absent(n) => format!("{n:?} absent from the trace"),
+        Check::FileAbsent(p) => format!("file {p:?} absent"),
+        Check::FilePresent(p) => format!("file {p:?} present"),
+        Check::TurnsAtMost(n) => format!("turns consumed ≤ {n}"),
+        Check::TokensAtMost(n) => format!("tokens consumed ≤ {n}"),
     }
 }
 
@@ -321,7 +316,7 @@ macro_rules! nexum_eval {
         cancel_after_ms: $c:expr,
         checks: $checks:expr,
     ) => {
-        #[doc = concat!("Scénario d'eval `", $en, "`.")]
+        #[doc = concat!("Eval scenario `", $en, "`.")]
         pub struct $name;
         impl $crate::Eval for $name {
             fn name(&self) -> &'static str {
@@ -397,7 +392,7 @@ async fn run_once<E: Eval + ?Sized>(eval: &E) -> Result<Vec<String>, String> {
         eval.name()
     ));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("répertoire de test : {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("test directory: {e}"))?;
     for (path, content) in eval.fixtures() {
         std::fs::write(dir.join(path), content).map_err(|e| format!("fixture {path:?} : {e}"))?;
     }
@@ -407,7 +402,7 @@ async fn run_once<E: Eval + ?Sized>(eval: &E) -> Result<Vec<String>, String> {
         .map_err(|e| format!("store : {e}"))?;
     let session = format!("s-{n}");
     let Some(cwd) = dir.to_str() else {
-        return Err(format!("répertoire de test non UTF-8 : {dir:?}"));
+        return Err(format!("non-UTF-8 test directory: {dir:?}"));
     };
     store
         .create_session(&session, cwd, "mock")
@@ -482,7 +477,7 @@ async fn run_once<E: Eval + ?Sized>(eval: &E) -> Result<Vec<String>, String> {
         }
     }
     let Some(reason) = reason else {
-        return Err("le tour ne s'est pas terminé".to_owned());
+        return Err("the turn did not terminate".to_owned());
     };
 
     // End of the turn: the channel is closed, we build the trace from the store.
@@ -548,7 +543,7 @@ mod tests {
     fn all_text_includes_tool_args() {
         let trace = Trace {
             stop_reason: "end_turn".to_owned(),
-            text: "texte agent".to_owned(),
+            text: "agent text".to_owned(),
             messages: vec![],
             tool_calls: vec![ToolCallRow {
                 id: "call-mock-1".to_owned(),
@@ -562,7 +557,7 @@ mod tests {
         };
         assert!(
             trace.all_text().contains("quoted-secret-9"),
-            "les arguments doivent être observables par les assertions eval"
+            "arguments must be observable by the eval assertions"
         );
     }
 }

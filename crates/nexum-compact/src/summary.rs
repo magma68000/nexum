@@ -34,29 +34,29 @@ pub fn summary_max_output(estimated_input: u32, window: u32) -> u32 {
 pub fn summary_prompt(previous_summary: Option<&str>, extra_instructions: Option<&str>) -> String {
     let mut out = String::with_capacity(1_024);
     out.push_str(
-        "Tu résumes l'historique d'une session d'agent de code pour compacter son \
-         contexte. Produis d'abord un bloc d'analyse court (progression, \
-         impasses, leçons), puis un snapshot d'état structuré.\n\n",
+        "You summarize the history of a code agent session to compact its \
+         context. First produce a short analysis block (progress, dead ends, \
+         lessons learned), then a structured state snapshot.\n\n",
     );
     if let Some(prev) = previous_summary {
         out.push_str(
-            "Snapshot existant à faire évoluer (préfixe stable — ne le \
-                      réécris pas, mets-le à jour) :\n",
+            "Existing snapshot to evolve (stable prefix — do not \
+             rewrite it, update it):\n",
         );
         out.push_str(prev);
         out.push('\n');
     }
-    out.push_str("\nSnapshot d'état à produire (sections exactes) :\n");
-    out.push_str("## Fichiers touchés\n");
-    out.push_str("## Décisions\n");
-    out.push_str("## Tâches ouvertes\n");
-    out.push_str("## État du swarm\n");
+    out.push_str("\nState snapshot to produce (exact sections):\n");
+    out.push_str("## Touched files\n");
+    out.push_str("## Decisions\n");
+    out.push_str("## Open tasks\n");
+    out.push_str("## Swarm state\n");
     if let Some(hook) = extra_instructions {
         let hook: String = hook
             .chars()
             .take(MAX_HOOK_INSTRUCTIONS_CHARS as usize)
             .collect();
-        out.push_str("\nInstructions additionnelles :\n");
+        out.push_str("\nAdditional instructions:\n");
         out.push_str(&hook);
     }
     out
@@ -79,10 +79,10 @@ mod tests {
                 let max_out = summary_max_output(est, window);
                 assert!(
                     est + max_out <= window,
-                    "invariant violé (window={window}, est={est}, max_out={max_out})"
+                    "invariant violated (window={window}, est={est}, max_out={max_out})"
                 );
-                assert!(max_out >= 1, "max_output doit rester ≥ 1");
-                assert!(max_out <= SUMMARY_RESERVE, "SUMMARY_RESERVE est un plafond");
+                assert!(max_out >= 1, "max_output must remain ≥ 1");
+                assert!(max_out <= SUMMARY_RESERVE, "SUMMARY_RESERVE is a ceiling");
             }
         }
     }
@@ -109,18 +109,18 @@ mod tests {
     /// The prompt carries the structured snapshot and caps the hooks.
     #[test]
     fn prompt_has_structured_snapshot_and_bounded_hooks() {
-        let p = summary_prompt(Some("## Décisions\n- choisir A"), None);
+        let p = summary_prompt(Some("## Decisions\n- choose A"), None);
         for section in [
-            "## Fichiers touchés",
-            "## Décisions",
-            "## Tâches ouvertes",
-            "## État du swarm",
+            "## Touched files",
+            "## Decisions",
+            "## Open tasks",
+            "## Swarm state",
         ] {
-            assert!(p.contains(section), "section manquante : {section}");
+            assert!(p.contains(section), "missing section: {section}");
         }
         assert!(
-            p.contains("choisir A"),
-            "le résumé précédent (préfixe) doit être présent"
+            p.contains("choose A"),
+            "the previous summary (prefix) must be present"
         );
 
         let long: String = "x".repeat(10_000);
@@ -129,7 +129,7 @@ mod tests {
         assert_eq!(
             p2.matches('x').count() as u32,
             MAX_HOOK_INSTRUCTIONS_CHARS + baseline as u32,
-            "les hooks doivent être plafonnés à {MAX_HOOK_INSTRUCTIONS_CHARS} caractères"
+            "hooks must be capped at {MAX_HOOK_INSTRUCTIONS_CHARS} characters"
         );
     }
 }

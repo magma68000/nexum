@@ -77,7 +77,7 @@ async fn allow_fs_read(store: &Store, session_id: &str) {
     store
         .add_permission_rule("r-fs-read", Some(session_id), "fs:read", "{}", "allow")
         .await
-        .expect("règle fs:read");
+        .expect("fs:read rule");
 }
 
 /// One end of a newline-delimited JSON-RPC connection to the agent.
@@ -106,15 +106,15 @@ impl Harness {
     fn send(&self, message: &Value) {
         self.incoming
             .unbounded_send(Ok(message.to_string()))
-            .expect("l'agent lit encore le fil");
+            .expect("agent still reads the stream");
     }
 
     async fn recv(&mut self) -> Value {
         let line = timeout(TIMEOUT, self.outgoing.next())
             .await
-            .expect("l'agent doit répondre en temps utile")
-            .expect("l'agent a fermé le fil");
-        serde_json::from_str(&line).expect("l'agent écrit du JSON")
+            .expect("agent must respond in time")
+            .expect("agent closed the stream");
+        serde_json::from_str(&line).expect("agent writes JSON")
     }
 
     /// Next line until the response (or error) carrying the given id.
@@ -133,8 +133,8 @@ impl Harness {
             let msg = self.recv().await;
             match msg.get("method").and_then(Value::as_str) {
                 Some("session/update") => return msg["params"]["update"].clone(),
-                Some(m) => panic!("message inattendu avant l'update : {m} {msg}"),
-                None => panic!("réponse inattendue avant l'update : {msg}"),
+                Some(m) => panic!("unexpected message before update: {m} {msg}"),
+                None => panic!("unexpected response before update: {msg}"),
             }
         }
     }
@@ -147,7 +147,7 @@ impl Harness {
             match u["sessionUpdate"].as_str().expect("tag sessionUpdate") {
                 k if k == kind => return u,
                 "usage_update" | "agent_message_chunk" => {}
-                other => panic!("update inattendue avant {kind} : {other}"),
+                other => panic!("unexpected update before {kind}: {other}"),
             }
         }
     }
@@ -164,31 +164,28 @@ impl Harness {
             ) {
                 (Some(m), Some(id)) if m == method => return (id, msg["params"].clone()),
                 (Some("session/update"), None) => {}
-                _ => panic!("message inattendu avant la requête {method} : {msg}"),
+                _ => panic!("unexpected message before request {method}: {msg}"),
             }
         }
     }
 
     async fn initialize(&mut self) {
         let params = serde_json::to_value(v1::InitializeRequest::new(ProtocolVersion::V1))
-            .expect("sérialise initialize");
+            .expect("serialize initialize");
         self.send(&request(1, "initialize", params));
         let resp = self.recv_response(1).await;
-        assert!(resp.get("error").is_none(), "initialize en erreur : {resp}");
+        assert!(resp.get("error").is_none(), "initialize error: {resp}");
     }
 
     async fn new_session(&mut self, cwd: &Path) -> String {
         let params =
-            serde_json::to_value(v1::NewSessionRequest::new(cwd)).expect("sérialise session/new");
+            serde_json::to_value(v1::NewSessionRequest::new(cwd)).expect("serialize session/new");
         self.send(&request(2, "session/new", params));
         let resp = self.recv_response(2).await;
-        assert!(
-            resp.get("error").is_none(),
-            "session/new en erreur : {resp}"
-        );
+        assert!(resp.get("error").is_none(), "session/new error: {resp}");
         resp["result"]["sessionId"]
             .as_str()
-            .expect("sessionId dans la réponse")
+            .expect("sessionId in response")
             .to_owned()
     }
 
@@ -197,7 +194,7 @@ impl Harness {
             v1::SessionId::new(session_id),
             vec![v1::ContentBlock::Text(v1::TextContent::new(text))],
         );
-        let params = serde_json::to_value(&req).expect("sérialise session/prompt");
+        let params = serde_json::to_value(&req).expect("serialize session/prompt");
         self.send(&request(id, "session/prompt", params));
     }
 
@@ -205,7 +202,7 @@ impl Harness {
         let resp = v1::RequestPermissionResponse::new(v1::RequestPermissionOutcome::Selected(
             v1::SelectedPermissionOutcome::new(option.to_owned()),
         ));
-        let result = serde_json::to_value(&resp).expect("sérialise le vote");
+        let result = serde_json::to_value(&resp).expect("serialize the vote");
         self.send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
     }
 
@@ -213,7 +210,7 @@ impl Harness {
         drop(self.incoming);
         match timeout(Duration::from_secs(10), &mut self.task).await {
             Ok(Ok(Ok(()))) => {}
-            other => panic!("la tâche agent n'a pas terminé proprement : {other:?}"),
+            other => panic!("agent task did not terminate cleanly: {other:?}"),
         }
     }
 }
@@ -237,7 +234,7 @@ impl ModelProvider for PanicOnceProvider {
         use std::sync::atomic::Ordering;
         if !self.panicked.swap(true, Ordering::SeqCst) {
             fn panique() -> Result<ModelStream, ModelError> {
-                panic!("panic scripté : le provider explose");
+                panic!("scripted panic: provider explodes");
             }
             Box::pin(async { panique() })
         } else {
@@ -251,7 +248,7 @@ async fn initialize_reports_capabilities() {
     let store = fresh_store("init").await;
     let mut h = Harness::spawn(store, MockProvider::new(Vec::new())).await;
     let params = serde_json::to_value(v1::InitializeRequest::new(ProtocolVersion::V1))
-        .expect("sérialise initialize");
+        .expect("serialize initialize");
     h.send(&request(1, "initialize", params));
     let resp = h.recv_response(1).await;
     assert_eq!(resp["result"]["protocolVersion"], 1);
@@ -271,10 +268,10 @@ async fn prompt_unknown_session_is_32002() {
     let store = fresh_store("unknown").await;
     let mut h = Harness::spawn(store, MockProvider::new(Vec::new())).await;
     h.initialize().await;
-    h.prompt(3, "s-inconnu", "salut");
+    h.prompt(3, "s-unknown", "hi");
     let resp = h.recv_response(3).await;
-    assert_eq!(resp["error"]["code"], -32002, "réponse : {resp}");
-    assert_eq!(resp["error"]["data"]["sessionId"], "s-inconnu");
+    assert_eq!(resp["error"]["code"], -32002, "response: {resp}");
+    assert_eq!(resp["error"]["data"]["sessionId"], "s-unknown");
     h.finish().await;
 }
 
@@ -283,7 +280,7 @@ async fn full_turn_streams_tool_usage_and_end_turn() {
     // NX-013: a full turn (mock) produces chunks, tool_calls, result,
     // usage — and the store carries the complete trace.
     let dir = fresh_dir("fullturn");
-    std::fs::write(dir.join("hello.txt"), "salut le monde").expect("écrit le fichier");
+    std::fs::write(dir.join("hello.txt"), "hello world").expect("write the file");
     let store = fresh_store("fullturn").await;
     let check_store = store.clone();
     let steps = vec![
@@ -291,7 +288,7 @@ async fn full_turn_streams_tool_usage_and_end_turn() {
             "fs".to_owned(),
             json!({ "op": "read", "path": "hello.txt" }),
         )]),
-        ScriptStep::Text("Fichier lu, tout va bien.".to_owned()),
+        ScriptStep::Text("File read, all good.".to_owned()),
     ];
     let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
     h.initialize().await;
@@ -308,7 +305,7 @@ async fn full_turn_streams_tool_usage_and_end_turn() {
         let msg = h.recv().await;
         if let Some(_id) = msg.get("id") {
             // The prompt's final response.
-            assert_eq!(msg["result"]["stopReason"], "end_turn", "réponse : {msg}");
+            assert_eq!(msg["result"]["stopReason"], "end_turn", "response: {msg}");
             break;
         }
         assert_eq!(msg["method"], "session/update", "message : {msg}");
@@ -331,19 +328,19 @@ async fn full_turn_streams_tool_usage_and_end_turn() {
             }
             "agent_message_chunk" => {
                 let text = u["content"]["text"].as_str().unwrap_or("");
-                saw_agent_text |= text.contains("Fichier lu");
+                saw_agent_text |= text.contains("File read");
             }
             "usage_update" => {
                 saw_usage = true;
             }
-            other => panic!("update inattendue : {other}"),
+            other => panic!("unexpected update: {other}"),
         }
         kinds.push(kind);
     }
-    assert!(tool_started, "tool_call absent du flux : {kinds:?}");
-    assert!(tool_finished, "tool_call_update absent : {kinds:?}");
-    assert!(saw_agent_text, "texte agent absent : {kinds:?}");
-    assert!(saw_usage, "usage_update absent : {kinds:?}");
+    assert!(tool_started, "tool_call absent from stream: {kinds:?}");
+    assert!(tool_finished, "tool_call_update absent: {kinds:?}");
+    assert!(saw_agent_text, "agent text absent: {kinds:?}");
+    assert!(saw_usage, "usage_update absent: {kinds:?}");
     let i_start = kinds
         .iter()
         .position(|k| k == "tool_call")
@@ -352,7 +349,7 @@ async fn full_turn_streams_tool_usage_and_end_turn() {
         .iter()
         .position(|k| k == "tool_call_update")
         .expect("tool_call_update");
-    assert!(i_start < i_end, "l'update finale doit suivre le tool_call");
+    assert!(i_start < i_end, "final update must follow tool_call");
 
     // Store trace: the tool call has a final status + result (NX-010).
     let calls = check_store.load_tool_calls(&sid).await.expect("tool_calls");
@@ -364,8 +361,8 @@ async fn full_turn_streams_tool_usage_and_end_turn() {
             .result
             .as_deref()
             .unwrap_or("")
-            .contains("salut le monde"),
-        "résultat du read : {:?}",
+            .contains("hello world"),
+        "read result: {:?}",
         calls[0].result
     );
     h.finish().await;
@@ -375,7 +372,7 @@ async fn full_turn_streams_tool_usage_and_end_turn() {
 async fn budget_exhaustion_is_32901() {
     // NX-007: 25 iterations (default max_turns) → error -32901.
     let dir = fresh_dir("budget");
-    std::fs::write(dir.join("f.txt"), "x").expect("écrit le fichier");
+    std::fs::write(dir.join("f.txt"), "x").expect("write the file");
     let store = fresh_store("budget").await;
     let steps = (0..25)
         .map(|_| {
@@ -389,9 +386,9 @@ async fn budget_exhaustion_is_32901() {
     h.initialize().await;
     let sid = h.new_session(&dir).await;
     allow_fs_read(&store, &sid).await;
-    h.prompt(3, &sid, "lis encore");
+    h.prompt(3, &sid, "read again");
     let resp = h.recv_response(3).await;
-    assert_eq!(resp["error"]["code"], -32901, "réponse : {resp}");
+    assert_eq!(resp["error"]["code"], -32901, "response: {resp}");
     h.finish().await;
 }
 
@@ -407,7 +404,7 @@ async fn cancel_mid_turn_is_cancelled_stop_reason() {
             "shell".to_owned(),
             json!({ "command": long_sleep_cmd() }),
         )]),
-        ScriptStep::Text("jamais atteint".to_owned()),
+        ScriptStep::Text("never reached".to_owned()),
     ];
     let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
     h.initialize().await;
@@ -428,17 +425,17 @@ async fn cancel_mid_turn_is_cancelled_stop_reason() {
         serde_json::to_value(v1::CancelNotification::new(v1::SessionId::new(
             sid.as_str(),
         )))
-        .expect("sérialise session/cancel"),
+        .expect("serialize session/cancel"),
     );
     h.send(&cancel);
     let resp = h.recv_response(3).await;
     assert!(
         resp.get("error").is_none(),
-        "annulation : aucune erreur JSON-RPC attendue : {resp}"
+        "cancellation: no JSON-RPC error expected: {resp}"
     );
     assert_eq!(
         resp["result"]["stopReason"], "cancelled",
-        "réponse : {resp}"
+        "response: {resp}"
     );
 
     // NX-010: the tool call carries a final status in the store.
@@ -460,12 +457,12 @@ async fn jsonrpc_cancel_returns_32800() {
             "shell".to_owned(),
             json!({ "command": long_sleep_cmd() }),
         )]),
-        ScriptStep::Text("jamais atteint".to_owned()),
+        ScriptStep::Text("never reached".to_owned()),
     ];
     let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
     h.initialize().await;
     let sid = h.new_session(&dir).await;
-    h.prompt(3, &sid, "dors encore");
+    h.prompt(3, &sid, "sleep again");
 
     let _ = h.recv_update_of("tool_call").await;
     let (perm_id, _perm) = h.recv_request("session/request_permission").await;
@@ -478,7 +475,7 @@ async fn jsonrpc_cancel_returns_32800() {
         "params": { "requestId": 3 }
     }));
     let resp = h.recv_response(3).await;
-    assert_eq!(resp["error"]["code"], -32800, "réponse : {resp}");
+    assert_eq!(resp["error"]["code"], -32800, "response: {resp}");
 
     // The turn was stopped cleanly: final status in the store.
     let calls = check_store.load_tool_calls(&sid).await.expect("tool_calls");
@@ -518,14 +515,14 @@ async fn load_replays_history_in_seq_order() {
     let mut h = Harness::spawn(store, MockProvider::new(Vec::new())).await;
     h.initialize().await;
     let req = v1::LoadSessionRequest::new(v1::SessionId::new(sid), dir.clone());
-    let params = serde_json::to_value(&req).expect("sérialise session/load");
+    let params = serde_json::to_value(&req).expect("serialize session/load");
     h.send(&request(3, "session/load", params));
 
     let mut seen = Vec::new();
     loop {
         let msg = h.recv().await;
         if let Some(_id) = msg.get("id") {
-            assert!(msg.get("error").is_none(), "session/load en erreur : {msg}");
+            assert!(msg.get("error").is_none(), "session/load error: {msg}");
             break;
         }
         assert_eq!(msg["method"], "session/update");
@@ -539,7 +536,7 @@ async fn load_replays_history_in_seq_order() {
                 "agent",
                 u["content"]["text"].as_str().unwrap_or("").to_owned(),
             )),
-            other => panic!("update inattendue au rejeu : {other}"),
+            other => panic!("unexpected replay update: {other}"),
         }
     }
     assert_eq!(seen.len(), 20, "rejeu incomplet : {seen:?}");
@@ -564,12 +561,12 @@ async fn permission_vote_allow_once_runs_tool() {
             "shell".to_owned(),
             json!({ "command": "echo nexum-perm" }),
         )]),
-        ScriptStep::Text("ok, c'est fait".to_owned()),
+        ScriptStep::Text("ok, it's done".to_owned()),
     ];
     let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
     h.initialize().await;
     let sid = h.new_session(&dir).await;
-    h.prompt(3, &sid, "dis bonjour à la shell");
+    h.prompt(3, &sid, "say hello to the shell");
 
     let _ = h.recv_update_of("tool_call").await;
     let (perm_id, perm) = h.recv_request("session/request_permission").await;
@@ -587,7 +584,7 @@ async fn permission_vote_allow_once_runs_tool() {
     loop {
         let msg = h.recv().await;
         if let Some(_id) = msg.get("id") {
-            assert_eq!(msg["result"]["stopReason"], "end_turn", "réponse : {msg}");
+            assert_eq!(msg["result"]["stopReason"], "end_turn", "response: {msg}");
             break;
         }
         let u = &msg["params"]["update"];
@@ -603,7 +600,7 @@ async fn permission_vote_allow_once_runs_tool() {
 }
 
 /// P0-E: a compound shell command (`&&`, `|`, ...) does NOT offer
-/// the « toujours » option (`allow_always` absent from the options); the
+/// the "always" option (`allow_always` absent from the options); the
 /// `allow_once` vote runs the tool and the turn ends normally.
 #[tokio::test(flavor = "multi_thread")]
 async fn compound_shell_permission_has_no_allow_always_option() {
@@ -614,7 +611,7 @@ async fn compound_shell_permission_has_no_allow_always_option() {
             "shell".to_owned(),
             json!({ "command": "echo x && echo y" }),
         )]),
-        ScriptStep::Text("ok, c'est fait".to_owned()),
+        ScriptStep::Text("ok, it's done".to_owned()),
     ];
     let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
     h.initialize().await;
@@ -632,15 +629,15 @@ async fn compound_shell_permission_has_no_allow_always_option() {
     assert_eq!(
         options,
         vec!["allow_once", "reject_once"],
-        "pas d'option « toujours » pour une commande composée : {perm}"
+        "no \"always\" option for a compound command: {perm}"
     );
     h.vote_permission(&perm_id, "allow_once");
     let resp = h.recv_response(3).await;
-    assert_eq!(resp["result"]["stopReason"], "end_turn", "réponse : {resp}");
+    assert_eq!(resp["result"]["stopReason"], "end_turn", "response: {resp}");
     h.finish().await;
 }
 
-/// P0-E: for a simple command, the « toujours » option advertises the exact
+/// P0-E: for a simple command, the "always" option advertises the exact
 /// scope of the rule that would be persisted (prefix = full command);
 /// an `allow_always` vote is accepted and runs the tool.
 #[tokio::test(flavor = "multi_thread")]
@@ -652,7 +649,7 @@ async fn simple_shell_permission_label_shows_exact_scope() {
             "shell".to_owned(),
             json!({ "command": "echo nexum-scope" }),
         )]),
-        ScriptStep::Text("ok, c'est fait".to_owned()),
+        ScriptStep::Text("ok, it's done".to_owned()),
     ];
     let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
     h.initialize().await;
@@ -666,20 +663,20 @@ async fn simple_shell_permission_label_shows_exact_scope() {
         .expect("options")
         .iter()
         .find(|o| o["optionId"] == "allow_always")
-        .expect("option « toujours » présente pour une commande simple");
-    let label = always["name"].as_str().expect("libellé de l'option");
+        .expect("\"always\" option present for a simple command");
+    let label = always["name"].as_str().expect("option label");
     assert!(
-        label.contains("préfixe « echo nexum-scope »"),
-        "portée exacte attendue dans le libellé : {label}"
+        label.contains("prefix \"echo nexum-scope\""),
+        "exact scope expected in label: {label}"
     );
     h.vote_permission(&perm_id, "allow_always");
     let resp = h.recv_response(3).await;
-    assert_eq!(resp["result"]["stopReason"], "end_turn", "réponse : {resp}");
+    assert_eq!(resp["result"]["stopReason"], "end_turn", "response: {resp}");
     h.finish().await;
 }
 
 /// P0-E (M3): **empty** target (`command` absent from the `shell` tool's
-/// arguments) → the « toujours » option is NOT offered (a `{}` rule = the
+/// arguments) → the "always" option is NOT offered (a `{}` rule = the
 /// whole scope auto-allowed); the `allow_once` vote lets the call proceed
 /// (explicit dispatch failure, not a permission rejection) and no rule
 /// is persisted.
@@ -695,7 +692,7 @@ async fn empty_target_permission_has_no_allow_always_option() {
     let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
     h.initialize().await;
     let sid = h.new_session(&dir).await;
-    h.prompt(3, &sid, "sans commande");
+    h.prompt(3, &sid, "without command");
 
     let _ = h.recv_update_of("tool_call").await;
     let (perm_id, perm) = h.recv_request("session/request_permission").await;
@@ -708,13 +705,13 @@ async fn empty_target_permission_has_no_allow_always_option() {
     assert_eq!(
         options,
         vec!["allow_once", "reject_once"],
-        "pas d'option « toujours » pour une cible vide : {perm}"
+        "no \"always\" option for an empty target: {perm}"
     );
     h.vote_permission(&perm_id, "allow_once");
     let resp = h.recv_response(3).await;
-    assert_eq!(resp["result"]["stopReason"], "end_turn", "réponse : {resp}");
-    let rules = check_store.permission_rules(&sid).await.expect("règles");
-    assert!(rules.is_empty(), "aucune règle attendue : {rules:?}");
+    assert_eq!(resp["result"]["stopReason"], "end_turn", "response: {resp}");
+    let rules = check_store.permission_rules(&sid).await.expect("rules");
+    assert!(rules.is_empty(), "no rule expected: {rules:?}");
     h.finish().await;
 }
 
@@ -750,11 +747,11 @@ async fn secret_target_permission_has_no_allow_always_option() {
     assert_eq!(
         options,
         vec!["allow_once", "reject_once"],
-        "pas d'option « toujours » pour une cible contenant un secret : {perm}"
+        "no \"always\" option for a target containing a secret: {perm}"
     );
     h.vote_permission(&perm_id, "allow_once");
     let resp = h.recv_response(3).await;
-    assert_eq!(resp["result"]["stopReason"], "end_turn", "réponse : {resp}");
+    assert_eq!(resp["result"]["stopReason"], "end_turn", "response: {resp}");
     h.finish().await;
 }
 
@@ -772,7 +769,7 @@ async fn nonconforming_allow_always_vote_on_compound_persists_no_rule() {
             "shell".to_owned(),
             json!({ "command": "echo x && echo y" }),
         )]),
-        ScriptStep::Text("ok, c'est fait".to_owned()),
+        ScriptStep::Text("ok, it's done".to_owned()),
     ];
     let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
     h.initialize().await;
@@ -789,7 +786,7 @@ async fn nonconforming_allow_always_vote_on_compound_persists_no_rule() {
         .collect();
     assert!(
         !options.contains(&"allow_always".to_owned()),
-        "l'option « toujours » ne doit pas être proposée : {perm}"
+        "\"always\" option must not be offered: {perm}"
     );
     // Non-conforming vote: the option was absent, the client answers anyway.
     h.vote_permission(&perm_id, "allow_always");
@@ -798,7 +795,7 @@ async fn nonconforming_allow_always_vote_on_compound_persists_no_rule() {
     loop {
         let msg = h.recv().await;
         if let Some(_id) = msg.get("id") {
-            assert_eq!(msg["result"]["stopReason"], "end_turn", "réponse : {msg}");
+            assert_eq!(msg["result"]["stopReason"], "end_turn", "response: {msg}");
             break;
         }
         let u = &msg["params"]["update"];
@@ -809,12 +806,9 @@ async fn nonconforming_allow_always_vote_on_compound_persists_no_rule() {
             saw_done = true;
         }
     }
-    assert!(saw_done, "l'outil doit s'exécuter (comportement AllowOnce)");
-    let rules = check_store.permission_rules(&sid).await.expect("règles");
-    assert!(
-        rules.is_empty(),
-        "aucune règle ne doit être persistée : {rules:?}"
-    );
+    assert!(saw_done, "tool must execute (AllowOnce behavior)");
+    let rules = check_store.permission_rules(&sid).await.expect("rules");
+    assert!(rules.is_empty(), "no rule must be persisted: {rules:?}");
     h.finish().await;
 }
 
@@ -831,7 +825,7 @@ async fn load_then_prompt_succeeds() {
         .expect("create_session");
     store.begin_turn("t1", sid).await.expect("begin_turn");
     store
-        .append_message("m1", sid, "t1", 1, "user", "salut", None)
+        .append_message("m1", sid, "t1", 1, "user", "hi", None)
         .await
         .expect("append_message");
     store
@@ -844,19 +838,19 @@ async fn load_then_prompt_succeeds() {
         .expect("record_tool_call");
     store.end_turn("t1", "end_turn").await.expect("end_turn");
 
-    let steps = vec![ScriptStep::Text("toujours là".to_owned())];
+    let steps = vec![ScriptStep::Text("still here".to_owned())];
     let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
     h.initialize().await;
 
     // `session/load`: OK, replay of the user + assistant messages.
     let req = v1::LoadSessionRequest::new(v1::SessionId::new(sid), dir.clone());
-    let params = serde_json::to_value(&req).expect("sérialise session/load");
+    let params = serde_json::to_value(&req).expect("serialize session/load");
     h.send(&request(2, "session/load", params));
     let mut replayed = 0usize;
     loop {
         let msg = h.recv().await;
         if msg.get("id").is_some() {
-            assert!(msg.get("error").is_none(), "session/load en erreur : {msg}");
+            assert!(msg.get("error").is_none(), "session/load error: {msg}");
             break;
         }
         assert_eq!(msg["method"], "session/update");
@@ -867,8 +861,8 @@ async fn load_then_prompt_succeeds() {
     // `session/prompt`: the session is rehydrated → normal turn, end_turn.
     h.prompt(3, sid, "continue");
     let resp = h.recv_response(3).await;
-    assert!(resp.get("error").is_none(), "réponse : {resp}");
-    assert_eq!(resp["result"]["stopReason"], "end_turn", "réponse : {resp}");
+    assert!(resp.get("error").is_none(), "response: {resp}");
+    assert_eq!(resp["result"]["stopReason"], "end_turn", "response: {resp}");
     h.finish().await;
 }
 
@@ -885,7 +879,7 @@ async fn load_conflict_held_by_other_is_32905() {
         .expect("create_session");
     store.begin_turn("t1", sid).await.expect("begin_turn");
     store
-        .append_message("m1", sid, "t1", 1, "user", "salut", None)
+        .append_message("m1", sid, "t1", 1, "user", "hi", None)
         .await
         .expect("append_message");
     store.end_turn("t1", "end_turn").await.expect("end_turn");
@@ -900,10 +894,10 @@ async fn load_conflict_held_by_other_is_32905() {
     let mut h = Harness::spawn(store, MockProvider::new(Vec::new())).await;
     h.initialize().await;
     let req = v1::LoadSessionRequest::new(v1::SessionId::new(sid), dir.clone());
-    let params = serde_json::to_value(&req).expect("sérialise session/load");
+    let params = serde_json::to_value(&req).expect("serialize session/load");
     h.send(&request(3, "session/load", params));
     let msg = h.recv().await;
-    assert_eq!(msg["error"]["code"], -32905, "réponse : {msg}");
+    assert_eq!(msg["error"]["code"], -32905, "response: {msg}");
     assert_eq!(msg["error"]["data"]["sessionId"], sid);
     h.finish().await;
 }
@@ -921,7 +915,7 @@ async fn load_expired_lease_then_ok() {
         .expect("create_session");
     store.begin_turn("t1", sid).await.expect("begin_turn");
     store
-        .append_message("m1", sid, "t1", 1, "user", "salut", None)
+        .append_message("m1", sid, "t1", 1, "user", "hi", None)
         .await
         .expect("append_message");
     store.end_turn("t1", "end_turn").await.expect("end_turn");
@@ -938,13 +932,10 @@ async fn load_expired_lease_then_ok() {
     let mut h = Harness::spawn(store, MockProvider::new(Vec::new())).await;
     h.initialize().await;
     let req = v1::LoadSessionRequest::new(v1::SessionId::new(sid), dir.clone());
-    let params = serde_json::to_value(&req).expect("sérialise session/load");
+    let params = serde_json::to_value(&req).expect("serialize session/load");
     h.send(&request(3, "session/load", params));
     let resp = h.recv_response(3).await;
-    assert!(
-        resp.get("error").is_none(),
-        "session/load en erreur : {resp}"
-    );
+    assert!(resp.get("error").is_none(), "session/load error: {resp}");
     h.finish().await;
 }
 
@@ -954,12 +945,12 @@ async fn load_unknown_session_is_32002() {
     let store = fresh_store("loadunknown").await;
     let mut h = Harness::spawn(store, MockProvider::new(Vec::new())).await;
     h.initialize().await;
-    let req = v1::LoadSessionRequest::new(v1::SessionId::new("s-inconnu"), PathBuf::from("/tmp"));
-    let params = serde_json::to_value(&req).expect("sérialise session/load");
+    let req = v1::LoadSessionRequest::new(v1::SessionId::new("s-unknown"), PathBuf::from("/tmp"));
+    let params = serde_json::to_value(&req).expect("serialize session/load");
     h.send(&request(3, "session/load", params));
     let resp = h.recv_response(3).await;
-    assert_eq!(resp["error"]["code"], -32002, "réponse : {resp}");
-    assert_eq!(resp["error"]["data"]["sessionId"], "s-inconnu");
+    assert_eq!(resp["error"]["code"], -32002, "response: {resp}");
+    assert_eq!(resp["error"]["data"]["sessionId"], "s-unknown");
     h.finish().await;
 }
 
@@ -992,12 +983,12 @@ async fn load_active_session_twice_does_not_destroy_turn() {
     // — must succeed WITHOUT destroying the turn.
     tokio::time::sleep(Duration::from_millis(500)).await;
     let req = v1::LoadSessionRequest::new(v1::SessionId::new(sid.as_str()), dir.clone());
-    let params = serde_json::to_value(&req).expect("sérialise session/load");
+    let params = serde_json::to_value(&req).expect("serialize session/load");
     h.send(&request(4, "session/load", params));
     loop {
         let msg = h.recv().await;
         if msg.get("id").and_then(Value::as_i64) == Some(4) {
-            assert!(msg.get("error").is_none(), "session/load en erreur : {msg}");
+            assert!(msg.get("error").is_none(), "session/load error: {msg}");
             break;
         }
         assert_eq!(msg["method"], "session/update", "message : {msg}");
@@ -1005,8 +996,8 @@ async fn load_active_session_twice_does_not_destroy_turn() {
 
     // The prompt finishes normally: `end_turn` (NOT `cancelled`).
     let resp = h.recv_response(3).await;
-    assert!(resp.get("error").is_none(), "réponse : {resp}");
-    assert_eq!(resp["result"]["stopReason"], "end_turn", "réponse : {resp}");
+    assert!(resp.get("error").is_none(), "response: {resp}");
+    assert_eq!(resp["result"]["stopReason"], "end_turn", "response: {resp}");
 
     // The shell tool call is `completed` (NOT `failed` — the recovery did
     // not close the turn).
@@ -1020,7 +1011,7 @@ async fn load_active_session_twice_does_not_destroy_turn() {
             .await
             .unwrap()
             .is_empty(),
-        "tour encore ouvert après le prompt"
+        "turn still open after prompt"
     );
     h.finish().await;
 }
@@ -1037,12 +1028,12 @@ async fn second_prompt_while_turn_running_gets_busy_error() {
             "shell".to_owned(),
             json!({ "command": short_sleep_cmd() }),
         )]),
-        ScriptStep::Text("fin du premier tour".to_owned()),
+        ScriptStep::Text("end of first turn".to_owned()),
     ];
     let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
     h.initialize().await;
     let sid = h.new_session(&dir).await;
-    h.prompt(3, &sid, "premier tour (tool ~2 s)");
+    h.prompt(3, &sid, "first turn (tool ~2 s)");
 
     let _ = h.recv_update_of("tool_call").await;
     let (perm_id, _perm) = h.recv_request("session/request_permission").await;
@@ -1050,18 +1041,18 @@ async fn second_prompt_while_turn_running_gets_busy_error() {
 
     // During the turn (~2 s): the 2nd prompt is refused, without clobbering
     // the current turn's token.
-    h.prompt(4, &sid, "deuxième prompt concurrent");
+    h.prompt(4, &sid, "second concurrent prompt");
     let busy = h.recv_response(4).await;
     assert_eq!(
         busy["error"]["code"], -32906,
-        "code SessionBusy attendu : {busy}"
+        "expected SessionBusy code: {busy}"
     );
     assert_eq!(busy["error"]["data"]["sessionId"], sid, "busy : {busy}");
 
     // The 1st turn ends normally.
     let resp = h.recv_response(3).await;
-    assert!(resp.get("error").is_none(), "réponse : {resp}");
-    assert_eq!(resp["result"]["stopReason"], "end_turn", "réponse : {resp}");
+    assert!(resp.get("error").is_none(), "response: {resp}");
+    assert_eq!(resp["result"]["stopReason"], "end_turn", "response: {resp}");
     h.finish().await;
 }
 
@@ -1077,7 +1068,7 @@ async fn cancel_still_works_after_refused_prompt() {
             "shell".to_owned(),
             json!({ "command": long_sleep_cmd() }),
         )]),
-        ScriptStep::Text("jamais atteint".to_owned()),
+        ScriptStep::Text("never reached".to_owned()),
     ];
     let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
     h.initialize().await;
@@ -1090,23 +1081,23 @@ async fn cancel_still_works_after_refused_prompt() {
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     // 2nd prompt refused (busy), then cancellation of the original turn.
-    h.prompt(4, &sid, "refusé");
+    h.prompt(4, &sid, "denied");
     let busy = h.recv_response(4).await;
-    assert_eq!(busy["error"]["code"], -32906, "réponse : {busy}");
+    assert_eq!(busy["error"]["code"], -32906, "response: {busy}");
 
     let cancel = notification(
         "session/cancel",
         serde_json::to_value(v1::CancelNotification::new(v1::SessionId::new(
             sid.as_str(),
         )))
-        .expect("sérialise session/cancel"),
+        .expect("serialize session/cancel"),
     );
     h.send(&cancel);
     let resp = h.recv_response(3).await;
     assert!(resp.get("error").is_none(), "annulation : {resp}");
     assert_eq!(
         resp["result"]["stopReason"], "cancelled",
-        "réponse : {resp}"
+        "response: {resp}"
     );
 
     // The tool call has a final status (the cancellation took effect).
@@ -1127,21 +1118,21 @@ async fn panic_in_turn_gets_explicit_internal_error_and_connection_survives() {
     let check_store = store.clone();
     let provider = PanicOnceProvider {
         panicked: std::sync::atomic::AtomicBool::new(false),
-        inner: MockProvider::new(vec![ScriptStep::Text("la connexion a survécu".to_owned())]),
+        inner: MockProvider::new(vec![ScriptStep::Text("the connection survived".to_owned())]),
     };
     let mut h = Harness::spawn(store, provider).await;
     h.initialize().await;
     let sid = h.new_session(&dir).await;
-    h.prompt(3, &sid, "fait paniquer le provider");
+    h.prompt(3, &sid, "make the provider panic");
     let resp = h.recv_response(3).await;
     assert_eq!(
         resp["error"]["code"], -32603,
-        "erreur interne attendue : {resp}"
+        "internal error expected: {resp}"
     );
-    assert_eq!(resp["error"]["data"]["reason"], "panic", "réponse : {resp}");
+    assert_eq!(resp["error"]["data"]["reason"], "panic", "response: {resp}");
     let turn_id = resp["error"]["data"]["turnId"]
         .as_str()
-        .expect("turnId dans data")
+        .expect("turnId in data")
         .to_owned();
     assert!(!turn_id.is_empty());
 
@@ -1152,7 +1143,7 @@ async fn panic_in_turn_gets_explicit_internal_error_and_connection_survives() {
             .await
             .expect("turn_stop_reason"),
         Some("error".to_owned()),
-        "le tour doit être clos error : {turn_id}"
+        "turn must be closed error: {turn_id}"
     );
     assert!(
         check_store
@@ -1160,15 +1151,15 @@ async fn panic_in_turn_gets_explicit_internal_error_and_connection_survives() {
             .await
             .unwrap()
             .is_empty(),
-        "aucun tour ne doit rester ouvert"
+        "no turn must remain open"
     );
 
     // The connection survives: the 2nd prompt succeeds (cancel slot freed —
     // otherwise it would have received -32906).
     h.prompt(4, &sid, "second prompt");
     let resp = h.recv_response(4).await;
-    assert!(resp.get("error").is_none(), "réponse : {resp}");
-    assert_eq!(resp["result"]["stopReason"], "end_turn", "réponse : {resp}");
+    assert!(resp.get("error").is_none(), "response: {resp}");
+    assert_eq!(resp["result"]["stopReason"], "end_turn", "response: {resp}");
     h.finish().await;
 }
 
@@ -1185,7 +1176,7 @@ async fn close_session_cancels_turn_releases_lease_and_removes_entry() {
             "shell".to_owned(),
             json!({ "command": long_sleep_cmd() }),
         )]),
-        ScriptStep::Text("jamais atteint".to_owned()),
+        ScriptStep::Text("never reached".to_owned()),
     ];
     let mut h = Harness::spawn(store, MockProvider::new(steps)).await;
     h.initialize().await;
@@ -1201,11 +1192,11 @@ async fn close_session_cancels_turn_releases_lease_and_removes_entry() {
             .lease_live(&sid, &process_owner(), now_ms())
             .await
             .expect("lease_live"),
-        "le lease doit être vivant avant close"
+        "lease must be alive before close"
     );
 
     let close = v1::CloseSessionRequest::new(v1::SessionId::new(sid.as_str()));
-    let params = serde_json::to_value(&close).expect("sérialise session/close");
+    let params = serde_json::to_value(&close).expect("serialize session/close");
     h.send(&request(5, "session/close", params));
 
     // Two responses expected (any order): the close (OK) and the cancelled
@@ -1216,14 +1207,11 @@ async fn close_session_cancels_turn_releases_lease_and_removes_entry() {
         let msg = h.recv().await;
         match msg.get("id").and_then(Value::as_i64) {
             Some(5) => {
-                assert!(
-                    msg.get("error").is_none(),
-                    "session/close en erreur : {msg}"
-                );
+                assert!(msg.get("error").is_none(), "session/close error: {msg}");
                 got_close = true;
             }
             Some(3) => {
-                assert_eq!(msg["result"]["stopReason"], "cancelled", "réponse : {msg}");
+                assert_eq!(msg["result"]["stopReason"], "cancelled", "response: {msg}");
                 got_prompt = true;
             }
             _ => {}
@@ -1232,8 +1220,8 @@ async fn close_session_cancels_turn_releases_lease_and_removes_entry() {
             break;
         }
     }
-    assert!(got_close, "réponse session/close absente");
-    assert!(got_prompt, "réponse du prompt annulé absente");
+    assert!(got_close, "session/close response absent");
+    assert!(got_prompt, "cancelled prompt response absent");
 
     // The lease is released (owner-scoped) and no turn is left open.
     assert!(
@@ -1241,7 +1229,7 @@ async fn close_session_cancels_turn_releases_lease_and_removes_entry() {
             .lease_live(&sid, &process_owner(), now_ms())
             .await
             .expect("lease_live"),
-        "le lease doit être libéré après close"
+        "lease must be released after close"
     );
     assert!(
         check_store
@@ -1249,18 +1237,18 @@ async fn close_session_cancels_turn_releases_lease_and_removes_entry() {
             .await
             .unwrap()
             .is_empty(),
-        "aucun tour ne doit rester ouvert après close"
+        "no turn must remain open after close"
     );
 
     // The session is removed from memory: a 2nd `session/load` is possible
     // (rehydration from the store — the data persists).
     let req = v1::LoadSessionRequest::new(v1::SessionId::new(sid.as_str()), dir.clone());
-    let params = serde_json::to_value(&req).expect("sérialise session/load");
+    let params = serde_json::to_value(&req).expect("serialize session/load");
     h.send(&request(6, "session/load", params));
     let resp = h.recv_response(6).await;
     assert!(
         resp.get("error").is_none(),
-        "session/load après close : {resp}"
+        "session/load after close: {resp}"
     );
     h.finish().await;
 }
@@ -1283,7 +1271,7 @@ async fn panic_branch_repairs_history_and_next_prompt_succeeds() {
     let check_store = store.clone();
     let provider = PanicOnceProvider {
         panicked: std::sync::atomic::AtomicBool::new(false),
-        inner: MockProvider::new(vec![ScriptStep::Text("tour suivant réussi".to_owned())]),
+        inner: MockProvider::new(vec![ScriptStep::Text("next turn succeeded".to_owned())]),
     };
     let mut h = Harness::spawn(store, provider).await;
     h.initialize().await;
@@ -1313,7 +1301,7 @@ async fn panic_branch_repairs_history_and_next_prompt_succeeds() {
         .expect("append user");
     let seq = check_store.next_seq(&sid).await.expect("next_seq");
     let assistant = json!({
-        "text": "j'appelle deux outils",
+        "text": "I call two tools",
         "calls": [
             {"id": "c1", "name": "fs", "args": {}},
             {"id": "c2", "name": "fs", "args": {}},
@@ -1337,7 +1325,7 @@ async fn panic_branch_repairs_history_and_next_prompt_succeeds() {
         .await
         .expect("record c1");
     check_store
-        .finish_tool_call("c1", "completed", Some("RÉSULTAT C1 VALIDÉ"))
+        .finish_tool_call("c1", "completed", Some("C1 RESULT VALIDATED"))
         .await
         .expect("finish c1");
     check_store
@@ -1346,13 +1334,13 @@ async fn panic_branch_repairs_history_and_next_prompt_succeeds() {
         .expect("record c2");
 
     // Prompt → provider panic → explicit error response.
-    h.prompt(3, &sid, "fait paniquer le provider");
+    h.prompt(3, &sid, "make the provider panic");
     let resp = h.recv_response(3).await;
-    assert_eq!(resp["error"]["code"], -32603, "réponse : {resp}");
-    assert_eq!(resp["error"]["data"]["reason"], "panic", "réponse : {resp}");
+    assert_eq!(resp["error"]["code"], -32603, "response: {resp}");
+    assert_eq!(resp["error"]["data"]["reason"], "panic", "response: {resp}");
     let turn_id = resp["error"]["data"]["turnId"]
         .as_str()
-        .expect("turnId dans data")
+        .expect("turnId in data")
         .to_owned();
     assert_eq!(
         check_store
@@ -1360,14 +1348,14 @@ async fn panic_branch_repairs_history_and_next_prompt_succeeds() {
             .await
             .expect("turn_stop_reason"),
         Some("error".to_owned()),
-        "le tour paniqué doit être clos error : {turn_id}"
+        "the panicked turn must be closed error: {turn_id}"
     );
 
     // Repair done BY THE PANIC BRANCH: one response per call — c1 carries
     // the validated result (never replaced), c2 the terminal text.
     let msgs = check_store.load_messages(&sid).await.expect("messages");
     let tools: Vec<&nexum_core::StoredMessage> = msgs.iter().filter(|m| m.role == "tool").collect();
-    assert_eq!(tools.len(), 2, "une réponse tool par appel : {tools:?}");
+    assert_eq!(tools.len(), 2, "one tool response per call: {tools:?}");
     let mut by_id = std::collections::HashMap::new();
     for m in &tools {
         let v: serde_json::Value = serde_json::from_str(&m.content).expect("JSON tool");
@@ -1378,13 +1366,13 @@ async fn panic_branch_repairs_history_and_next_prompt_succeeds() {
     }
     assert_eq!(
         by_id.get("c1").map(String::as_str),
-        Some("RÉSULTAT C1 VALIDÉ"),
-        "le résultat completed doit être préservé : {by_id:?}"
+        Some("C1 RESULT VALIDATED"),
+        "completed result must be preserved: {by_id:?}"
     );
     assert_eq!(
         by_id.get("c2").map(String::as_str),
-        Some("exécution interrompue (crash) ; effet externe incertain"),
-        "texte terminal pour l'appel resté ouvert : {by_id:?}"
+        Some("execution interrupted (crash); external effect uncertain"),
+        "terminal text for the still-open call: {by_id:?}"
     );
 
     // Idempotency: a second pass duplicates nothing.
@@ -1406,19 +1394,19 @@ async fn panic_branch_repairs_history_and_next_prompt_succeeds() {
     assert_eq!(
         chat.len(),
         msgs.len(),
-        "tout le message doit se projeter par le codec"
+        "whole message must project through codec"
     );
     let tool_ids: Vec<String> = chat.iter().filter_map(|m| m.tool_call_id.clone()).collect();
     assert!(
         tool_ids.contains(&"c1".to_owned()) && tool_ids.contains(&"c2".to_owned()),
-        "ids tool dans l'historique reconstruit : {tool_ids:?}"
+        "tool ids in reconstructed history: {tool_ids:?}"
     );
 
     // A new prompt succeeds (the provider panics only once) — the session
     // is reusable after the repair.
     h.prompt(4, &sid, "second prompt");
     let resp = h.recv_response(4).await;
-    assert!(resp.get("error").is_none(), "réponse : {resp}");
-    assert_eq!(resp["result"]["stopReason"], "end_turn", "réponse : {resp}");
+    assert!(resp.get("error").is_none(), "response: {resp}");
+    assert_eq!(resp["result"]["stopReason"], "end_turn", "response: {resp}");
     h.finish().await;
 }

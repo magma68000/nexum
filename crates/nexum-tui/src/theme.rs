@@ -129,7 +129,7 @@ mod tests {
         }
         assert_eq!(Theme::Dark.next(), Theme::SolarizedDark);
         assert_eq!(Theme::Terminal.next(), Theme::Dark);
-        assert_eq!(Theme::parse("inconnu"), None);
+        assert_eq!(Theme::parse("unknown"), None);
     }
 
     #[test]

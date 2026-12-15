@@ -52,7 +52,7 @@ impl Memory {
         if rows.is_empty() {
             return None;
         }
-        let mut out = String::from("Mémoires du workspace :\n");
+        let mut out = String::from("Workspace memories:\n");
         for r in &rows {
             out.push_str(&format!("- {} : {}\n", r.key, r.content));
         }
@@ -85,13 +85,13 @@ mod tests {
                 .unwrap();
         }
         let rows = mem.recall().await.unwrap();
-        assert_eq!(rows.len(), 3, "plafond de 3 respecté");
+        assert_eq!(rows.len(), 3, "cap of 3 respected");
         // The 3 most recent (k2, k3, k4) are kept.
         let keys: Vec<&str> = rows.iter().map(|r| r.key.as_str()).collect();
         assert!(keys.contains(&"k4"));
         assert!(keys.contains(&"k3"));
         assert!(keys.contains(&"k2"));
-        assert!(!keys.contains(&"k0"), "k0 (la plus ancienne) doit partir");
+        assert!(!keys.contains(&"k0"), "k0 (the oldest) must be evicted");
         assert!(!keys.contains(&"k1"));
     }
 
@@ -101,11 +101,9 @@ mod tests {
         let store = temp_store().await;
         let mem = Memory::new(store);
         assert!(mem.injection_block().await.is_none());
-        mem.remember("préférence", "toujours en français")
-            .await
-            .unwrap();
+        mem.remember("preference", "always concise").await.unwrap();
         let block = mem.injection_block().await.unwrap();
-        assert!(block.contains("préférence"));
-        assert!(block.contains("toujours en français"));
+        assert!(block.contains("preference"));
+        assert!(block.contains("always concise"));
     }
 }

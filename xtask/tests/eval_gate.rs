@@ -18,7 +18,7 @@ fn outcome(name: &'static str, ok: bool) -> EvalOutcome {
         failures: if ok {
             Vec::new()
         } else {
-            vec!["run 1 : stop_reason : end_turn attendu, « budget » obtenu".to_owned()]
+            vec!["run 1: stop_reason: expected end_turn, got \"budget\"".to_owned()]
         },
     }
 }
@@ -35,27 +35,27 @@ fn gate_blocks_on_any_failure() {
     assert!(!nexum_eval::gate(&[outcome("a", false)]));
 }
 
-/// Simulated pipeline: `xtask eval` is the CI signal — exit 0 on a
+/// Simulated pipeline: `xtask eval` is the CI signal - exit 0 on a
 /// green corpus, and the JSON report is produced.
 #[test]
 fn xtask_eval_is_the_ci_signal() {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))
         .arg("eval")
         .output()
-        .expect("lance xtask eval");
+        .expect("run xtask eval");
     assert!(
         out.status.success(),
-        "xtask eval devrait être vert (CI) ; stderr : {}",
+        "xtask eval should be green (CI); stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
     let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .expect("racine du workspace");
+        .expect("workspace root");
     let report = workspace.join("target/eval/report.json");
-    assert!(report.exists(), "rapport d'eval absent : {report:?}");
+    assert!(report.exists(), "eval report missing: {report:?}");
     let v: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&report).expect("rapport lisible"))
-            .expect("JSON valide");
-    assert_eq!(v["gate"], true, "rapport : {v}");
+        serde_json::from_str(&std::fs::read_to_string(&report).expect("readable report"))
+            .expect("valid JSON");
+    assert_eq!(v["gate"], true, "report: {v}");
     assert_eq!(v["scenarios"].as_array().map(|a| a.len()).unwrap_or(0), 10);
 }

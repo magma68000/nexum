@@ -30,7 +30,7 @@ fn sleep_cmd() -> &'static str {
 #[test]
 fn repl_turn_streams_and_context_shows_budgets() {
     let dir = tmp("ctx");
-    std::fs::write(dir.join("script.json"), r#"[ { "text": "bonjour" } ]"#).unwrap();
+    std::fs::write(dir.join("script.json"), r#"[ { "text": "hello" } ]"#).unwrap();
     let mut child = std::process::Command::new(exe())
         .args([
             "repl",
@@ -50,7 +50,7 @@ fn repl_turn_streams_and_context_shows_budgets() {
     // Interactive write (not pre-buffered): the EOF must not arrive
     // during the turn, otherwise it would cancel it by design.
     let mut stdin = child.stdin.take().unwrap();
-    writeln!(stdin, "salut").unwrap();
+    writeln!(stdin, "hi").unwrap();
     std::thread::sleep(std::time::Duration::from_millis(500));
     writeln!(stdin, "/context").unwrap();
     std::thread::sleep(std::time::Duration::from_millis(200));
@@ -59,12 +59,12 @@ fn repl_turn_streams_and_context_shows_budgets() {
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(0), "exit: {:?}", out);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("bonjour"), "output: {stdout}");
+    assert!(stdout.contains("hello"), "output: {stdout}");
     assert!(
-        stdout.contains("[context] plafonds : 25 tours, 160000 tokens, 600 s"),
+        stdout.contains("[context] limits: 25 turns, 160000 tokens, 600 s"),
         "output: {stdout}"
     );
-    assert!(stdout.contains("dépensé : 1 tours"), "output: {stdout}");
+    assert!(stdout.contains("spent: 1 turns"), "output: {stdout}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -89,9 +89,9 @@ async fn two_sessions_same_store_two_turns_no_collision() {
     };
     let main = Arc::new(MockProvider::new(vec![
         read_a(),
-        ScriptStep::Text("fin 1".to_owned()),
+        ScriptStep::Text("end 1".to_owned()),
         read_a(),
-        ScriptStep::Text("fin 2".to_owned()),
+        ScriptStep::Text("end 2".to_owned()),
     ]));
     let registry = Arc::new(
         Registry::new()
@@ -101,9 +101,9 @@ async fn two_sessions_same_store_two_turns_no_collision() {
     let gate = Arc::new(PermissionGate::new(store.clone()));
     let engine = TurnEngine::new(main, registry, gate, store.clone(), Arc::new(AllowAllAsk));
 
-    let (r1, _) = run_turn(&engine, &cfg(s1, "t1", &dir, "tour s1")).await;
+    let (r1, _) = run_turn(&engine, &cfg(s1, "t1", &dir, "turn s1")).await;
     assert_eq!(r1, StopReason::EndTurn);
-    let (r2, _) = run_turn(&engine, &cfg(s2, "t2", &dir, "tour s2")).await;
+    let (r2, _) = run_turn(&engine, &cfg(s2, "t2", &dir, "turn s2")).await;
     assert_eq!(r2, StopReason::EndTurn);
 
     assert!(store.in_progress_turns(s1).await.unwrap().is_empty());
@@ -150,31 +150,31 @@ async fn two_sessions_same_store_two_turns_no_collision() {
     // Isolated contents: each session carries only its own exchange.
     let c1: Vec<&str> = m1.iter().map(|m| m.content.as_str()).collect();
     let c2: Vec<&str> = m2.iter().map(|m| m.content.as_str()).collect();
-    assert!(c1.iter().any(|c| *c == "tour s1"));
-    assert!(c1.iter().any(|c| c.contains("fin 1")));
+    assert!(c1.iter().any(|c| *c == "turn s1"));
+    assert!(c1.iter().any(|c| c.contains("end 1")));
     assert!(c1.iter().any(|c| c.contains("contenu A")));
     assert!(
         !c1.iter()
-            .any(|c| c.contains("tour s2") || c.contains("fin 2")),
-        "contenus de s2 dans s1 : {c1:?}"
+            .any(|c| c.contains("turn s2") || c.contains("end 2")),
+        "contents of s2 in s1: {c1:?}"
     );
-    assert!(c2.iter().any(|c| *c == "tour s2"));
-    assert!(c2.iter().any(|c| c.contains("fin 2")));
+    assert!(c2.iter().any(|c| *c == "turn s2"));
+    assert!(c2.iter().any(|c| c.contains("end 2")));
     assert!(c2.iter().any(|c| c.contains("contenu A")));
     assert!(
         !c2.iter()
-            .any(|c| c.contains("tour s1") || c.contains("fin 1")),
-        "contenus de s1 dans s2 : {c2:?}"
+            .any(|c| c.contains("turn s1") || c.contains("end 1")),
+        "contents of s1 in s2: {c2:?}"
     );
 
     // Tool calls: one row per session, `completed`, and disjoint IDs
     // (counter common to the shared mock).
     let tc1 = store.load_tool_calls(s1).await.unwrap();
-    assert_eq!(tc1.len(), 1, "appels de s1 : {tc1:?}");
+    assert_eq!(tc1.len(), 1, "calls of s1: {tc1:?}");
     assert_eq!(tc1[0].id, "call-mock-1");
     assert_eq!(tc1[0].status, "completed");
     let tc2 = store.load_tool_calls(s2).await.unwrap();
-    assert_eq!(tc2.len(), 1, "appels de s2 : {tc2:?}");
+    assert_eq!(tc2.len(), 1, "calls of s2: {tc2:?}");
     assert_eq!(tc2[0].id, "call-mock-2");
     assert_eq!(tc2[0].status, "completed");
 
