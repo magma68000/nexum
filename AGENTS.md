@@ -9,15 +9,15 @@ Reference document for agents (and humans) working in this repository.
 - Do not introduce French text anywhere in the repository.
 
 ## Reference material
-- **Technical specification**: `docs/spec/nexum-harness-spec.md` — **absent from the current
-  working tree** (deleted, uncommitted; last version in Git history). The spec is authoritative
-  in case of discrepancy.
+- **Technical specification**: `docs/spec/nexum-harness-spec.md` — restored from Git history
+  (commit `f86e70f`); it had been deleted by commit `ec48a54`. The spec is authoritative in
+  case of discrepancy.
 - **Issue backlog**: `docs/spec/backlog.md` — `NX-nnn` issues, Must/Should/Could priorities,
-  dependencies, milestones M0→M7 (M7 in progress) — **absent from the current working tree**,
-  same status.
+  dependencies, milestones M0→M7 (M7 in progress) — restored from Git history (commit
+  `f86e70f`); same deletion history as above.
 - **Prior art**: `docs/spec/prior-art.md` — design sources (Google, Anthropic, Antigravity,
-  Qwen Code, Codex) and source → decision → issue traceability — **absent from the current
-  working tree**, same status.
+  Qwen Code, Codex) and source → decision → issue traceability — restored from Git history
+  (commit `f86e70f`); same deletion history as above.
 
 ## Workspace structure
 | Crate | Role |
