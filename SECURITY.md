@@ -1,9 +1,10 @@
 # Sécurité — Nexum
 
 Notes de sécurité et **limites connues**, tracées par issue (`NX-085`).
-La spécification (`docs/spec/nexum-harness-spec.md`) est **absente de l'arbre
-de travail actuel** (supprimée, non commitée ; dernière version dans
-l'historique Git) — ce document décrit le comportement réel du code.
+La spécification (`docs/spec/nexum-harness-spec.md`) a été supprimée par le
+commit `ec48a54` puis **restaurée depuis `f86e70f`** (dernière version connue).
+Ce document décrit le comportement réel du code ; la spécification fait
+autorité en cas de divergence.
 
 ## Modèle de permissions
 

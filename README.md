@@ -8,10 +8,10 @@ Nexum manipule un dépôt par des **outils généraux**, délègue du travail à
 **membres de swarm** (sessions enfants) et **vérifie la complétion contre des
 critères explicites** — rien d'autre.
 
-> Référence de conception : `docs/spec/nexum-harness-spec.md`. **Ce fichier est
-> absent de l'arbre de travail actuel** (supprimé, non commité) ; la dernière
-> version reste dans l'historique Git (`git show HEAD:docs/spec/...`). Ce
-> README décrit le comportement réel du code, qui fait foi.
+> Référence de conception : `docs/spec/nexum-harness-spec.md`. Ce fichier a été
+> supprimé par le commit `ec48a54` puis **restauré depuis `f86e70f`** (dernière
+> version connue). La spécification fait autorité en cas de divergence ; ce
+> README décrit le comportement réel du code.
 
 ## Boucle en 4 couches
 
@@ -57,7 +57,7 @@ critères explicites** — rien d'autre.
 cargo build --workspace
 cargo clippy --workspace -- -D warnings
 cargo test --workspace
-cargo run -p xtask -- bench        # gate de non-régression perf (±5 %)
+cargo run -p xtask -- bench        # gate de non-régression perf (seuils par classe, voir PERFORMANCE_GATES.md)
 cargo run -p xtask -- tck          # ACP Test Compatibility Kit (100 % exigé) — rapport target/tck/
 cargo run -p xtask -- eval         # evals macro + trace
 cargo run -p xtask -- lint-prompt  # anti-patterns (boosters/rituels) — 0 exigé
@@ -83,9 +83,9 @@ Le client ACP minimal (connecte + pilote un tour) est testé :
 | M6 | Finition (redaction, docs, audit vert) | ✅ |
 | M7 | TUI first-party (conversation, approbations, revue, modes) | en cours |
 
-Le détail issue par issue vivait dans `docs/spec/backlog.md` — **absent de
-l'arbre de travail actuel** (supprimé, non commité ; récupérable via
-l'historique Git). La numérotation `NX-nnn` reste celle du dépôt.
+Le détail issue par issue vit dans `docs/spec/backlog.md` — supprimé par le
+commit `ec48a54` puis **restauré depuis `f86e70f`**. La numérotation `NX-nnn`
+reste celle du dépôt.
 
 ## Sécurité — limites connues
 
