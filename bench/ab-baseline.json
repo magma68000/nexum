@@ -1,0 +1,107 @@
+{
+  "kind": "ab-baseline",
+  "mode": "mock",
+  "model": "mock",
+  "repetitions": 3,
+  "generated_at": 1797528254,
+  "aggregate": {
+    "success_rate": 1.0,
+    "successes": 30,
+    "runs": 30,
+    "tokens_in": 936,
+    "tokens_out": 687,
+    "turns": 78
+  },
+  "scenarios": [
+    {
+      "name": "fix_bug",
+      "runs": 3,
+      "successes": 3,
+      "success_rate": 1.0,
+      "tokens_in": 108,
+      "tokens_out": 42,
+      "turns": 9
+    },
+    {
+      "name": "add_test",
+      "runs": 3,
+      "successes": 3,
+      "success_rate": 1.0,
+      "tokens_in": 108,
+      "tokens_out": 60,
+      "turns": 9
+    },
+    {
+      "name": "rename_symbol",
+      "runs": 3,
+      "successes": 3,
+      "success_rate": 1.0,
+      "tokens_in": 144,
+      "tokens_out": 24,
+      "turns": 12
+    },
+    {
+      "name": "find_definition",
+      "runs": 3,
+      "successes": 3,
+      "success_rate": 1.0,
+      "tokens_in": 72,
+      "tokens_out": 174,
+      "turns": 6
+    },
+    {
+      "name": "move_function",
+      "runs": 3,
+      "successes": 3,
+      "success_rate": 1.0,
+      "tokens_in": 108,
+      "tokens_out": 78,
+      "turns": 9
+    },
+    {
+      "name": "fix_typo",
+      "runs": 3,
+      "successes": 3,
+      "success_rate": 1.0,
+      "tokens_in": 72,
+      "tokens_out": 33,
+      "turns": 6
+    },
+    {
+      "name": "extract_constant",
+      "runs": 3,
+      "successes": 3,
+      "success_rate": 1.0,
+      "tokens_in": 72,
+      "tokens_out": 60,
+      "turns": 6
+    },
+    {
+      "name": "write_hello",
+      "runs": 3,
+      "successes": 3,
+      "success_rate": 1.0,
+      "tokens_in": 72,
+      "tokens_out": 54,
+      "turns": 6
+    },
+    {
+      "name": "fix_off_by_one",
+      "runs": 3,
+      "successes": 3,
+      "success_rate": 1.0,
+      "tokens_in": 72,
+      "tokens_out": 48,
+      "turns": 6
+    },
+    {
+      "name": "fix_build_error",
+      "runs": 3,
+      "successes": 3,
+      "success_rate": 1.0,
+      "tokens_in": 108,
+      "tokens_out": 114,
+      "turns": 9
+    }
+  ]
+}

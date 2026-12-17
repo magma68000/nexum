@@ -15,6 +15,10 @@ members = [
     "crates/nexum-tui",
     "xtask",
 ]
+# Eval scenario fixtures (xtask/fixtures/) are data, not workspace members:
+# they contain their own Cargo.toml / Python files and must never be built by
+# the CI. `members` is explicit (no glob), so this is documentary + future-proof.
+exclude = ["xtask/fixtures"]
 
 [workspace.package]
 version = "0.1.0"

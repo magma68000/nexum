@@ -1,0 +1,11 @@
+[package]
+name = "greeter"
+version = "0.1.0"
+edition = "2021"
+
+# Self-contained workspace: the fixture is copied to a scratch directory at
+# runtime; this keeps `cargo test` from being absorbed by a parent workspace.
+[workspace]
+
+[lib]
+path = "src/lib.rs"
