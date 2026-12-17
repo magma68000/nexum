@@ -15,11 +15,13 @@ use std::process::{ExitCode, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use futures::StreamExt;
 use nexum_core::{
     Budgets, DEFAULT_PCT, EngineEvent, FsTool, MockProvider, OpenAiProvider, PermissionAsk,
     PermissionDecision, PermissionGate, Registry, ScriptStep, ShellTool, SqlTool, StopReason,
     Store, ToolCall, TurnConfig, TurnEngine,
 };
+use nexum_model::{ChatMessage, MessageRole, ModelRequest};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -383,6 +385,50 @@ fn shared_target_dir() -> PathBuf {
         .join("ab-corpus-target")
 }
 
+/// Short, lossy excerpt of a (potentially large) command output, for the
+/// failure diagnostic — never the whole body.
+fn excerpt(s: &str) -> String {
+    const MAX: usize = 240;
+    let s = s.trim();
+    if s.chars().count() <= MAX {
+        s.to_owned()
+    } else {
+        let head: String = s.chars().take(MAX).collect();
+        format!("{head}…")
+    }
+}
+
+/// Minimal live-provider probe (point 1): one tiny completion call, drained
+/// to surface any stream error. Returns the exact error on failure. Never
+/// prints the API key.
+async fn probe_provider(provider: &Arc<dyn nexum_core::ModelProvider>) -> Result<(), String> {
+    let msgs = vec![ChatMessage::text(MessageRole::User, "ping")];
+    let req = ModelRequest {
+        messages: &msgs,
+        tools: &[],
+        max_output_tokens: 8,
+        cancel: CancellationToken::new(),
+    };
+    match provider.complete(req).await {
+        Ok(mut stream) => {
+            while let Some(item) = stream.next().await {
+                if let Err(e) = item {
+                    return Err(format!("probe: {e}"));
+                }
+            }
+            Ok(())
+        }
+        Err(e) => Err(format!("probe: {e}")),
+    }
+}
+
+/// Decision of the baseline write (point 3): refuse to write if no model call
+/// ever completed (`total_turns == 0`) or if every attempt failed at the
+/// provider (no `Usage` event). Pure, for the mock test.
+fn should_write_baseline(provider_failures: u64, total_runs: u64, total_turns: u64) -> bool {
+    !(total_turns == 0 || provider_failures == total_runs)
+}
+
 /// Recursively copies a directory into `dst`.
 fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
@@ -412,6 +458,9 @@ struct RunOutcome {
     usage: Usage,
     turns: u64,
     text: String,
+    /// Provider/verification/command failure detail, if the run did not
+    /// succeed (populated for diagnostics, point 2).
+    failure: Option<String>,
 }
 
 /// Runs one scenario and returns the run outcome.
@@ -459,7 +508,19 @@ async fn run_scenario(
     };
     let cancel = CancellationToken::new();
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let reason = engine.run_turn(&cfg, &cancel, tx).await.expect("turn");
+    let reason = match engine.run_turn(&cfg, &cancel, tx).await {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = std::fs::remove_file(&store_path);
+            return RunOutcome {
+                reason: StopReason::Error,
+                usage: Usage::default(),
+                turns: 0,
+                text: String::new(),
+                failure: Some(format!("engine error: {e}")),
+            };
+        }
+    };
     let mut usage = Usage::default();
     let mut turns = 0u64;
     let mut text = String::new();
@@ -478,11 +539,21 @@ async fn run_scenario(
         }
     }
     let _ = std::fs::remove_file(&store_path);
+    // A turn that errored before any model call completed is a provider
+    // failure (no Usage event was produced).
+    let failure = match reason {
+        StopReason::Error if turns == 0 => {
+            Some("provider error: no model call completed (0 Usage events)".to_owned())
+        }
+        StopReason::Error => Some("turn ended in error".to_owned()),
+        _ => None,
+    };
     RunOutcome {
         reason,
         usage,
         turns,
         text,
+        failure,
     }
 }
 
@@ -548,7 +619,11 @@ fn verify(scenario: &ScenarioDef, work: &Path) -> Result<(), String> {
                         .take()
                         .map(read_to_string_lossy)
                         .unwrap_or_default();
-                    return Err(format!("{program:?} failed: {}", stderr.trim()));
+                    return Err(format!(
+                        "{program:?} failed (exit {}): {}",
+                        status.code().unwrap_or(-1),
+                        excerpt(&stderr)
+                    ));
                 }
                 if let Some(needle) = stdout_contains {
                     let stdout = child
@@ -557,7 +632,10 @@ fn verify(scenario: &ScenarioDef, work: &Path) -> Result<(), String> {
                         .map(read_to_string_lossy)
                         .unwrap_or_default();
                     if !stdout.contains(needle) {
-                        return Err(format!("{program:?} stdout does not contain {needle:?}"));
+                        return Err(format!(
+                            "{program:?} stdout does not contain {needle:?}: {}",
+                            excerpt(&stdout)
+                        ));
                     }
                 }
             }
@@ -673,13 +751,38 @@ pub fn run(args: &[String]) -> ExitCode {
         },
     };
 
+    // Point 1: verify the configuration and reach the provider BEFORE running
+    // any scenario. A misconfigured endpoint/key must fail here, loudly, with
+    // the exact error (status/body), never silently degrade into 0/30.
+    if opts.mode == Mode::Live {
+        eprintln!(
+            "ab corpus live: model={} base_url={} key={}",
+            opts.model,
+            std::env::var("NEXUM_OPENAI_BASE_URL")
+                .unwrap_or_else(|_| "https://api.openai.com/v1 (default)".to_owned()),
+            if std::env::var("NEXUM_OPENAI_API_KEY").is_ok()
+                || std::env::var("OPENAI_API_KEY").is_ok()
+            {
+                "present"
+            } else {
+                "missing"
+            },
+        );
+        if let Err(e) = runtime.block_on(probe_provider(&live_provider)) {
+            eprintln!("ab corpus live: provider probe failed: {e}");
+            return ExitCode::FAILURE;
+        }
+        eprintln!("ab corpus live: provider probe OK");
+    }
+
     let mut results: Vec<ScenarioResult> = Vec::new();
+    let mut provider_failures = 0u64;
     for scenario in &scenarios {
         let mut successes = 0u32;
         let mut tokens_in = 0u64;
         let mut tokens_out = 0u64;
         let mut turns = 0u64;
-        for _ in 0..opts.repetitions {
+        for rep in 0..opts.repetitions {
             // Mock: a fresh scripted provider per run (the script is consumed).
             let provider = match opts.mode {
                 Mode::Mock => Arc::new(MockProvider::new(scenario.mock_script.clone()))
@@ -689,11 +792,31 @@ pub fn run(args: &[String]) -> ExitCode {
             let outcome =
                 runtime.block_on(run_scenario(scenario, &work_root, &opts.model, provider));
             let work = work_root.join(scenario.name);
+            // Provider failure (no model call completed) is recorded and
+            // reported with its exact cause; verification failures are
+            // reported with the assertion detail.
+            let is_provider_failure =
+                outcome.turns == 0 && matches!(outcome.reason, StopReason::Error);
+            if is_provider_failure {
+                provider_failures += 1;
+            }
+            let verify_result = verify(scenario, &work);
             let ok = matches!(outcome.reason, StopReason::EndTurn | StopReason::Verified)
-                && verify(scenario, &work).is_ok()
+                && verify_result.is_ok()
                 && verify_text(scenario, &outcome.text).is_ok();
             if ok {
                 successes += 1;
+            } else if !ok {
+                let cause = if let Some(f) = &outcome.failure {
+                    f.clone()
+                } else if let Err(e) = &verify_result {
+                    format!("verification failed: {e}")
+                } else if let Err(e) = verify_text(scenario, &outcome.text) {
+                    e
+                } else {
+                    format!("stop_reason: {}", outcome.reason.as_str())
+                };
+                eprintln!("  FAIL {}:{rep} -> {cause}", scenario.name);
             }
             tokens_in += outcome.usage.tokens_in;
             tokens_out += outcome.usage.tokens_out;
@@ -711,7 +834,7 @@ pub fn run(args: &[String]) -> ExitCode {
 
     let _ = std::fs::remove_dir_all(&work_root);
 
-    let total_runs = scenarios.len() as u32 * opts.repetitions;
+    let total_runs = scenarios.len() as u64 * u64::from(opts.repetitions);
     let total_successes: u32 = results.iter().map(|r| r.successes).sum();
     let total_tokens_in: u64 = results.iter().map(|r| r.tokens_in).sum();
     let total_tokens_out: u64 = results.iter().map(|r| r.tokens_out).sum();
@@ -742,17 +865,27 @@ pub fn run(args: &[String]) -> ExitCode {
         total_turns
     );
 
+    // Point 3: never write a baseline when the model was never reached
+    // (turns == 0) or every attempt failed at the provider — that is a
+    // harness/config error, not a measurement.
+    if !should_write_baseline(provider_failures, total_runs, total_turns) {
+        eprintln!(
+            "ab corpus: refusing to write a baseline (turns=0 or all attempts failed at the provider); aborting"
+        );
+        return ExitCode::FAILURE;
+    }
+
     write_baseline(
         &opts,
         &results,
-        total_runs,
+        total_runs as u32,
         total_successes,
         total_tokens_in,
         total_tokens_out,
         total_turns,
     );
 
-    if total_successes == total_runs {
+    if total_successes as u64 == total_runs {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -817,4 +950,37 @@ fn write_baseline(
     )
     .expect("write baseline");
     eprintln!("ab corpus: baseline written to {}", path.display());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Point 4: a provider failure (no model call completed, turns == 0) must
+    /// refuse to write a baseline; so must a run where every attempt errored
+    /// at the provider. A genuine measurement (turns > 0, not all provider
+    /// failures) may write one.
+    #[test]
+    fn baseline_refused_on_provider_failure() {
+        // All attempts failed at the provider: refuse.
+        assert!(!should_write_baseline(30, 30, 0));
+        // No model call completed (turns == 0): refuse, even with 0 recorded
+        // provider failures.
+        assert!(!should_write_baseline(0, 30, 0));
+        // A partial provider failure with some real calls: allow.
+        assert!(should_write_baseline(10, 30, 25));
+        // A clean run: allow.
+        assert!(should_write_baseline(0, 30, 30));
+    }
+
+    /// The excerpt helper stays bounded and never mangles short text.
+    #[test]
+    fn excerpt_is_bounded() {
+        let short = "small";
+        assert_eq!(excerpt(short), short);
+        let long = "x".repeat(500);
+        let out = excerpt(&long);
+        assert!(out.chars().count() <= 240 + 1, "excerpt bounded: {out}");
+        assert!(out.ends_with('…'));
+    }
 }
