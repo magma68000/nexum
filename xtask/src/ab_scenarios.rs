@@ -26,6 +26,12 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use crate::ab_retry::{DEFAULT_MAX_RPM, MAX_ATTEMPTS, RateLimiter, RetryingProvider};
+
+/// Fail-fast: stop the run after this many consecutive provider failures
+/// (retries exhausted) — a stuck provider must not burn the whole corpus.
+const CONSECUTIVE_FAIL_FAST: u32 = 3;
+
 /// Root of the fixtures, relative to the workspace root.
 fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -422,11 +428,19 @@ async fn probe_provider(provider: &Arc<dyn nexum_core::ModelProvider>) -> Result
     }
 }
 
-/// Decision of the baseline write (point 3): refuse to write if no model call
-/// ever completed (`total_turns == 0`) or if every attempt failed at the
-/// provider (no `Usage` event). Pure, for the mock test.
+/// Decision of the baseline write: refuse when no model call ever completed
+/// (`total_turns == 0`), or when **any** attempt failed at the provider (a
+/// provider error means the measurement is not trustworthy — verification
+/// failures alone are still accepted).
 fn should_write_baseline(provider_failures: u64, total_runs: u64, total_turns: u64) -> bool {
-    !(total_turns == 0 || provider_failures == total_runs)
+    total_turns > 0 && provider_failures == 0 && total_runs > 0
+}
+
+/// The last real provider error (status + truncated body) of a live run,
+/// read from the retained [`RetryingProvider`] handle. `None` in mock mode or
+/// when no provider error occurred.
+fn live_provider_error(retrying: &Option<Arc<RetryingProvider>>) -> Option<String> {
+    retrying.as_ref().and_then(|r| r.last_error())
 }
 
 /// Recursively copies a directory into `dst`.
@@ -678,12 +692,14 @@ struct Opts {
     mode: Mode,
     repetitions: u32,
     model: String,
+    max_rpm: u32,
 }
 
 fn parse(args: &[String]) -> Result<Opts, String> {
     let mut mode = Mode::Mock;
     let mut repetitions = 3u32;
     let mut model = std::env::var("NEXUM_MODEL").unwrap_or_else(|_| "gpt-4o-mini".to_owned());
+    let mut max_rpm = DEFAULT_MAX_RPM;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -700,6 +716,14 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                 i += 1;
                 model = args.get(i).ok_or("--model: missing value")?.clone();
             }
+            "--max-rpm" => {
+                i += 1;
+                max_rpm = args
+                    .get(i)
+                    .ok_or("--max-rpm: missing value")?
+                    .parse()
+                    .map_err(|_| "--max-rpm: invalid integer")?;
+            }
             other => return Err(format!("unknown option: {other}")),
         }
         i += 1;
@@ -713,6 +737,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         mode,
         repetitions,
         model,
+        max_rpm,
     })
 }
 
@@ -738,12 +763,22 @@ pub fn run(args: &[String]) -> ExitCode {
     ));
     let _ = std::fs::create_dir_all(&work_root);
 
-    // Live mode builds one provider reused across runs; mock builds a fresh
-    // scripted provider per run (a script is consumed by a single turn).
+    // Live mode builds one retrying, rate-limited provider reused across runs;
+    // mock builds a fresh scripted provider per run (a script is consumed by a
+    // single turn). The concrete retry handle is retained so the run can read
+    // the real provider error (status + truncated body) for diagnostics.
+    let limiter = Arc::new(RateLimiter::new(opts.max_rpm));
+    let mut retrying_handle: Option<Arc<RetryingProvider>> = None;
     let live_provider: Arc<dyn nexum_core::ModelProvider> = match opts.mode {
         Mode::Mock => Arc::new(MockProvider::new(vec![])),
         Mode::Live => match OpenAiProvider::from_env(&opts.model) {
-            Ok(p) => Arc::new(p),
+            Ok(p) => {
+                let retrying =
+                    RetryingProvider::new(Arc::new(p), Arc::clone(&limiter), MAX_ATTEMPTS);
+                let retrying = Arc::new(retrying);
+                retrying_handle = Some(Arc::clone(&retrying));
+                retrying as Arc<dyn nexum_core::ModelProvider>
+            }
             Err(e) => {
                 eprintln!("ab corpus live: {e}");
                 return ExitCode::FAILURE;
@@ -756,10 +791,11 @@ pub fn run(args: &[String]) -> ExitCode {
     // the exact error (status/body), never silently degrade into 0/30.
     if opts.mode == Mode::Live {
         eprintln!(
-            "ab corpus live: model={} base_url={} key={}",
+            "ab corpus live: model={} base_url={} max_rpm={} key={}",
             opts.model,
             std::env::var("NEXUM_OPENAI_BASE_URL")
                 .unwrap_or_else(|_| "https://api.openai.com/v1 (default)".to_owned()),
+            opts.max_rpm,
             if std::env::var("NEXUM_OPENAI_API_KEY").is_ok()
                 || std::env::var("OPENAI_API_KEY").is_ok()
             {
@@ -777,7 +813,8 @@ pub fn run(args: &[String]) -> ExitCode {
 
     let mut results: Vec<ScenarioResult> = Vec::new();
     let mut provider_failures = 0u64;
-    for scenario in &scenarios {
+    let mut consecutive_provider_failures = 0u32;
+    'outer: for scenario in &scenarios {
         let mut successes = 0u32;
         let mut tokens_in = 0u64;
         let mut tokens_out = 0u64;
@@ -792,13 +829,16 @@ pub fn run(args: &[String]) -> ExitCode {
             let outcome =
                 runtime.block_on(run_scenario(scenario, &work_root, &opts.model, provider));
             let work = work_root.join(scenario.name);
-            // Provider failure (no model call completed) is recorded and
-            // reported with its exact cause; verification failures are
-            // reported with the assertion detail.
+            // Provider failure: the RetryingProvider exhausted its retries and
+            // surfaced the real error. In live mode, the diagnostic is read
+            // from the provider wrapper (status + truncated body).
             let is_provider_failure =
                 outcome.turns == 0 && matches!(outcome.reason, StopReason::Error);
             if is_provider_failure {
                 provider_failures += 1;
+                consecutive_provider_failures += 1;
+            } else {
+                consecutive_provider_failures = 0;
             }
             let verify_result = verify(scenario, &work);
             let ok = matches!(outcome.reason, StopReason::EndTurn | StopReason::Verified)
@@ -807,20 +847,33 @@ pub fn run(args: &[String]) -> ExitCode {
             if ok {
                 successes += 1;
             } else if !ok {
-                let cause = if let Some(f) = &outcome.failure {
-                    f.clone()
-                } else if let Err(e) = &verify_result {
-                    format!("verification failed: {e}")
-                } else if let Err(e) = verify_text(scenario, &outcome.text) {
-                    e
-                } else {
-                    format!("stop_reason: {}", outcome.reason.as_str())
-                };
+                // Real provider error (status + body) takes precedence over
+                // the generic "no model call completed" message (point 3).
+                let cause = live_provider_error(&retrying_handle)
+                    .or_else(|| outcome.failure.clone())
+                    .unwrap_or_else(|| {
+                        if let Err(e) = &verify_result {
+                            format!("verification failed: {e}")
+                        } else if let Err(e) = verify_text(scenario, &outcome.text) {
+                            e
+                        } else {
+                            format!("stop_reason: {}", outcome.reason.as_str())
+                        }
+                    });
                 eprintln!("  FAIL {}:{rep} -> {cause}", scenario.name);
             }
             tokens_in += outcome.usage.tokens_in;
             tokens_out += outcome.usage.tokens_out;
             turns += outcome.turns;
+
+            // Point 4 (fail-fast): 3 consecutive provider failures stop the
+            // run immediately.
+            if consecutive_provider_failures >= CONSECUTIVE_FAIL_FAST {
+                eprintln!(
+                    "ab corpus: fail-fast after {consecutive_provider_failures} consecutive provider failures; aborting"
+                );
+                break 'outer;
+            }
         }
         results.push(ScenarioResult {
             name: scenario.name,
@@ -865,12 +918,13 @@ pub fn run(args: &[String]) -> ExitCode {
         total_turns
     );
 
-    // Point 3: never write a baseline when the model was never reached
-    // (turns == 0) or every attempt failed at the provider — that is a
-    // harness/config error, not a measurement.
+    // Point 5: never write a baseline when the model was never reached
+    // (turns == 0) or when ANY attempt failed at the provider (a provider
+    // error makes the measurement untrustworthy). Verification failures are
+    // accepted and recorded.
     if !should_write_baseline(provider_failures, total_runs, total_turns) {
         eprintln!(
-            "ab corpus: refusing to write a baseline (turns=0 or all attempts failed at the provider); aborting"
+            "ab corpus: refusing to write a baseline (turns=0 or {provider_failures} provider failure(s)); aborting"
         );
         return ExitCode::FAILURE;
     }
@@ -924,7 +978,8 @@ fn write_baseline(
             })
         })
         .collect();
-    let report = json!({
+    // `max_rpm` is only meaningful in live mode (mock is instantaneous).
+    let mut report = json!({
         "kind": "ab-baseline",
         "mode": match opts.mode { Mode::Mock => "mock", Mode::Live => "live" },
         "model": opts.model,
@@ -943,6 +998,9 @@ fn write_baseline(
         },
         "scenarios": scenarios,
     });
+    if opts.mode == Mode::Live {
+        report["max_rpm"] = json!(opts.max_rpm);
+    }
     let path = root.join("bench").join(name);
     std::fs::write(
         &path,
@@ -956,21 +1014,23 @@ fn write_baseline(
 mod tests {
     use super::*;
 
-    /// Point 4: a provider failure (no model call completed, turns == 0) must
-    /// refuse to write a baseline; so must a run where every attempt errored
-    /// at the provider. A genuine measurement (turns > 0, not all provider
-    /// failures) may write one.
+    /// Point 5: a single provider failure (however small) refuses the baseline
+    /// write; a clean run allows it; turns == 0 always refuses. Verification
+    /// failures alone (no provider failure) are accepted.
     #[test]
     fn baseline_refused_on_provider_failure() {
+        // A single provider failure: refuse.
+        assert!(!should_write_baseline(1, 30, 30));
         // All attempts failed at the provider: refuse.
         assert!(!should_write_baseline(30, 30, 0));
-        // No model call completed (turns == 0): refuse, even with 0 recorded
-        // provider failures.
+        // No model call completed (turns == 0): refuse.
         assert!(!should_write_baseline(0, 30, 0));
-        // A partial provider failure with some real calls: allow.
-        assert!(should_write_baseline(10, 30, 25));
         // A clean run: allow.
         assert!(should_write_baseline(0, 30, 30));
+        // Verification failures only (no provider failure): allow.
+        assert!(should_write_baseline(0, 30, 25));
+        // Empty run: refuse.
+        assert!(!should_write_baseline(0, 0, 0));
     }
 
     /// The excerpt helper stays bounded and never mangles short text.

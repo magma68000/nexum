@@ -7,6 +7,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 mod ab;
+mod ab_retry;
 mod ab_scenarios;
 mod bench;
 mod efficiency;

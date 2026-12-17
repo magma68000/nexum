@@ -381,9 +381,20 @@ impl ModelProvider for OpenAiProvider {
 
             let status = response.status();
             if !status.is_success() {
+                // Bounded excerpt of the body (rule 6): enough to diagnose a
+                // 429/5xx, never a token and never the full body.
+                let retry_after_secs = response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse::<u64>().ok());
+                let raw = response.text().await.unwrap_or_default();
+                let body = super::truncate_error_body(&raw);
                 return Err(ModelError::Http {
                     status: status.as_u16(),
                     path,
+                    body,
+                    retry_after_secs,
                 });
             }
 

@@ -47,6 +47,8 @@ impl ModelProvider for FailingProvider {
             Err(ModelError::Http {
                 status: 500,
                 path: "/chat/completions".to_owned(),
+                body: None,
+                retry_after_secs: None,
             })
         })
     }

@@ -203,16 +203,43 @@ pub enum ModelEvent {
 /// Stream of completion events.
 pub type ModelStream = Pin<Box<dyn Stream<Item = Result<ModelEvent, ModelError>> + Send>>;
 
+/// Maximum length of a captured provider response body (bounded excerpt;
+/// rule 6: never a full body, never a token).
+pub const MAX_ERROR_BODY_CHARS: usize = 300;
+
+/// Truncates a provider error body to a bounded excerpt. Returns `None` when
+/// the body is empty or whitespace only.
+#[must_use]
+pub fn truncate_error_body(body: &str) -> Option<String> {
+    let body = body.trim();
+    if body.is_empty() {
+        return None;
+    }
+    let chars = body.chars().count();
+    if chars <= MAX_ERROR_BODY_CHARS {
+        Some(body.to_owned())
+    } else {
+        let bounded: String = body.chars().take(MAX_ERROR_BODY_CHARS).collect();
+        Some(format!("{bounded}…"))
+    }
+}
+
 /// Error of a model backend.
 #[derive(Debug, thiserror::Error)]
 pub enum ModelError {
-    /// Provider HTTP failure (status; the response body is never echoed).
+    /// Provider HTTP failure. `body` is a bounded excerpt of the response
+    /// body (≈300 chars, never a token); `retry_after_secs` is the parsed
+    /// `Retry-After` header, if present.
     #[error("provider HTTP: status {status} on {path}")]
     Http {
         /// Returned HTTP status.
         status: u16,
         /// Resource path (never the full URL, never a token).
         path: String,
+        /// Truncated response body (~300 chars), if captured.
+        body: Option<String>,
+        /// `Retry-After` header (seconds), if present and parseable.
+        retry_after_secs: Option<u64>,
     },
     /// Failure to connect to the provider.
     #[error("provider: connection failed ({0})")]
@@ -226,6 +253,40 @@ pub enum ModelError {
     /// The mock script is exhausted.
     #[error("mock: script exhausted (no more script steps)")]
     ScriptExhausted,
+}
+
+impl ModelError {
+    /// Whether the error is retryable with backoff (HTTP 429 or 5xx).
+    #[must_use]
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            Self::Http { status, .. } => *status == 429 || (500..=599).contains(status),
+            _ => false,
+        }
+    }
+
+    /// The `Retry-After` hint in seconds (from the header), if present.
+    #[must_use]
+    pub fn retry_after_secs(&self) -> Option<u64> {
+        match self {
+            Self::Http {
+                retry_after_secs, ..
+            } => *retry_after_secs,
+            _ => None,
+        }
+    }
+
+    /// A bounded diagnostic string: status + truncated body (never a token).
+    #[must_use]
+    pub fn diagnostic(&self) -> String {
+        match self {
+            Self::Http { status, body, .. } => match body {
+                Some(b) => format!("status {status}: {b}"),
+                None => format!("status {status}"),
+            },
+            other => other.to_string(),
+        }
+    }
 }
 
 /// Completion provider (spec §7.2).
