@@ -436,12 +436,12 @@ fn should_write_baseline(provider_failures: u64, total_runs: u64, total_turns: u
     total_turns > 0 && provider_failures == 0 && total_runs > 0
 }
 
-/// Whether the run covered the whole corpus (every scenario × every
-/// repetition). Only a full-corpus run may overwrite the canonical baseline;
-/// a partial run (e.g. a filtered subset) is a diagnostic and must not
-/// clobber the A/B reference.
-fn is_full_corpus_run(total_runs: u64, scenario_count: usize, repetitions: u32) -> bool {
-    total_runs == scenario_count as u64 * u64::from(repetitions)
+/// Whether the run covered the whole corpus (every scenario completed).
+/// Only a full-corpus run may overwrite the canonical baseline; a partial
+/// run (e.g. a filtered subset) is a diagnostic and must not clobber the
+/// A/B reference.
+fn is_full_corpus_run(completed_scenarios: usize, scenario_count: usize) -> bool {
+    completed_scenarios == scenario_count
 }
 
 /// Canonical baseline filename for a mode (`bench/ab-baseline*.json`).
@@ -449,6 +449,37 @@ fn canonical_baseline_name(mode: Mode) -> &'static str {
     match mode {
         Mode::Mock => "ab-baseline.json",
         Mode::Live => "ab-baseline-live.json",
+    }
+}
+
+/// Outcome of a run, deciding where (and whether) the result is written.
+enum WriteOutcome {
+    /// Overwrite the canonical `bench/ab-baseline*.json`.
+    Canonical,
+    /// Save a diagnostic under `bench/ab-runs/` and report the gap against
+    /// the canonical baseline.
+    Diagnostic,
+    /// Refuse: the canonical baseline was requested but the preconditions are
+    /// unmet (partial run or provider errors) — exit non-zero, write nothing.
+    Refused(&'static str),
+}
+
+/// Decides the write outcome from the flags and the run shape.
+///
+/// - `--write-baseline` + full + no provider error → [`WriteOutcome::Canonical`].
+/// - `--write-baseline` + partial (or provider error) → [`WriteOutcome::Refused`].
+/// - no flag → [`WriteOutcome::Diagnostic`] (never clobbers the canonical).
+fn write_outcome(write_baseline: bool, full_run: bool, provider_failures: u64) -> WriteOutcome {
+    if write_baseline {
+        if full_run && provider_failures == 0 {
+            WriteOutcome::Canonical
+        } else if !full_run {
+            WriteOutcome::Refused("partial run: the corpus did not complete")
+        } else {
+            WriteOutcome::Refused("provider errors make the measurement untrustworthy")
+        }
+    } else {
+        WriteOutcome::Diagnostic
     }
 }
 
@@ -727,6 +758,10 @@ struct Opts {
     /// Optional minimum success rate (0..=1). When set and the run falls
     /// below it, the process exits non-zero (CI gate for future A/B).
     min_success: Option<f64>,
+    /// Explicitly overwrite the canonical baseline. Without it, the run is a
+    /// diagnostic: it goes to `bench/ab-runs/<timestamp>.json` and prints the
+    /// gap against the current canonical baseline.
+    write_baseline: bool,
 }
 
 fn parse(args: &[String]) -> Result<Opts, String> {
@@ -735,10 +770,12 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     let mut model = std::env::var("NEXUM_MODEL").unwrap_or_else(|_| "gpt-4o-mini".to_owned());
     let mut max_rpm = DEFAULT_MAX_RPM;
     let mut min_success = None;
+    let mut write_baseline = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--live" => mode = Mode::Live,
+            "--write-baseline" => write_baseline = true,
             "--repetitions" => {
                 i += 1;
                 repetitions = args
@@ -783,6 +820,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         model,
         max_rpm,
         min_success,
+        write_baseline,
     })
 }
 
@@ -975,47 +1013,72 @@ pub fn run(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    // A partial run (fewer scenarios than the corpus) must not overwrite the
-    // canonical A/B baseline: it is a diagnostic and goes under `bench/ab-runs/`.
-    let full_run = is_full_corpus_run(total_runs, scenario_count, opts.repetitions);
+    let full_run = is_full_corpus_run(results.len(), scenario_count);
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("workspace root");
-    let out_path = if full_run {
-        root.join("bench").join(canonical_baseline_name(opts.mode))
-    } else {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let dir = root.join("bench").join("ab-runs");
-        std::fs::create_dir_all(&dir).expect("create bench/ab-runs");
-        eprintln!(
-            "ab corpus: partial run ({} scenarios vs corpus {}); baseline written to bench/ab-runs/",
-            results.len(),
-            scenario_count
-        );
-        dir.join(format!(
-            "ab-run-{}-{stamp}.json",
-            match opts.mode {
-                Mode::Mock => "mock",
-                Mode::Live => "live",
-            }
-        ))
+    let totals = Totals {
+        runs: total_runs as u32,
+        successes: total_successes,
+        tokens_in: total_tokens_in,
+        tokens_out: total_tokens_out,
+        turns: total_turns,
     };
 
-    write_baseline(
-        &opts,
-        &results,
-        &Totals {
-            runs: total_runs as u32,
-            successes: total_successes,
-            tokens_in: total_tokens_in,
-            tokens_out: total_tokens_out,
-            turns: total_turns,
-        },
-        &out_path,
-    );
+    // The canonical baseline is written only on an explicit `--write-baseline`
+    // of a full, provider-clean run. A partial run requested with
+    // `--write-baseline` is refused; otherwise the run is a diagnostic under
+    // `bench/ab-runs/` that reports its gap against the canonical baseline.
+    let (out_path, wrote_canonical) = match write_outcome(
+        opts.write_baseline,
+        full_run,
+        provider_failures,
+    ) {
+        WriteOutcome::Canonical => (
+            root.join("bench").join(canonical_baseline_name(opts.mode)),
+            true,
+        ),
+        WriteOutcome::Refused(why) => {
+            eprintln!("ab corpus: refusing to write the canonical baseline ({why})");
+            return ExitCode::FAILURE;
+        }
+        WriteOutcome::Diagnostic => {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let dir = root.join("bench").join("ab-runs");
+            std::fs::create_dir_all(&dir).expect("create bench/ab-runs");
+            eprintln!(
+                "ab corpus: diagnostic run (no --write-baseline); result saved under bench/ab-runs/ (canonical baseline untouched)"
+            );
+            (
+                dir.join(format!(
+                    "ab-run-{}-{stamp}.json",
+                    match opts.mode {
+                        Mode::Mock => "mock",
+                        Mode::Live => "live",
+                    }
+                )),
+                false,
+            )
+        }
+    };
+
+    write_baseline(&opts, &results, &totals, &out_path);
+
+    if !wrote_canonical {
+        if let Some(baseline) = load_canonical_baseline(root, opts.mode)
+            && let Some(report) = gap_report(&results, &totals, &baseline)
+        {
+            println!("{report}");
+        } else {
+            eprintln!(
+                "ab corpus: no canonical baseline to compare against (bench/{} missing)",
+                canonical_baseline_name(opts.mode)
+            );
+        }
+    }
 
     final_exit_code(
         provider_failures,
@@ -1082,6 +1145,59 @@ fn write_baseline(opts: &Opts, results: &[ScenarioResult], totals: &Totals, path
     eprintln!("ab corpus: baseline written to {}", path.display());
 }
 
+/// Loads the canonical baseline JSON for a mode, if present and parseable.
+fn load_canonical_baseline(root: &Path, mode: Mode) -> Option<Value> {
+    let path = root.join("bench").join(canonical_baseline_name(mode));
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// Formats a `metric` delta as `+x.xx` / `-x.xx` (or `n/a` without a
+/// baseline).
+fn fmt_delta(current: f64, baseline: Option<f64>) -> String {
+    match baseline {
+        Some(b) => format!("{:+0.2}", current - b),
+        None => "n/a".to_owned(),
+    }
+}
+
+/// Builds the per-scenario + aggregate gap report against the canonical
+/// baseline. Returns `None` when there is no baseline to compare against.
+fn gap_report(results: &[ScenarioResult], totals: &Totals, baseline: &Value) -> Option<String> {
+    let base_scenarios = baseline.get("scenarios")?.as_array()?;
+    let base_agg = baseline.get("aggregate")?;
+    let mut out = String::from("  gap vs canonical baseline (Δ = run − baseline):\n");
+    for r in results {
+        let base = base_scenarios
+            .iter()
+            .find(|s| s.get("name").and_then(Value::as_str) == Some(r.name));
+        let base_rate = base
+            .and_then(|s| s.get("success_rate"))
+            .and_then(Value::as_f64);
+        let rate = r.successes as f64 / r.runs as f64;
+        out.push_str(&format!(
+            "    {:<18} success_rate Δ{} (run {:.3}, base {})\n",
+            r.name,
+            fmt_delta(rate, base_rate),
+            rate,
+            base_rate.map_or("n/a".to_owned(), |b| format!("{b:.3}")),
+        ));
+    }
+    let agg_rate = totals.successes as f64 / totals.runs as f64;
+    let base_agg_rate = base_agg.get("success_rate").and_then(Value::as_f64);
+    let base_in = base_agg.get("tokens_in").and_then(Value::as_u64);
+    let base_out = base_agg.get("tokens_out").and_then(Value::as_u64);
+    let base_turns = base_agg.get("turns").and_then(Value::as_u64);
+    out.push_str(&format!(
+        "    aggregate         success_rate Δ{} (run {agg_rate:.3}) tokens_in Δ{} tokens_out Δ{} turns Δ{}\n",
+        fmt_delta(agg_rate, base_agg_rate),
+        fmt_delta(totals.tokens_in as f64, base_in.map(|v| v as f64)),
+        fmt_delta(totals.tokens_out as f64, base_out.map(|v| v as f64)),
+        fmt_delta(totals.turns as f64, base_turns.map(|v| v as f64)),
+    ));
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1117,19 +1233,92 @@ mod tests {
     }
 
     /// A full-corpus run is the only one allowed to overwrite the canonical
-    /// baseline; any subset (fewer runs than scenarios × repetitions) is
-    /// partial and must be redirected to `bench/ab-runs/`.
+    /// baseline; any subset (fewer scenarios than the corpus) is partial and
+    /// must be redirected to `bench/ab-runs/`.
     #[test]
     fn full_corpus_run_detection() {
-        // 10 scenarios × 3 repetitions = 30 runs: full.
-        assert!(is_full_corpus_run(30, 10, 3));
-        // A filtered subset (e.g. 2 scenarios × 3 repetitions = 6 runs):
-        // partial, even though it is internally consistent.
-        assert!(!is_full_corpus_run(6, 10, 3));
-        // Zero runs: partial.
-        assert!(!is_full_corpus_run(0, 10, 3));
-        // Single scenario corpus: still detected as full.
-        assert!(is_full_corpus_run(3, 1, 3));
+        // All 10 scenarios completed: full.
+        assert!(is_full_corpus_run(10, 10));
+        // A filtered subset (e.g. 2 of 10 scenarios): partial.
+        assert!(!is_full_corpus_run(2, 10));
+        // Zero scenarios: partial.
+        assert!(!is_full_corpus_run(0, 10));
+        // Single scenario corpus: full when completed.
+        assert!(is_full_corpus_run(1, 1));
+    }
+
+    /// `--write-baseline` writes the canonical only for a full, provider-clean
+    /// run. A partial run with the flag is refused; a run without the flag is
+    /// always a diagnostic (never clobbers the canonical).
+    #[test]
+    fn write_outcome_rules() {
+        // Full + clean + explicit → canonical.
+        assert!(matches!(
+            write_outcome(true, true, 0),
+            WriteOutcome::Canonical
+        ));
+        // Full + provider error + explicit → refused.
+        assert!(matches!(
+            write_outcome(true, true, 1),
+            WriteOutcome::Refused(_)
+        ));
+        // Partial + explicit → refused.
+        assert!(matches!(
+            write_outcome(true, false, 0),
+            WriteOutcome::Refused(_)
+        ));
+        // No flag, whatever the shape → diagnostic.
+        assert!(matches!(
+            write_outcome(false, true, 0),
+            WriteOutcome::Diagnostic
+        ));
+        assert!(matches!(
+            write_outcome(false, false, 0),
+            WriteOutcome::Diagnostic
+        ));
+        assert!(matches!(
+            write_outcome(false, true, 2),
+            WriteOutcome::Diagnostic
+        ));
+    }
+
+    /// The gap report surfaces a per-scenario and aggregate delta against a
+    /// canonical baseline, and is `None` without a `scenarios` array.
+    #[test]
+    fn gap_report_renders_deltas() {
+        let results = vec![ScenarioResult {
+            name: "fix_bug",
+            runs: 3,
+            successes: 3,
+            tokens_in: 100,
+            tokens_out: 50,
+            turns: 4,
+        }];
+        let totals = Totals {
+            runs: 3,
+            successes: 3,
+            tokens_in: 100,
+            tokens_out: 50,
+            turns: 4,
+        };
+        let baseline = json!({
+            "scenarios": [
+                { "name": "fix_bug", "success_rate": 0.66, "tokens_in": 90, "tokens_out": 60, "turns": 5 }
+            ],
+            "aggregate": {
+                "success_rate": 0.66,
+                "tokens_in": 90,
+                "tokens_out": 60,
+                "turns": 5,
+            }
+        });
+        let report = gap_report(&results, &totals, &baseline).expect("report");
+        assert!(report.contains("fix_bug"), "per-scenario line: {report}");
+        assert!(report.contains("aggregate"), "aggregate line: {report}");
+        // +0.34 on the rate (1.0 vs 0.66).
+        assert!(report.contains("+0.34"), "rate delta: {report}");
+        // Missing scenarios array → None.
+        assert!(gap_report(&results, &totals, &json!({})).is_none());
     }
 
     /// Verification failures alone (no provider error) exit 0: a success rate
