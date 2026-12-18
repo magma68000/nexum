@@ -32,11 +32,10 @@ use std::sync::Arc;
 
 use nexum_acp::NexumAgent;
 use nexum_core::{
-    Budgets, DEFAULT_PCT, EngineEvent, FsTool, LEASE_HEARTBEAT_MS, LeaseAcquisition, MockProvider,
+    Budgets, DEFAULT_PCT, EngineEvent, LEASE_HEARTBEAT_MS, LeaseAcquisition, MockProvider,
     ModelProvider, OpenAiProvider, OrphanRecovery, PermissionAsk, PermissionDecision,
-    PermissionGate, Registry, SYSTEM_PROMPT, ScriptStep, ShellTool, SqlTool, StopReason, Store,
-    ToolCall, TurnConfig, TurnEngine, instance_seed, lease_heartbeat, lease_ttl_ms, now_ms,
-    process_owner,
+    PermissionGate, SYSTEM_PROMPT, ScriptStep, StopReason, Store, ToolCall, TurnConfig, TurnEngine,
+    default_registry, instance_seed, lease_heartbeat, lease_ttl_ms, now_ms, process_owner,
 };
 use nexum_tui::{Theme, Tui};
 use serde_json::{Value, json};
@@ -274,12 +273,7 @@ async fn tui_main(args: &[String]) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let registry = Arc::new(
-        Registry::new()
-            .register(FsTool::tool())
-            .register(ShellTool::tool())
-            .register(SqlTool::tool(Arc::new(store.clone()))),
-    );
+    let registry = Arc::new(default_registry(Arc::new(store.clone())));
     let tui = Tui::new(store, provider, registry, model, opts.cwd)
         .with_theme(theme)
         .with_allow(opts.allow)
@@ -394,12 +388,7 @@ async fn run_main(args: &[String]) -> ExitCode {
     };
     let store_release = store.clone();
 
-    let registry = Arc::new(
-        Registry::new()
-            .register(FsTool::tool())
-            .register(ShellTool::tool())
-            .register(SqlTool::tool(Arc::new(store.clone()))),
-    );
+    let registry = Arc::new(default_registry(Arc::new(store.clone())));
     let ask = if opts.allow {
         Arc::new(StaticAsk(PermissionDecision::AllowOnce))
     } else {

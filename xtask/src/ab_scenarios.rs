@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use nexum_core::{
-    Budgets, DEFAULT_PCT, EngineEvent, FsTool, MockProvider, OpenAiProvider, PermissionAsk,
-    PermissionDecision, PermissionGate, Registry, ScriptStep, ShellTool, SqlTool, StopReason,
-    Store, ToolCall, TurnConfig, TurnEngine,
+    Budgets, DEFAULT_PCT, EngineEvent, MockProvider, OpenAiProvider, PermissionAsk,
+    PermissionDecision, PermissionGate, ScriptStep, StopReason, Store, ToolCall, TurnConfig,
+    TurnEngine, default_registry,
 };
 use nexum_model::{ChatMessage, MessageRole, ModelRequest};
 use serde_json::{Value, json};
@@ -535,12 +535,7 @@ async fn run_scenario(
         .await
         .expect("session");
 
-    let registry = Arc::new(
-        Registry::new()
-            .register(FsTool::tool())
-            .register(ShellTool::tool())
-            .register(SqlTool::tool(Arc::new(store.clone()))),
-    );
+    let registry = Arc::new(default_registry(Arc::new(store.clone())));
     let gate = Arc::new(PermissionGate::new(store.clone()));
     let engine = TurnEngine::new(provider, registry, gate, store, Arc::new(AllowAll));
 

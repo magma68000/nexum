@@ -26,7 +26,20 @@ pub use sql_tool::SqlTool;
 pub use truncation::TruncationPolicy;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
+
+/// The default tool set of a session: `fs` + `shell` + `sql` (spec §1.3 —
+/// the `search` tool joins later, NX-030). Single source of truth so every
+/// front end starts from the same registry instead of re-typing the three
+/// registrations.
+#[must_use]
+pub fn default_registry(store: Arc<nexum_store::Store>) -> Registry {
+    Registry::new()
+        .register(FsTool::tool())
+        .register(ShellTool::tool())
+        .register(SqlTool::tool(store))
+}
 
 /// Execution context of a tool (provided by the engine).
 #[derive(Debug, Clone)]
@@ -51,5 +64,26 @@ impl ToolCtx {
             roots: vec![cwd],
             artifacts_dir: std::env::temp_dir().join("nexum-tools-artifacts"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The default registry ships exactly the three general-purpose tools of
+    /// the spec §1.3 (`search` joins later, NX-030).
+    #[tokio::test]
+    async fn default_registry_has_fs_shell_sql() {
+        let path =
+            std::env::temp_dir().join(format!("nexum-tools-default-reg-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Arc::new(nexum_store::Store::open(&path).await.unwrap());
+        let reg = default_registry(store);
+        assert!(reg.get("fs").is_some());
+        assert!(reg.get("shell").is_some());
+        assert!(reg.get("sql").is_some());
+        assert_eq!(reg.specs().len(), 3);
+        let _ = std::fs::remove_file(&path);
     }
 }

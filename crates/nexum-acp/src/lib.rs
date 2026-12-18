@@ -40,11 +40,11 @@ use agent_client_protocol::{
 };
 use futures::FutureExt;
 use nexum_core::{
-    Budgets, DEFAULT_PCT, Elicit, EngineError, EngineEvent, FsTool, LEASE_HEARTBEAT_MS,
-    LeaseAcquisition, ModelProvider, OrphanRecovery, PermissionAsk, PermissionDecision,
-    PermissionGate, Registry, SYSTEM_PROMPT, ShellTool, SqlTool, StopReason as CoreStop, Store,
-    StoredMessage, ToolCall, ToolKind, ToolStatus, TurnConfig, TurnEngine, is_compound_shell,
-    lease_heartbeat, lease_ttl_ms, now_ms, process_owner,
+    Budgets, DEFAULT_PCT, Elicit, EngineError, EngineEvent, LEASE_HEARTBEAT_MS, LeaseAcquisition,
+    ModelProvider, OrphanRecovery, PermissionAsk, PermissionDecision, PermissionGate, Registry,
+    SYSTEM_PROMPT, StopReason as CoreStop, Store, StoredMessage, ToolCall, ToolKind, ToolStatus,
+    TurnConfig, TurnEngine, default_registry, is_compound_shell, lease_heartbeat, lease_ttl_ms,
+    now_ms, process_owner,
 };
 use nexum_store::{Error as StoreError, contains_secret};
 use serde_json::json;
@@ -301,12 +301,7 @@ impl NexumAgent {
     /// Builds the agent over a store and a provider.
     #[must_use]
     pub fn new(store: Store, provider: Arc<dyn ModelProvider>, model: &str) -> Self {
-        let tools = Arc::new(
-            Registry::new()
-                .register(FsTool::tool())
-                .register(ShellTool::tool())
-                .register(SqlTool::tool(Arc::new(store.clone()))),
-        );
+        let tools = Arc::new(default_registry(Arc::new(store.clone())));
         Self {
             state: Arc::new(NexumState {
                 gate: Arc::new(PermissionGate::new(store.clone())),
