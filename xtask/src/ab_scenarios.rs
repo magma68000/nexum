@@ -436,6 +436,42 @@ fn should_write_baseline(provider_failures: u64, total_runs: u64, total_turns: u
     total_turns > 0 && provider_failures == 0 && total_runs > 0
 }
 
+/// Whether the run covered the whole corpus (every scenario × every
+/// repetition). Only a full-corpus run may overwrite the canonical baseline;
+/// a partial run (e.g. a filtered subset) is a diagnostic and must not
+/// clobber the A/B reference.
+fn is_full_corpus_run(total_runs: u64, scenario_count: usize, repetitions: u32) -> bool {
+    total_runs == scenario_count as u64 * u64::from(repetitions)
+}
+
+/// Canonical baseline filename for a mode (`bench/ab-baseline*.json`).
+fn canonical_baseline_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Mock => "ab-baseline.json",
+        Mode::Live => "ab-baseline-live.json",
+    }
+}
+
+/// Exit code of a completed run. A success rate is a measurement, not a
+/// failure: a run with no provider error and a written baseline exits `0`
+/// even below 100 %, unless `--min-success` is set (CI gate).
+fn final_exit_code(
+    provider_failures: u64,
+    baseline_written: bool,
+    success_rate: f64,
+    min_success: Option<f64>,
+) -> ExitCode {
+    if provider_failures > 0 || !baseline_written {
+        return ExitCode::FAILURE;
+    }
+    if let Some(min) = min_success
+        && success_rate < min
+    {
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
 /// The last real provider error (status + truncated body) of a live run,
 /// read from the retained [`RetryingProvider`] handle. `None` in mock mode or
 /// when no provider error occurred.
@@ -693,6 +729,9 @@ struct Opts {
     repetitions: u32,
     model: String,
     max_rpm: u32,
+    /// Optional minimum success rate (0..=1). When set and the run falls
+    /// below it, the process exits non-zero (CI gate for future A/B).
+    min_success: Option<f64>,
 }
 
 fn parse(args: &[String]) -> Result<Opts, String> {
@@ -700,6 +739,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     let mut repetitions = 3u32;
     let mut model = std::env::var("NEXUM_MODEL").unwrap_or_else(|_| "gpt-4o-mini".to_owned());
     let mut max_rpm = DEFAULT_MAX_RPM;
+    let mut min_success = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -724,6 +764,15 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                     .parse()
                     .map_err(|_| "--max-rpm: invalid integer")?;
             }
+            "--min-success" => {
+                i += 1;
+                min_success = Some(
+                    args.get(i)
+                        .ok_or("--min-success: missing value")?
+                        .parse()
+                        .map_err(|_| "--min-success: invalid ratio")?,
+                );
+            }
             other => return Err(format!("unknown option: {other}")),
         }
         i += 1;
@@ -738,6 +787,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         repetitions,
         model,
         max_rpm,
+        min_success,
     })
 }
 
@@ -752,6 +802,7 @@ pub fn run(args: &[String]) -> ExitCode {
     };
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     let scenarios = corpus();
+    let scenario_count = scenarios.len();
     let work_root = std::env::temp_dir().join(format!(
         "nexum-ab-corpus-{}-{}",
         std::process::id(),
@@ -929,41 +980,68 @@ pub fn run(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    write_baseline(
-        &opts,
-        &results,
-        total_runs as u32,
-        total_successes,
-        total_tokens_in,
-        total_tokens_out,
-        total_turns,
-    );
-
-    if total_successes as u64 == total_runs {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
-}
-
-/// Writes the versioned baseline JSON (`bench/ab-baseline.json` for mock,
-/// `bench/ab-baseline-live.json` for live).
-fn write_baseline(
-    opts: &Opts,
-    results: &[ScenarioResult],
-    total_runs: u32,
-    total_successes: u32,
-    total_tokens_in: u64,
-    total_tokens_out: u64,
-    total_turns: u64,
-) {
+    // A partial run (fewer scenarios than the corpus) must not overwrite the
+    // canonical A/B baseline: it is a diagnostic and goes under `bench/ab-runs/`.
+    let full_run = is_full_corpus_run(total_runs, scenario_count, opts.repetitions);
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("workspace root");
-    let name = match opts.mode {
-        Mode::Mock => "ab-baseline.json",
-        Mode::Live => "ab-baseline-live.json",
+    let out_path = if full_run {
+        root.join("bench").join(canonical_baseline_name(opts.mode))
+    } else {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let dir = root.join("bench").join("ab-runs");
+        std::fs::create_dir_all(&dir).expect("create bench/ab-runs");
+        eprintln!(
+            "ab corpus: partial run ({} scenarios vs corpus {}); baseline written to bench/ab-runs/",
+            results.len(),
+            scenario_count
+        );
+        dir.join(format!(
+            "ab-run-{}-{stamp}.json",
+            match opts.mode {
+                Mode::Mock => "mock",
+                Mode::Live => "live",
+            }
+        ))
     };
+
+    write_baseline(
+        &opts,
+        &results,
+        &Totals {
+            runs: total_runs as u32,
+            successes: total_successes,
+            tokens_in: total_tokens_in,
+            tokens_out: total_tokens_out,
+            turns: total_turns,
+        },
+        &out_path,
+    );
+
+    final_exit_code(
+        provider_failures,
+        true,
+        total_successes as f64 / total_runs as f64,
+        opts.min_success,
+    )
+}
+
+/// Aggregate totals of a run (the "aggregate" block of the baseline).
+struct Totals {
+    runs: u32,
+    successes: u32,
+    tokens_in: u64,
+    tokens_out: u64,
+    turns: u64,
+}
+
+/// Writes the baseline JSON to an explicit `path` (canonical for a full run,
+/// `bench/ab-runs/<timestamp>.json` for a partial run).
+fn write_baseline(opts: &Opts, results: &[ScenarioResult], totals: &Totals, path: &Path) {
     let scenarios: Vec<Value> = results
         .iter()
         .map(|r| {
@@ -989,21 +1067,20 @@ fn write_baseline(
             .map(|d| d.as_secs())
             .unwrap_or(0),
         "aggregate": {
-            "success_rate": total_successes as f64 / total_runs as f64,
-            "successes": total_successes,
-            "runs": total_runs,
-            "tokens_in": total_tokens_in,
-            "tokens_out": total_tokens_out,
-            "turns": total_turns,
+            "success_rate": totals.successes as f64 / totals.runs as f64,
+            "successes": totals.successes,
+            "runs": totals.runs,
+            "tokens_in": totals.tokens_in,
+            "tokens_out": totals.tokens_out,
+            "turns": totals.turns,
         },
         "scenarios": scenarios,
     });
     if opts.mode == Mode::Live {
         report["max_rpm"] = json!(opts.max_rpm);
     }
-    let path = root.join("bench").join(name);
     std::fs::write(
-        &path,
+        path,
         serde_json::to_string_pretty(&report).expect("serialize baseline"),
     )
     .expect("write baseline");
@@ -1042,5 +1119,40 @@ mod tests {
         let out = excerpt(&long);
         assert!(out.chars().count() <= 240 + 1, "excerpt bounded: {out}");
         assert!(out.ends_with('…'));
+    }
+
+    /// A full-corpus run is the only one allowed to overwrite the canonical
+    /// baseline; any subset (fewer runs than scenarios × repetitions) is
+    /// partial and must be redirected to `bench/ab-runs/`.
+    #[test]
+    fn full_corpus_run_detection() {
+        // 10 scenarios × 3 repetitions = 30 runs: full.
+        assert!(is_full_corpus_run(30, 10, 3));
+        // A filtered subset (e.g. 2 scenarios × 3 repetitions = 6 runs):
+        // partial, even though it is internally consistent.
+        assert!(!is_full_corpus_run(6, 10, 3));
+        // Zero runs: partial.
+        assert!(!is_full_corpus_run(0, 10, 3));
+        // Single scenario corpus: still detected as full.
+        assert!(is_full_corpus_run(3, 1, 3));
+    }
+
+    /// Verification failures alone (no provider error) exit 0: a success rate
+    /// is a measurement, not a panic. Provider errors or a refused baseline
+    /// exit 1. `--min-success` turns a below-threshold rate into a failure.
+    #[test]
+    fn exit_code_reflects_measurement_not_quality() {
+        // Baseline written, no provider error, below 100%: success.
+        assert_eq!(final_exit_code(0, true, 0.83, None), ExitCode::SUCCESS);
+        // Perfect run: success.
+        assert_eq!(final_exit_code(0, true, 1.0, None), ExitCode::SUCCESS);
+        // Provider error: failure even with a written baseline.
+        assert_eq!(final_exit_code(1, true, 1.0, None), ExitCode::FAILURE);
+        // Refused baseline (not written): failure.
+        assert_eq!(final_exit_code(0, false, 1.0, None), ExitCode::FAILURE);
+        // `--min-success 0.9` with 0.83: failure (CI gate).
+        assert_eq!(final_exit_code(0, true, 0.83, Some(0.9)), ExitCode::FAILURE);
+        // `--min-success 0.8` with 0.83: success.
+        assert_eq!(final_exit_code(0, true, 0.83, Some(0.8)), ExitCode::SUCCESS);
     }
 }

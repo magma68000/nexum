@@ -30,3 +30,6 @@ rustc-ice-*.txt
 
 # Workspace data directory (store, regenerable A/B archive via `xtask ab`)
 .nexum/
+
+# Diagnostic A/B runs (partial corpus, redirected from the canonical baseline)
+bench/ab-runs/
