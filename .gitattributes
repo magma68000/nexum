@@ -1,0 +1,5 @@
+# Vendored rust-csv fixture: force LF so that multi-line `fs edit` fragments
+# in the ab-corpus mock scripts match identically on every OS (the fixture is
+# copied verbatim to a temporary working copy before each scenario).
+xtask/fixtures/repos/rust-csv/**/*.rs text eol=lf
+xtask/fixtures/repos/rust-csv/**/*.toml text eol=lf

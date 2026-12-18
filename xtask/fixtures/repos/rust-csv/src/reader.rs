@@ -475,7 +475,7 @@ impl ReaderBuilder {
     ///
     /// # Example
     ///
-    /// ```
+    /// ```no_run
     /// use std::error::Error;
     /// use csv::ReaderBuilder;
     ///

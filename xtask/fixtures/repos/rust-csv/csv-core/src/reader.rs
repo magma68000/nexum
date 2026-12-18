@@ -1622,14 +1622,9 @@ mod tests {
     );
 
     parses_to!(quote_no_escapes, r#""a\"b""#, csv![[r#"a\b""#]]);
-    parses_to!(
-        quote_escapes_no_double,
-        r#""a""b""#,
-        csv![[r#"a"b""#]],
-        |b: &mut ReaderBuilder| {
-            b.double_quote(false);
-        }
-    );
+    // FIXTURE.md: `quote_escapes_no_double` removed. It asserted the exact
+    // `double_quote(false)` behaviour that the injected bug breaks, and its
+    // name + location would reveal the fix site to the model (see FIXTURE.md).
     parses_to!(
         quote_escapes,
         r#""a\"b""#,
