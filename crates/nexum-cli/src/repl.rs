@@ -11,10 +11,9 @@ use std::io::Write;
 use std::sync::Arc;
 
 use nexum_core::{
-    Budgets, DEFAULT_PCT, EngineEvent, FsTool, LEASE_HEARTBEAT_MS, LeaseAcquisition,
-    OrphanRecovery, PermissionDecision, PermissionGate, Registry, SYSTEM_PROMPT, ShellTool,
-    StopReason, Store, TurnConfig, TurnEngine, lease_heartbeat, lease_ttl_ms, now_ms,
-    process_owner,
+    Budgets, DEFAULT_PCT, EngineEvent, LEASE_HEARTBEAT_MS, LeaseAcquisition, OrphanRecovery,
+    PermissionDecision, PermissionGate, SYSTEM_PROMPT, StopReason, Store, TurnConfig, TurnEngine,
+    base_registry, lease_heartbeat, lease_ttl_ms, now_ms, process_owner,
 };
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
@@ -226,11 +225,7 @@ pub async fn run(opts: &Opts) -> std::process::ExitCode {
         .await
     };
     let store_release = store.clone();
-    let registry = Arc::new(
-        Registry::new()
-            .register(FsTool::tool())
-            .register(ShellTool::tool()),
-    );
+    let registry = Arc::new(base_registry());
     let ask = if opts.allow {
         Arc::new(crate::StaticAsk(PermissionDecision::AllowOnce))
     } else {

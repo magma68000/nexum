@@ -50,7 +50,8 @@ pub use nexum_tools::fs_tool::resolve_in_roots;
 pub use nexum_tools::permission::{is_compound_shell, scope_and_target};
 pub use nexum_tools::{
     FsTool, PermissionDecision, PermissionGate, Registry, ShellTool, SideEffect, SqlTool, Tool,
-    ToolCall, ToolCtx, ToolError, ToolHandler, ToolKind, ToolResult, default_registry,
+    ToolCall, ToolCtx, ToolError, ToolHandler, ToolKind, ToolResult, base_registry,
+    default_registry,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;

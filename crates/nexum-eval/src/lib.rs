@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use nexum_core::{
     BudgetRow, DEFAULT_PCT, EngineEvent, PermissionAsk, PermissionDecision, PermissionGate,
-    Registry, StopReason, Store, StoredMessage, ToolCall, ToolCallRow, TurnConfig, TurnEngine,
+    StopReason, Store, StoredMessage, ToolCall, ToolCallRow, TurnConfig, TurnEngine, base_registry,
 };
 pub use nexum_core::{Budgets, FsTool, MockProvider, ScriptStep, ShellTool};
 use tokio::sync::mpsc;
@@ -410,11 +410,7 @@ async fn run_once<E: Eval + ?Sized>(eval: &E) -> Result<Vec<String>, String> {
         .map_err(|e| format!("session : {e}"))?;
 
     let provider: Arc<dyn nexum_core::ModelProvider> = Arc::new(MockProvider::new(eval.script()));
-    let registry = Arc::new(
-        Registry::new()
-            .register(FsTool::tool())
-            .register(ShellTool::tool()),
-    );
+    let registry = Arc::new(base_registry());
     let decision = match eval.ask() {
         AskMode::Allow => PermissionDecision::AllowOnce,
         AskMode::Deny => PermissionDecision::Deny,
