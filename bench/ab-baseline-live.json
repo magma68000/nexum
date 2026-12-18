@@ -1,0 +1,108 @@
+{
+  "kind": "ab-baseline",
+  "mode": "live",
+  "model": "gpt-4.1-mini",
+  "repetitions": 3,
+  "generated_at": 1797561106,
+  "aggregate": {
+    "success_rate": 0.9,
+    "successes": 27,
+    "runs": 30,
+    "tokens_in": 58632,
+    "tokens_out": 3994,
+    "turns": 106
+  },
+  "scenarios": [
+    {
+      "name": "fix_bug",
+      "runs": 3,
+      "successes": 3,
+      "success_rate": 1.0,
+      "tokens_in": 4266,
+      "tokens_out": 253,
+      "turns": 9
+    },
+    {
+      "name": "add_test",
+      "runs": 3,
+      "successes": 3,
+      "success_rate": 1.0,
+      "tokens_in": 5666,
+      "tokens_out": 659,
+      "turns": 11
+    },
+    {
+      "name": "rename_symbol",
+      "runs": 3,
+      "successes": 1,
+      "success_rate": 0.3333333333333333,
+      "tokens_in": 9239,
+      "tokens_out": 662,
+      "turns": 15
+    },
+    {
+      "name": "find_definition",
+      "runs": 3,
+      "successes": 3,
+      "success_rate": 1.0,
+      "tokens_in": 2967,
+      "tokens_out": 132,
+      "turns": 6
+    },
+    {
+      "name": "move_function",
+      "runs": 3,
+      "successes": 3,
+      "success_rate": 1.0,
+      "tokens_in": 12611,
+      "tokens_out": 602,
+      "turns": 20
+    },
+    {
+      "name": "fix_typo",
+      "runs": 3,
+      "successes": 3,
+      "success_rate": 1.0,
+      "tokens_in": 4169,
+      "tokens_out": 203,
+      "turns": 9
+    },
+    {
+      "name": "extract_constant",
+      "runs": 3,
+      "successes": 2,
+      "success_rate": 0.6666666666666666,
+      "tokens_in": 4416,
+      "tokens_out": 454,
+      "turns": 9
+    },
+    {
+      "name": "write_hello",
+      "runs": 3,
+      "successes": 3,
+      "success_rate": 1.0,
+      "tokens_in": 2688,
+      "tokens_out": 108,
+      "turns": 6
+    },
+    {
+      "name": "fix_off_by_one",
+      "runs": 3,
+      "successes": 3,
+      "success_rate": 1.0,
+      "tokens_in": 4348,
+      "tokens_out": 357,
+      "turns": 9
+    },
+    {
+      "name": "fix_build_error",
+      "runs": 3,
+      "successes": 3,
+      "success_rate": 1.0,
+      "tokens_in": 8262,
+      "tokens_out": 564,
+      "turns": 12
+    }
+  ],
+  "max_rpm": 40
+}
