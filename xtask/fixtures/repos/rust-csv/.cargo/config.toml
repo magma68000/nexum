@@ -1,0 +1,10 @@
+# Vendored sources for the rust-csv fixture (see FIXTURE.md). This config is
+# scoped to the fixture crate: it sits in the fixture's own directory, and
+# cargo reads `.cargo/config.toml` from the manifest's directory upward.
+# The `directory` path is relative to this file, so it keeps working when the
+# fixture is copied to a temporary working copy by the ab-corpus harness.
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"
